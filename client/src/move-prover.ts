@@ -5,8 +5,6 @@ export const OFFSET_2_31 = 2147483648n;
 export const SECTOR_HALF_SPAN = 10000n;
 export const SECTOR_MIN = OFFSET_2_31 - SECTOR_HALF_SPAN; // 2147473648n
 export const SECTOR_MAX = OFFSET_2_31 + SECTOR_HALF_SPAN; // 2147493648n
-export const DEFAULT_MAX_MANHATTAN = 100n;
-export const DEFAULT_FLEET_SPEED = 5n;
 
 export interface ProverHandle {
   api: Barretenberg;
@@ -19,7 +17,6 @@ export interface MoveProofInput {
   expectedOldCoordHash: `0x${string}`;
   sectorId: bigint;
   oldNonce: bigint;
-  elapsedSec: bigint;
   oldX: number | bigint;
   oldY: number | bigint;
   oldZ: number | bigint;
@@ -33,10 +30,18 @@ export interface MoveProofInput {
 export interface MoveProofResult {
   proofHex: `0x${string}`;
   newCoordHash: `0x${string}`;
+  dx: bigint;
+  dy: bigint;
+  dz: bigint;
+  distSq: bigint;
   publicInputs: string[];
   witnessMs: number;
   proveMs: number;
   totalMs: number;
+}
+
+function absDiff(a: bigint, b: bigint): bigint {
+  return a >= b ? a - b : b - a;
 }
 
 export function toBe32(value: bigint | number | string): Uint8Array {
@@ -120,6 +125,18 @@ export async function generateMoveProof(
     input.newSalt
   );
 
+  const oldXOff = BigInt(input.oldX) + OFFSET_2_31;
+  const oldYOff = BigInt(input.oldY) + OFFSET_2_31;
+  const oldZOff = BigInt(input.oldZ) + OFFSET_2_31;
+  const newXOff = BigInt(input.newX) + OFFSET_2_31;
+  const newYOff = BigInt(input.newY) + OFFSET_2_31;
+  const newZOff = BigInt(input.newZ) + OFFSET_2_31;
+
+  const dx = absDiff(newXOff, oldXOff);
+  const dy = absDiff(newYOff, oldYOff);
+  const dz = absDiff(newZOff, oldZOff);
+  const distSq = dx * dx + dy * dy + dz * dz;
+
   const newNonce = input.oldNonce + 1n;
   const tWit0 = performance.now();
   const { witness } = await handle.noir.execute({
@@ -128,18 +145,19 @@ export async function generateMoveProof(
     target_sector_id: input.sectorId.toString(),
     sector_min: SECTOR_MIN.toString(),
     sector_max: SECTOR_MAX.toString(),
-    max_manhattan: DEFAULT_MAX_MANHATTAN.toString(),
-    speed: DEFAULT_FLEET_SPEED.toString(),
-    elapsed_sec: input.elapsedSec.toString(),
+    dx: dx.toString(),
+    dy: dy.toString(),
+    dz: dz.toString(),
+    dist_sq: distSq.toString(),
     old_nonce: input.oldNonce.toString(),
     new_nonce: newNonce.toString(),
-    old_x: (BigInt(input.oldX) + OFFSET_2_31).toString(),
-    old_y: (BigInt(input.oldY) + OFFSET_2_31).toString(),
-    old_z: (BigInt(input.oldZ) + OFFSET_2_31).toString(),
+    old_x: oldXOff.toString(),
+    old_y: oldYOff.toString(),
+    old_z: oldZOff.toString(),
     old_salt: BigInt(input.oldSalt).toString(),
-    new_x: (BigInt(input.newX) + OFFSET_2_31).toString(),
-    new_y: (BigInt(input.newY) + OFFSET_2_31).toString(),
-    new_z: (BigInt(input.newZ) + OFFSET_2_31).toString(),
+    new_x: newXOff.toString(),
+    new_y: newYOff.toString(),
+    new_z: newZOff.toString(),
     new_salt: BigInt(input.newSalt).toString(),
   });
   const witnessMs = Number((performance.now() - tWit0).toFixed(1));
@@ -154,6 +172,10 @@ export async function generateMoveProof(
   return {
     proofHex: bytesToHex(proof),
     newCoordHash,
+    dx,
+    dy,
+    dz,
+    distSq,
     publicInputs,
     witnessMs,
     proveMs,

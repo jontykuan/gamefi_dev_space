@@ -34,7 +34,7 @@ contract GameConfig is Ownable {
             dailyQuotas: [uint256(0), 1_000, 5_000, 25_000],
             fakeTradeCost: 10e18,
             timeFactor: 1,
-            derelictIdleDays: 7 days,
+            derelictIdleDays: 7,
             extractorBaseRatePerHour: 100
         });
     }
@@ -51,5 +51,9 @@ contract GameConfig is Ownable {
     function dailyQuotaForLevel(uint8 level) external view returns (uint256) {
         require(level <= 3, "invalid infra level");
         return _config.dailyQuotas[level];
+    }
+
+    function derelictIdleSeconds() external view returns (uint256) {
+        return _config.derelictIdleDays * 1 days;
     }
 }

@@ -43,7 +43,8 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(c.dailyQuotas[3], 25_000);
         assertEq(c.fakeTradeCost, 10e18);
         assertEq(c.timeFactor, 1);
-        assertEq(c.derelictIdleDays, 7 days);
+        assertEq(c.derelictIdleDays, 7);
+        assertEq(cfg.derelictIdleSeconds(), 7 days);
         assertEq(c.extractorBaseRatePerHour, 100);
     }
 

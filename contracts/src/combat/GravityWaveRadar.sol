@@ -187,6 +187,28 @@ contract GravityWaveRadar is Ownable {
     }
 
     function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash) external {
+        _respondToPing(pingId, zkProof, newCoordHash, 0, 0, 0);
+    }
+
+    function respondToPing(
+        uint256 pingId,
+        bytes calldata zkProof,
+        bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz
+    ) external {
+        _respondToPing(pingId, zkProof, newCoordHash, dx, dy, dz);
+    }
+
+    function _respondToPing(
+        uint256 pingId,
+        bytes calldata zkProof,
+        bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz
+    ) internal {
         RadarPing storage p = pings[pingId];
         if (p.resolved) revert PingAlreadyResolved(pingId);
         if (block.timestamp > p.deadline) revert ResponseWindowExpired(pingId);
@@ -200,7 +222,7 @@ contract GravityWaveRadar is Ownable {
             revert SectorMismatch(p.sectorId, info.sectorId);
         }
 
-        _verifyMoveZk10(info, p.sectorId, newCoordHash, zkProof);
+        _verifyMoveZk11(info, p.sectorId, newCoordHash, dx, dy, dz, zkProof);
 
         p.resolved = true;
         uint64 immuneUntil = uint64(block.timestamp + IMMUNITY_DURATION);
@@ -221,15 +243,37 @@ contract GravityWaveRadar is Ownable {
         emit FleetEnteredSignalLost(pingId, p.targetFleetId);
     }
 
-    /// @notice Unfreezes SignalLost fleet via verified 10-input ZK proof WITHOUT revealing coordinates.
+    /// @notice Unfreezes SignalLost fleet via verified 11-input 3-axis ZK proof WITHOUT revealing coordinates.
     function recoverFromSignalLost(uint256 fleetId, bytes calldata zkProof, bytes32 newCoordHash) external {
+        _recoverFromSignalLost(fleetId, zkProof, newCoordHash, 0, 0, 0);
+    }
+
+    function recoverFromSignalLost(
+        uint256 fleetId,
+        bytes calldata zkProof,
+        bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz
+    ) external {
+        _recoverFromSignalLost(fleetId, zkProof, newCoordHash, dx, dy, dz);
+    }
+
+    function _recoverFromSignalLost(
+        uint256 fleetId,
+        bytes calldata zkProof,
+        bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz
+    ) internal {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedResponder();
         if (info.state != IFleetState.FleetState.SignalLost) {
             revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.SignalLost);
         }
 
-        _verifyMoveZk10(info, info.sectorId, newCoordHash, zkProof);
+        _verifyMoveZk11(info, info.sectorId, newCoordHash, dx, dy, dz, zkProof);
 
         fuel.burnFrom(msg.sender, SIGNAL_LOST_RECOVERY_FUEL);
         fleetState.setStealthCoord(fleetId, info.sectorId, newCoordHash, info.moveNonce + 1);
@@ -238,39 +282,58 @@ contract GravityWaveRadar is Ownable {
         emit SignalLostRecovered(fleetId);
     }
 
-    /// @notice Builds all 10 on-chain-locked MoveCircuit public inputs matching `circuits/move_circuit/src/main.nr`.
+    /// @notice Builds all 11 on-chain-locked 3-axis MoveCircuit public inputs matching `circuits/move_circuit/src/main.nr`.
     function buildMovePublicInputs(
         IFleetState.FleetInfo memory info,
         uint32 sectorId,
-        bytes32 newCoordHash
-    ) public view returns (bytes32[] memory pubInputs) {
+        bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz
+    ) public pure returns (bytes32[] memory pubInputs) {
         uint64 sectorMin = OFFSET_2_31 - SECTOR_HALF_SPAN;
         uint64 sectorMax = OFFSET_2_31 + SECTOR_HALF_SPAN;
-        uint64 elapsedSec = block.timestamp > info.lastActionAt
-            ? uint64(block.timestamp - info.lastActionAt)
-            : 0;
+        uint256 distSq = uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz);
 
-        pubInputs = new bytes32[](10);
+        pubInputs = new bytes32[](11);
         pubInputs[0] = info.coordHash;
         pubInputs[1] = newCoordHash;
         pubInputs[2] = bytes32(uint256(sectorId));
         pubInputs[3] = bytes32(uint256(sectorMin));
         pubInputs[4] = bytes32(uint256(sectorMax));
-        pubInputs[5] = bytes32(uint256(DEFAULT_MAX_MANHATTAN));
-        pubInputs[6] = bytes32(uint256(DEFAULT_FLEET_SPEED));
-        pubInputs[7] = bytes32(uint256(elapsedSec));
-        pubInputs[8] = bytes32(uint256(info.moveNonce));
-        pubInputs[9] = bytes32(uint256(info.moveNonce + 1));
+        pubInputs[5] = bytes32(uint256(dx));
+        pubInputs[6] = bytes32(uint256(dy));
+        pubInputs[7] = bytes32(uint256(dz));
+        pubInputs[8] = bytes32(distSq);
+        pubInputs[9] = bytes32(uint256(info.moveNonce));
+        pubInputs[10] = bytes32(uint256(info.moveNonce + 1));
     }
 
-    function _verifyMoveZk10(
+    function buildMovePublicInputs(
+        IFleetState.FleetInfo memory info,
+        uint32 sectorId,
+        bytes32 newCoordHash
+    ) public pure returns (bytes32[] memory pubInputs) {
+        return buildMovePublicInputs(info, sectorId, newCoordHash, 0, 0, 0);
+    }
+
+    function _verifyMoveZk11(
         IFleetState.FleetInfo memory info,
         uint32 sectorId,
         bytes32 newCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz,
         bytes calldata zkProof
     ) internal view {
         if (newCoordHash == bytes32(0) || zkProof.length == 0) revert InvalidSafetyProof();
-        bytes32[] memory pubInputs = buildMovePublicInputs(info, sectorId, newCoordHash);
+        if (uint256(dx) + uint256(dy) + uint256(dz) > DEFAULT_MAX_MANHATTAN) revert InvalidSafetyProof();
+        uint256 distSq = uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz);
+        uint256 elapsedSec = block.timestamp > info.lastActionAt ? block.timestamp - info.lastActionAt : 0;
+        uint256 maxDist = uint256(DEFAULT_FLEET_SPEED) * elapsedSec;
+        if (distSq > maxDist * maxDist) revert InvalidSafetyProof();
+
+        bytes32[] memory pubInputs = buildMovePublicInputs(info, sectorId, newCoordHash, dx, dy, dz);
         if (!verifier.verify(zkProof, pubInputs)) revert InvalidSafetyProof();
     }
 

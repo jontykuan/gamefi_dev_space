@@ -33,7 +33,6 @@ self.onmessage = async (e) => {
         expectedOldCoordHash: p.expectedOldCoordHash,
         sectorId: BigInt(p.sectorId),
         oldNonce: BigInt(p.oldNonce),
-        elapsedSec: BigInt(p.elapsedSec),
         oldX: BigInt(p.oldX),
         oldY: BigInt(p.oldY),
         oldZ: BigInt(p.oldZ),
@@ -43,7 +42,19 @@ self.onmessage = async (e) => {
         newZ: BigInt(p.newZ),
         newSalt: BigInt(p.newSalt),
       });
-      self.postMessage({ type: "proof", ...result });
+      self.postMessage({
+        type: "proof",
+        proofHex: result.proofHex,
+        newCoordHash: result.newCoordHash,
+        dx: result.dx.toString(),
+        dy: result.dy.toString(),
+        dz: result.dz.toString(),
+        distSq: result.distSq.toString(),
+        publicInputs: result.publicInputs,
+        witnessMs: result.witnessMs,
+        proveMs: result.proveMs,
+        totalMs: result.totalMs,
+      });
       return;
     }
 

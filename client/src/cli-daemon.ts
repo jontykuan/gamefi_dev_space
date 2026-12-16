@@ -1,9 +1,9 @@
 /**
- * T-402 / T-003 | Open-source Node.js/TS CLI Auto-Response Daemon
+ * T-402 / T-003 / G-03a | Open-source Node.js/TS CLI Auto-Response Daemon
  * Watches `RadarPingInitiated` events via Viem, reads live `FleetInfo` from
- * `FleetStateMachine`, generates real UltraHonk EVM proofs via `@noir-lang/noir_js`
- * + `@aztec-foundation/bb.js`, aligns `elapsed_sec` to `cur_ts + 1`, and submits
- * `GravityWaveRadar.respondToPing`.
+ * `FleetStateMachine`, generates real UltraHonk EVM proofs (11 public inputs:
+ * 3-axis displacements dx/dy/dz + dist_sq) via `@noir-lang/noir_js` +
+ * `@aztec-foundation/bb.js`, and submits `GravityWaveRadar.respondToPing`.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,7 +28,7 @@ if (!RADAR_ADDRESS || !FSM_ADDRESS || !RESPONDER_PRIV_KEY) {
 
 const radarAbi = parseAbi([
   "event RadarPingInitiated(uint256 indexed pingId, uint32 indexed sectorId, uint256 indexed targetFleetId, uint64 deadline)",
-  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash) external",
+  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash, uint64 dx, uint64 dy, uint64 dz) external",
 ]);
 
 const fsmAbi = parseAbi([
@@ -98,66 +98,38 @@ async function main() {
         const nextZ = BigInt(curState.z);
         const nextSalt = randomSalt();
 
-        const attemptSubmit = async (attempt: number) => {
-          const blk = await publicClient.getBlock({ blockTag: "latest" });
-          let targetTs = blk.timestamp + 1n;
-          let elapsedSec = targetTs - BigInt(fleetInfo.lastActionAt);
-          if (elapsedSec <= 0n) elapsedSec = 1n;
+        const proofRes = await generateMoveProof(prover, {
+          expectedOldCoordHash: fleetInfo.coordHash,
+          sectorId: BigInt(fleetInfo.sectorId),
+          oldNonce: BigInt(fleetInfo.moveNonce),
+          oldX: BigInt(curState.x),
+          oldY: BigInt(curState.y),
+          oldZ: BigInt(curState.z),
+          oldSalt: curState.salt,
+          newX: nextX,
+          newY: nextY,
+          newZ: nextZ,
+          newSalt: nextSalt,
+        });
 
-          let proofRes = await generateMoveProof(prover, {
-            expectedOldCoordHash: fleetInfo.coordHash,
-            sectorId: BigInt(fleetInfo.sectorId),
-            oldNonce: BigInt(fleetInfo.moveNonce),
-            elapsedSec,
-            oldX: BigInt(curState.x),
-            oldY: BigInt(curState.y),
-            oldZ: BigInt(curState.z),
-            oldSalt: curState.salt,
-            newX: nextX,
-            newY: nextY,
-            newZ: nextZ,
-            newSalt: nextSalt,
-          });
+        const txHash = await walletClient.writeContract({
+          address: RADAR_ADDRESS!,
+          abi: radarAbi,
+          functionName: "respondToPing",
+          args: [
+            parsed.data.pingId,
+            proofRes.proofHex,
+            proofRes.newCoordHash,
+            proofRes.dx,
+            proofRes.dy,
+            proofRes.dz,
+          ],
+          gas: 1_500_000n,
+          chain: null,
+        });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
 
-          const checkBlk = await publicClient.getBlock({ blockTag: "latest" });
-          if (checkBlk.timestamp > targetTs) {
-            targetTs = checkBlk.timestamp + 1n;
-            elapsedSec = targetTs - BigInt(fleetInfo.lastActionAt);
-            proofRes = await generateMoveProof(prover, {
-              expectedOldCoordHash: fleetInfo.coordHash,
-              sectorId: BigInt(fleetInfo.sectorId),
-              oldNonce: BigInt(fleetInfo.moveNonce),
-              elapsedSec,
-              oldX: BigInt(curState.x),
-              oldY: BigInt(curState.y),
-              oldZ: BigInt(curState.z),
-              oldSalt: curState.salt,
-              newX: nextX,
-              newY: nextY,
-              newZ: nextZ,
-              newSalt: nextSalt,
-            });
-          }
-
-          const txHash = await walletClient.writeContract({
-            address: RADAR_ADDRESS!,
-            abi: radarAbi,
-            functionName: "respondToPing",
-            args: [parsed.data.pingId, proofRes.proofHex, proofRes.newCoordHash],
-            gas: 1_500_000n,
-            chain: null,
-          });
-          const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
-          const txBlk = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
-          return { receipt, txHash, actualTs: txBlk.timestamp, targetTs, attempt };
-        };
-
-        let res = await attemptSubmit(1);
-        if (res.receipt.status === "reverted" && res.actualTs !== res.targetTs) {
-          res = await attemptSubmit(2);
-        }
-
-        if (res.receipt.status === "success") {
+        if (receipt.status === "success") {
           saveFleetCoordState({
             x: nextX.toString(),
             y: nextY.toString(),
@@ -166,7 +138,7 @@ async function main() {
           });
         }
         console.log(
-          `[respondToPing] pingId=${parsed.data.pingId} tx=${res.txHash} status=${res.receipt.status} gas=${res.receipt.gasUsed}`
+          `[respondToPing] pingId=${parsed.data.pingId} tx=${txHash} status=${receipt.status} gas=${receipt.gasUsed} distSq=${proofRes.distSq}`
         );
       }
     },

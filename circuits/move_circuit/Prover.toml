@@ -3,9 +3,10 @@ new_coord_hash = "0x15b8132e74a3ffdc5e1bb1aae7512a6f1a56668cf1958838ac393cc278df
 target_sector_id = 1
 sector_min = 2147473648
 sector_max = 2147493648
-max_manhattan = 100
-speed = 5
-elapsed_sec = 2
+dx = 3
+dy = 4
+dz = 0
+dist_sq = 25
 old_nonce = 0
 new_nonce = 1
 

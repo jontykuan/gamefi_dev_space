@@ -11,7 +11,7 @@ import { DRAND_QUICKNET_API_BASE, waitForDrandProof } from "../src/drand.ts";
 const RADAR_ABI = parseAbi([
   "function pings(uint256 pingId) external view returns (address pinger, uint32 sectorId, uint256 targetFleetId, uint64 deadline, bool resolved)",
   "function registerStealth(uint32 sectorId, uint256 fleetId) external",
-  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash) external",
+  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash, uint64 dx, uint64 dy, uint64 dz) external",
 ]);
 
 const PIONEER_ABI = parseAbi([
@@ -490,7 +490,7 @@ el("btnProve").onclick = async () => {
       const calldata = encodeFunctionData({
         abi: RADAR_ABI,
         functionName: "respondToPing",
-        args: [pingId, proofRes.proofHex, proofRes.newCoordHash],
+        args: [pingId, proofRes.proofHex, proofRes.newCoordHash, BigInt(proofRes.dx), BigInt(proofRes.dy), BigInt(proofRes.dz)],
       });
 
       const txHash = await sendTx(radarAddr, calldata);

@@ -29,14 +29,19 @@ contract TestRadarCoordHasher is ICoordHasher {
 /// @dev Mock verifier used strictly for contract integration tests; enforces all 10 MoveCircuit public inputs.
 contract TenInputTestMoveVerifier is IMoveVerifier {
     function verify(bytes calldata proof, bytes32[] calldata publicInputs) external pure override returns (bool) {
-        if (proof.length < 32 || publicInputs.length != 10) return false;
+        if (proof.length < 32 || publicInputs.length != 11) return false;
         if (proof[0] == 0xFF) return false;
-        // Verify nonce monotonicity & non-zero hashes & non-zero bounds
-        uint256 oldNonce = uint256(publicInputs[8]);
-        uint256 newNonce = uint256(publicInputs[9]);
+        // Verify 3-axis distSq, nonce monotonicity, non-zero hashes & sector bounds
+        uint256 dx = uint256(publicInputs[5]);
+        uint256 dy = uint256(publicInputs[6]);
+        uint256 dz = uint256(publicInputs[7]);
+        uint256 distSq = uint256(publicInputs[8]);
+        uint256 oldNonce = uint256(publicInputs[9]);
+        uint256 newNonce = uint256(publicInputs[10]);
         return publicInputs[0] != bytes32(0)
             && publicInputs[1] != bytes32(0)
             && uint256(publicInputs[4]) > uint256(publicInputs[3])
+            && distSq == dx * dx + dy * dy + dz * dz
             && newNonce == oldNonce + 1;
     }
 }

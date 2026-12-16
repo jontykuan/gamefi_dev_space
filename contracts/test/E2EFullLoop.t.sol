@@ -24,7 +24,7 @@ import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
 
 contract E2EMoveVerifier is IMoveVerifier {
     function verify(bytes calldata proof, bytes32[] calldata publicInputs) external pure override returns (bool) {
-        return proof.length >= 32 && publicInputs.length == 10 && publicInputs[0] != bytes32(0) && publicInputs[1] != bytes32(0);
+        return proof.length >= 32 && publicInputs.length == 11 && publicInputs[0] != bytes32(0) && publicInputs[1] != bytes32(0);
     }
 }
 
