@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {Script} from "forge-std/Script.sol";
 import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
+import {Poseidon2CoordHasher} from "../src/verifier/Poseidon2CoordHasher.sol";
+import {HonkVerifier} from "../src/verifier/MoveVerifier.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -19,30 +21,50 @@ import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
 import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
 
 /// @title DeployAether
-/// @notice Full deployment & module authorization wiring script for Project Aether.
-///         Uses authentic drand Quicknet G2 public key by default (`new DrandQuicknetBeacon("")`).
+/// @notice Full deployment & authorization wiring script for Project Aether.
+///         Deploys authentic DrandQuicknetBeacon, Poseidon2CoordHasher, and UltraHonk MoveVerifier.
 contract DeployAether is Script {
-    function run(address coordHasher, address moveVerifier, address rewardPool) external {
+    DrandQuicknetBeacon public beacon;
+    Poseidon2CoordHasher public coordHasher;
+    HonkVerifier public moveVerifier;
+    FleetStateMachine public fsm;
+    FleetRoster public roster;
+    FuelToken public fuel;
+    DirectionTokens public tokens;
+    CargoLedger public ledger;
+    PlanetNFT public planets;
+    Exploration public exploration;
+    PlanetDocking public docking;
+    Extractor public extractor;
+    PlanetInfra public infra;
+    OrderbookMarket public market;
+    GravityWaveRadar public radar;
+    SnapshotCombat public combat;
+    SessionKeyAccount public sessionAccount;
+
+    function run(address rewardPool) external {
         vm.startBroadcast();
 
-        DrandQuicknetBeacon beacon = new DrandQuicknetBeacon("");
-        FleetStateMachine fsm = new FleetStateMachine();
-        FleetRoster roster = new FleetRoster(address(fsm));
-        FuelToken fuel = new FuelToken();
-        DirectionTokens tokens = new DirectionTokens();
-        CargoLedger ledger = new CargoLedger(address(fsm), address(tokens));
-        PlanetNFT planets = new PlanetNFT();
+        beacon = new DrandQuicknetBeacon("");
+        coordHasher = new Poseidon2CoordHasher();
+        moveVerifier = new HonkVerifier();
 
-        Exploration exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), coordHasher);
-        PlanetDocking docking = new PlanetDocking(address(fsm), 8);
-        Extractor extractor = new Extractor(address(planets), address(fsm), address(ledger));
-        PlanetInfra infra = new PlanetInfra(address(planets));
-        OrderbookMarket market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
-        GravityWaveRadar radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), rewardPool, moveVerifier);
-        SnapshotCombat combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
-        new SessionKeyAccount();
+        fsm = new FleetStateMachine();
+        roster = new FleetRoster(address(fsm));
+        fuel = new FuelToken();
+        tokens = new DirectionTokens();
+        ledger = new CargoLedger(address(fsm), address(tokens));
+        planets = new PlanetNFT();
 
-        // Authorization wiring
+        exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(coordHasher));
+        docking = new PlanetDocking(address(fsm), 8);
+        extractor = new Extractor(address(planets), address(fsm), address(ledger));
+        infra = new PlanetInfra(address(planets));
+        market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
+        radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), rewardPool, address(moveVerifier));
+        combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
+        sessionAccount = new SessionKeyAccount();
+
         fsm.setAuthorizedModule(address(exploration), true);
         fsm.setAuthorizedModule(address(docking), true);
         fsm.setAuthorizedModule(address(extractor), true);

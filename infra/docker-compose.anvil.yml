@@ -1,0 +1,26 @@
+# Local devnet: Anvil with Osaka hardfork (Prague EIP-2537 + Cancun MCOPY),
+# required to run the real MoveVerifier and DrandQuicknetBeacon.
+# The Clique PoA compose (docker-compose.yml) is kept only for block
+# production / Raw RLP replay verification; Geth Clique tops out at
+# Shanghai and cannot execute the real contracts.
+services:
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:latest
+    container_name: aether-anvil
+    restart: unless-stopped
+    entrypoint: anvil
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8545"
+      - --hardfork
+      - osaka
+      - --block-time
+      - "2"
+      - --gas-price
+      - "0"
+      - --chain-id
+      - "420690"
+    ports:
+      - "8545:8545"

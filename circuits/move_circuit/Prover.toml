@@ -1,0 +1,20 @@
+old_coord_hash = "0x014f6932845811b8b58e5fe1f0c1bcfbf626f2048b5e2ea54b83ab2b2599ec1a"
+new_coord_hash = "0x15b8132e74a3ffdc5e1bb1aae7512a6f1a56668cf1958838ac393cc278df6853"
+target_sector_id = 1
+sector_min = 2147473648
+sector_max = 2147493648
+max_manhattan = 100
+speed = 5
+elapsed_sec = 2
+old_nonce = 0
+new_nonce = 1
+
+old_x = 2147483658
+old_y = 2147483643
+old_z = 2147483648
+old_salt = "12345"
+
+new_x = 2147483661
+new_y = 2147483647
+new_z = 2147483648
+new_salt = "67890"

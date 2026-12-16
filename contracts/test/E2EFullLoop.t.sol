@@ -8,7 +8,7 @@ import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
 import {DirectionTokens} from "../src/core/DirectionTokens.sol";
 import {CargoLedger} from "../src/core/CargoLedger.sol";
-import {ICoordHasher} from "../src/interfaces/ICoordHasher.sol";
+import {Poseidon2CoordHasher} from "../src/verifier/Poseidon2CoordHasher.sol";
 import {IFleetState} from "../src/interfaces/IFleetState.sol";
 import {IMoveVerifier} from "../src/interfaces/IMoveVerifier.sol";
 import {CombatMath} from "../src/libraries/CombatMath.sol";
@@ -22,12 +22,6 @@ import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
 import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
 
-contract E2ECoordHasher is ICoordHasher {
-    function hashCoord(int32 x, int32 y, int32 z, bytes32 salt) external pure override returns (bytes32) {
-        return keccak256(abi.encodePacked(x, y, z, salt));
-    }
-}
-
 contract E2EMoveVerifier is IMoveVerifier {
     function verify(bytes calldata proof, bytes32[] calldata publicInputs) external pure override returns (bool) {
         return proof.length >= 32 && publicInputs.length == 10 && publicInputs[0] != bytes32(0) && publicInputs[1] != bytes32(0);
@@ -35,35 +29,48 @@ contract E2EMoveVerifier is IMoveVerifier {
 }
 
 /// @title E2EFullLoopTest
-/// @notice Verifies full wired beta lifecycle:
-///         Deploy & Wire -> Explore -> Mint Planet -> Dock -> Install/Claim Extractor
-///         -> Unload Cargo -> Orderbook Trade -> Stealth Radar Ping & Respond -> Snapshot Combat Loot Settlement.
+/// @notice Verifies full wired beta lifecycle with real Poseidon2CoordHasher.
 contract E2EFullLoopTest is Test {
     address alice = address(0xA11CE);
     address bob = address(0xB0B);
     address pool = address(0x9001);
 
-    function test_FullBetaGameplayLoop() public {
+    LocalBlockhashBeacon beacon;
+    FleetStateMachine fsm;
+    FleetRoster roster;
+    FuelToken fuel;
+    DirectionTokens tokens;
+    CargoLedger ledger;
+    PlanetNFT planets;
+    Poseidon2CoordHasher hasher;
+    E2EMoveVerifier verifier;
+    Exploration exploration;
+    PlanetDocking docking;
+    Extractor extractor;
+    PlanetInfra infra;
+    OrderbookMarket market;
+    GravityWaveRadar radar;
+    SnapshotCombat combat;
+
+    function setUp() public {
         vm.warp(1700000000);
+        beacon = new LocalBlockhashBeacon();
+        fsm = new FleetStateMachine();
+        roster = new FleetRoster(address(fsm));
+        fuel = new FuelToken();
+        tokens = new DirectionTokens();
+        ledger = new CargoLedger(address(fsm), address(tokens));
+        planets = new PlanetNFT();
+        hasher = new Poseidon2CoordHasher();
+        verifier = new E2EMoveVerifier();
 
-        // 1. Deploy & wire all modules
-        LocalBlockhashBeacon beacon = new LocalBlockhashBeacon();
-        FleetStateMachine fsm = new FleetStateMachine();
-        FleetRoster roster = new FleetRoster(address(fsm));
-        FuelToken fuel = new FuelToken();
-        DirectionTokens tokens = new DirectionTokens();
-        CargoLedger ledger = new CargoLedger(address(fsm), address(tokens));
-        PlanetNFT planets = new PlanetNFT();
-        E2ECoordHasher hasher = new E2ECoordHasher();
-        E2EMoveVerifier verifier = new E2EMoveVerifier();
-
-        Exploration exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(hasher));
-        PlanetDocking docking = new PlanetDocking(address(fsm), 8);
-        Extractor extractor = new Extractor(address(planets), address(fsm), address(ledger));
-        PlanetInfra infra = new PlanetInfra(address(planets));
-        OrderbookMarket market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
-        GravityWaveRadar radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), pool, address(verifier));
-        SnapshotCombat combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
+        exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(hasher));
+        docking = new PlanetDocking(address(fsm), 8);
+        extractor = new Extractor(address(planets), address(fsm), address(ledger));
+        infra = new PlanetInfra(address(planets));
+        market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
+        radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), pool, address(verifier));
+        combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
         new SessionKeyAccount();
 
         fsm.setAuthorizedModule(address(exploration), true);
@@ -83,9 +90,10 @@ contract E2EFullLoopTest is Test {
 
         fuel.mint(alice, 5_000e18);
         fuel.mint(bob, 5_000e18);
+    }
 
-        // 2. Create fleets & explore chunk
-        bytes32 salt = keccak256("e2e-salt");
+    function test_FullBetaGameplayLoop() public {
+        bytes32 salt = bytes32(uint256(12345));
         uint256 aliceFleet = fsm.createFleet(alice, 1, hasher.hashCoord(16, 32, 48, salt));
         uint256 bobFleet = fsm.createFleet(bob, 1, hasher.hashCoord(80, 96, 112, salt));
 
@@ -98,10 +106,8 @@ contract E2EFullLoopTest is Test {
         vm.prank(bob);
         exploration.finalizeExplore(chunkId, "");
 
-        // Mint a guaranteed planet for deterministic downstream loop verification
         uint256 planetId = planets.mintPlanet(alice, 1, 1, 50_000, 3);
 
-        // 3. Dock -> Install Extractor -> Mine -> Unload to wallet -> Trade on Orderbook
         vm.startPrank(alice);
         docking.dockAtPlanet(aliceFleet, planetId, 0);
         extractor.installExtractor(planetId, 1, 100);
@@ -111,8 +117,7 @@ contract E2EFullLoopTest is Test {
 
         vm.warp(block.timestamp + 4 hours);
         vm.startPrank(alice);
-        uint256 mined = extractor.claimToFleet(planetId, aliceFleet);
-        assertEq(mined, 400);
+        assertEq(extractor.claimToFleet(planetId, aliceFleet), 400);
         ledger.unloadCargo(aliceFleet, planetId, 1, 200);
         fuel.approve(address(market), 100e18);
         uint256 orderId = market.placeOrder(planetId, 1, 200, 1e18, uint64(block.number + 100));
@@ -124,7 +129,6 @@ contract E2EFullLoopTest is Test {
         vm.stopPrank();
         assertEq(tokens.balanceOf(bob, 1), 100);
 
-        // 4. Radar Ping -> Valid 10-input ZK Respond (8h immunity)
         fsm.transitionState(bobFleet, IFleetState.FleetState.Stealth);
         vm.prank(bob);
         radar.registerStealth(1, bobFleet);
@@ -134,11 +138,11 @@ contract E2EFullLoopTest is Test {
         (uint256 pingId,) = radar.initiatePing(1, beacon.currentRound(), "");
         vm.stopPrank();
 
+        bytes32 newBobHash = hasher.hashCoord(81, 96, 112, salt);
         vm.prank(bob);
-        radar.respondToPing(pingId, new bytes(64), keccak256("bob-new-coord"));
+        radar.respondToPing(pingId, new bytes(64), newBobHash);
         assertGt(fsm.getFleetInfo(bobFleet).immuneUntil, block.timestamp);
 
-        // 5. Two-phase Snapshot Combat -> Claim Loot
         CombatMath.ShipUnit[] memory attUnits = new CombatMath.ShipUnit[](1);
         attUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Assault, 100, 100, 60, 0);
         CombatMath.ShipUnit[] memory defUnits = new CombatMath.ShipUnit[](1);

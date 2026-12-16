@@ -14,7 +14,7 @@
 | `contracts/src/world/` | T-201 ~ T-205 | 兩步探索、停機坪懶惰驅逐、過熱採掘機 + ERC-4907、Lv.0–3 基建 + O(1) 黑名單、防搶跑掛單簿 |
 | `contracts/src/combat/` | T-301, T-302 | `GravityWaveRadar`（O(1) Swap-and-Pop + 1x–16x 熱度）與 `SnapshotCombat`（快照鎖艙） |
 | `circuits/move_circuit/` | T-002 | Noir 1.0.0 `MoveCircuit`（6 項約束 + `2^31` 偏移座標 JSON Schema） |
-| `infra/` | T-401 | PoA `gasPrice = 0` 私有鏈、`genesis.json`、Raw RLP 重播驗證與空投 Merkle 工具 |
+| `infra/` | T-401 | 本地開發網 `docker-compose.anvil.yml`（Anvil `--hardfork osaka`，可跑真 MoveVerifier 與 EIP-2537 beacon）；Clique PoA `docker-compose.yml` 僅作出塊與 Raw RLP 重播驗證（最高 Shanghai，無法執行 Cancun/Prague 合約）；空投 Merkle 工具 |
 | `client/` | T-402 | 極簡 Web UI、Web Worker 證明計算與 Node.js/TS CLI 自動回應守護程式 |
 | `docs/` | T-001 | Gas Benchmark 報告 |
 

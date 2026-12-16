@@ -161,21 +161,7 @@ contract GravityWaveRadar is Ownable {
         fuel.transferFrom(msg.sender, rewardPool, poolAmt);
 
         bytes32 rand = beacon.fulfillOrGet(beaconRound, beaconProof);
-        uint256[] storage candidates = _stealthFleets[sectorId];
-        uint256 len = candidates.length;
-        if (len == 0) revert NoTargetableStealthFleets(sectorId);
-
-        uint256 startIdx = uint256(rand) % len;
-        bool found = false;
-        for (uint256 i = 0; i < len; ++i) {
-            uint256 candId = candidates[(startIdx + i) % len];
-            if (fleetState.isTargetableByRadar(candId)) {
-                targetFleetId = candId;
-                found = true;
-                break;
-            }
-        }
-        if (!found) revert NoTargetableStealthFleets(sectorId);
+        targetFleetId = _pickTargetFleet(sectorId, rand);
 
         pingId = nextPingId++;
         uint64 deadline = uint64(block.timestamp + RESPONSE_WINDOW);
@@ -276,5 +262,19 @@ contract GravityWaveRadar is Ownable {
         if (newCoordHash == bytes32(0) || zkProof.length == 0) revert InvalidSafetyProof();
         bytes32[] memory pubInputs = buildMovePublicInputs(info, sectorId, newCoordHash);
         if (!verifier.verify(zkProof, pubInputs)) revert InvalidSafetyProof();
+    }
+
+    function _pickTargetFleet(uint32 sectorId, bytes32 rand) internal view returns (uint256) {
+        uint256[] storage candidates = _stealthFleets[sectorId];
+        uint256 len = candidates.length;
+        if (len == 0) revert NoTargetableStealthFleets(sectorId);
+        uint256 startIdx = uint256(rand) % len;
+        for (uint256 i = 0; i < len; ++i) {
+            uint256 candId = candidates[(startIdx + i) % len];
+            if (fleetState.isTargetableByRadar(candId)) {
+                return candId;
+            }
+        }
+        revert NoTargetableStealthFleets(sectorId);
     }
 }
