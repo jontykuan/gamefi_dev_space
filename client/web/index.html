@@ -7,169 +7,87 @@
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
     h1 { font-size: 1.2rem; color: #38bdf8; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-top: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
     label { display: block; font-size: 0.82rem; margin-top: 8px; color: #94a3b8; }
     input, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 4px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
     button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: bold; margin-top: 10px; }
-    button:hover { background: #0369a1; }
-    ul { list-style: none; padding: 0; }
-    li.slot { padding: 8px; margin: 6px 0; background: #0f172a; border: 1px dashed #64748b; cursor: grab; border-radius: 4px; }
-    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 180px; }
+    button:hover:not(:disabled) { background: #0369a1; }
+    button:disabled { background: #334155; border-color: #475569; color: #94a3b8; cursor: not-allowed; }
+    .row { display: flex; gap: 6px; }
+    .warn { font-size: 0.76rem; color: #fbbf24; margin-top: 6px; }
+    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; }
   </style>
 </head>
 <body>
-  <h1>Project Aether｜封測極簡控制台（真實 JSON-RPC / MetaMask 交易）</h1>
+  <h1>Project Aether｜封測極簡控制台（真實 Noir + Barretenberg UltraHonk EVM）</h1>
 
   <div class="card">
-    <div style="display:grid; grid-template-columns: 2fr 2fr 1fr; gap:8px;">
+    <div class="row">
+      <button id="btnPresetBase" type="button" style="width:auto;">套用 Base Sepolia (84532)</button>
+      <button id="btnPresetAnvil" type="button" style="width:auto;">套用 Anvil Osaka (8545)</button>
+    </div>
+    <div style="display:grid; grid-template-columns: 2fr 2fr 2fr 1fr; gap:8px;">
       <div>
-        <label>RPC URL（Anvil / PoA）</label>
-        <input id="rpc" value="http://127.0.0.1:8545" />
+        <label>RPC URL</label>
+        <input id="rpc" value="https://sepolia.base.org" />
       </div>
       <div>
-        <label>目標合約位址（Exploration / Radar / Market）</label>
-        <input id="targetContract" placeholder="0x..." />
+        <label>GravityWaveRadar 合約地址</label>
+        <input id="radarContract" value="0x1aA0558d85a0D734fd051e17eD0d29c6e01ac09c" />
       </div>
       <div>
-        <label>連線狀態</label>
-        <button id="btnConnect">連線錢包 / RPC</button>
+        <label>FleetStateMachine 合約地址</label>
+        <input id="fsmContract" value="0x78a70e1ca4Bf68284bc616ebCf34a6A06fA8274e" />
+      </div>
+      <div>
+        <label>連線錢包 / 預載 SRS</label>
+        <button id="btnConnect" type="button">連線錢包 / RPC</button>
       </div>
     </div>
     <pre id="connLog">尚未連線</pre>
+    <pre id="srsStatus">SRS 狀態：尚未初始化（請先連線錢包/RPC 觸發預載）</pre>
   </div>
 
   <div class="grid">
     <div class="card">
-      <h3>1. 座標探索 & MoveCircuit (Web Worker)</h3>
-      <label>目標座標 (X, Y, Z)</label>
-      <div style="display:flex; gap:6px;">
-        <input id="nx" type="number" value="13" />
-        <input id="ny" type="number" value="-1" />
-        <input id="nz" type="number" value="0" />
+      <h3>1. 雷達回應 MoveCircuit（真實 UltraHonk）</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Fleet ID</label><input id="fleetId" type="number" value="1" /></div>
+        <div style="flex:1;"><label>Ping ID</label><input id="pingId" type="number" value="1" /></div>
       </div>
-      <button id="btnProve">計算 Proof 並送出鏈上交易</button>
+      <button id="btnSyncFleet" type="button">讀取鏈上 FleetInfo 與 Ping</button>
+
+      <label>目前私有座標 (oldX, oldY, oldZ) 與 oldSalt</label>
+      <div class="row">
+        <input id="ox" type="number" placeholder="oldX" />
+        <input id="oy" type="number" placeholder="oldY" />
+        <input id="oz" type="number" placeholder="oldZ" />
+      </div>
+      <input id="osalt" placeholder="oldSalt (由 localStorage 自動載入或手動填入)" />
+
+      <label>新私有座標 (newX, newY, newZ) 與 newSalt（留空自動隨機產生）</label>
+      <div class="row">
+        <input id="nx" type="number" placeholder="newX" />
+        <input id="ny" type="number" placeholder="newY" />
+        <input id="nz" type="number" placeholder="newZ" />
+      </div>
+      <input id="nsalt" placeholder="newSalt (留空由 crypto.getRandomValues 產生)" />
+      <div class="warn">注意：座標與 salt 僅存於瀏覽器 localStorage；遺失 salt 將無法證明舊座標。</div>
+
+      <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法產生真實 ZK proof">回應 Ping（產證並送出 respondToPing）</button>
       <pre id="proveLog">待命...</pre>
     </div>
 
     <div class="card">
-      <h3>2. 戰鬥拖曳排陣（Bitmask Commitment）</h3>
-      <ul id="formation">
-        <li class="slot" draggable="true" data-idx="0">[0] Assault（突擊艦）</li>
-        <li class="slot" draggable="true" data-idx="1">[1] Shield（護盾艦）</li>
-        <li class="slot" draggable="true" data-idx="2">[2] Disruptor（干擾艦）</li>
-      </ul>
-      <button id="btnCommitOrder">送出排陣交易</button>
-      <pre id="orderLog">順序: [0, 1, 2]</pre>
-    </div>
-
-    <div class="card">
-      <h3>3. 掛單簿 & 雷達監聽</h3>
-      <label>自訂 Calldata (0x...)</label>
+      <h3>2. 自訂 Calldata 除錯工具</h3>
+      <label>自訂 Calldata (0x...，送往上方 Radar 合約)</label>
       <input id="rawData" placeholder="0x..." />
-      <button id="btnSendRaw">送出交易並查詢回執</button>
-      <pre id="marketLog">掛單簿就緒（5 $FUEL 刊登 / maxBuyerTaxBps 防搶跑）</pre>
+      <button id="btnSendRaw" type="button">送出交易並查詢回執</button>
+      <pre id="marketLog">就緒</pre>
     </div>
   </div>
 
-  <script>
-    let activeAccount = null;
-    async function rpc(method, params = []) {
-      const url = document.getElementById("rpc").value.trim();
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
-      });
-      const json = await res.json();
-      if (json.error) throw new Error(json.error.message || JSON.stringify(json.error));
-      return json.result;
-    }
-
-    async function sendTx(to, data) {
-      if (window.ethereum) {
-        const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
-        activeAccount = accounts[0];
-        return window.ethereum.request({ method: "eth_sendTransaction", params: [{ from: activeAccount, to, data }] });
-      }
-      if (!activeAccount) {
-        const accs = await rpc("eth_accounts");
-        activeAccount = accs[0];
-      }
-      return rpc("eth_sendTransaction", [{ from: activeAccount, to, data }]);
-    }
-
-    document.getElementById("btnConnect").onclick = async () => {
-      try {
-        const blockNum = await rpc("eth_blockNumber");
-        const accs = await rpc("eth_accounts");
-        activeAccount = accs[0] || null;
-        document.getElementById("connLog").textContent = `已連線 | Block=${parseInt(blockNum, 16)} | Account=${activeAccount}`;
-      } catch (err) {
-        document.getElementById("connLog").textContent = "連線失敗: " + err.message;
-      }
-    };
-
-    const worker = new Worker("./worker.js");
-    document.getElementById("btnProve").onclick = () => {
-      const newX = Number(document.getElementById("nx").value);
-      const newY = Number(document.getElementById("ny").value);
-      const newZ = Number(document.getElementById("nz").value);
-      worker.postMessage({ oldX: 10, oldY: -5, oldZ: 0, newX, newY, newZ, nonce: 1 });
-    };
-    worker.onmessage = async (e) => {
-      const to = document.getElementById("targetContract").value.trim();
-      const out = { ...e.data };
-      if (to && /^0x[0-9a-fA-F]{40}$/.test(to)) {
-        try {
-          out.txHash = await sendTx(to, e.data.proofHex);
-        } catch (err) {
-          out.txError = err.message;
-        }
-      }
-      document.getElementById("proveLog").textContent = JSON.stringify(out, null, 2);
-    };
-
-    const list = document.getElementById("formation");
-    let dragged = null;
-    list.addEventListener("dragstart", (e) => { dragged = e.target; });
-    list.addEventListener("dragover", (e) => { e.preventDefault(); });
-    list.addEventListener("drop", (e) => {
-      e.preventDefault();
-      if (e.target.classList.contains("slot") && e.target !== dragged) {
-        list.insertBefore(dragged, e.target);
-        const order = [...list.querySelectorAll(".slot")].map(el => Number(el.dataset.idx));
-        document.getElementById("orderLog").textContent = "順序: " + JSON.stringify(order);
-      }
-    });
-    document.getElementById("btnCommitOrder").onclick = async () => {
-      const order = [...list.querySelectorAll(".slot")].map(el => Number(el.dataset.idx));
-      const to = document.getElementById("targetContract").value.trim();
-      const hexOrder = "0x" + order.map(n => n.toString(16).padStart(2, "0")).join("");
-      if (to && /^0x[0-9a-fA-F]{40}$/.test(to)) {
-        try {
-          const txHash = await sendTx(to, hexOrder);
-          document.getElementById("orderLog").textContent = `已送出排陣 ${JSON.stringify(order)} | tx=${txHash}`;
-          return;
-        } catch (err) {
-          document.getElementById("orderLog").textContent = "送出失敗: " + err.message;
-          return;
-        }
-      }
-      document.getElementById("orderLog").textContent = "已鎖定 Bitmask 排列（請填寫合約位址送鏈）: " + JSON.stringify(order);
-    };
-
-    document.getElementById("btnSendRaw").onclick = async () => {
-      const to = document.getElementById("targetContract").value.trim();
-      const data = document.getElementById("rawData").value.trim() || "0x";
-      try {
-        const txHash = await sendTx(to, data);
-        const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
-        document.getElementById("marketLog").textContent = JSON.stringify({ txHash, status: receipt?.status }, null, 2);
-      } catch (err) {
-        document.getElementById("marketLog").textContent = "交易失敗: " + err.message;
-      }
-    };
-  </script>
+  <script type="module" src="./dist/app.js"></script>
 </body>
 </html>

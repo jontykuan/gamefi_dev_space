@@ -4,11 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "daemon": "node --experimental-strip-types src/cli-daemon.ts",
-    "serve:web": "npx serve web -l 3000"
+    "build:web": "node scripts/build-web.mjs",
+    "build:daemon": "esbuild src/cli-daemon.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/cli-daemon.mjs",
+    "sync:circuit": "cd ../circuits/move_circuit && nargo compile && mkdir -p ../../client/web/artifacts && cp target/move_circuit.json ../../client/web/artifacts/move_circuit.json",
+    "daemon": "npm run build:daemon && node dist/cli-daemon.mjs",
+    "serve:web": "npm run build:web && npx serve web -l 3000"
   },
   "dependencies": {
+    "@aztec-foundation/bb.js": "6.1.0",
+    "@noir-lang/noir_js": "1.0.0",
     "viem": "^2.21.0",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.2"
   }
 }

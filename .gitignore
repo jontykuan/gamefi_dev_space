@@ -3,6 +3,9 @@ contracts/cache/
 contracts/broadcast/
 circuits/move_circuit/target/
 client/node_modules/
+client/dist/
+client/web/dist/
+client/.aether-fleet-state.json
 **/__pycache__/
 *.pyc
 .DS_Store

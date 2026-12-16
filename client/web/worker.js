@@ -1,19 +1,58 @@
+import { initProver, generateMoveProof } from "../src/move-prover.ts";
+
+let proverHandle = null;
+let initPromise = null;
+
 self.onmessage = async (e) => {
-  const { oldX, oldY, oldZ, newX, newY, newZ, nonce } = e.data;
-  const t0 = performance.now();
-  // 2^31 offset coordinate encoding check
-  const OFFSET = 2147483648;
-  const dx = Math.abs((newX + OFFSET) - (oldX + OFFSET));
-  const dy = Math.abs((newY + OFFSET) - (oldY + OFFSET));
-  const dz = Math.abs((newZ + OFFSET) - (oldZ + OFFSET));
-  const manhattan = dx + dy + dz;
-  const euclidSq = dx * dx + dy * dy + dz * dz;
+  const msg = e.data || {};
+  try {
+    if (msg.type === "init") {
+      if (!initPromise) {
+        initPromise = (async () => {
+          const res = await fetch(msg.circuitUrl || "../artifacts/move_circuit.json");
+          if (!res.ok) {
+            throw new Error(`Failed to fetch circuit artifact: HTTP ${res.status}`);
+          }
+          const circuitJson = await res.json();
+          const threads = self.crossOriginIsolated ? undefined : 1;
+          proverHandle = await initProver(circuitJson, { threads });
+          return proverHandle;
+        })();
+      }
+      const handle = await initPromise;
+      self.postMessage({ type: "ready", initMs: handle.initMs });
+      return;
+    }
 
-  // Deterministic proof commitment stub ready for Noir WASM Barretenberg backend
-  const payload = JSON.stringify({ ox: oldX + OFFSET, oy: oldY + OFFSET, oz: oldZ + OFFSET, nx: newX + OFFSET, ny: newY + OFFSET, nz: newZ + OFFSET, nonce });
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
-  const proofHex = "0x" + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-  const elapsedMs = (performance.now() - t0).toFixed(2);
+    if (msg.type === "prove") {
+      if (!proverHandle) {
+        throw new Error("SRS / prover not initialized yet; connect wallet first.");
+      }
+      const p = msg.payload;
+      const result = await generateMoveProof(proverHandle, {
+        expectedOldCoordHash: p.expectedOldCoordHash,
+        sectorId: BigInt(p.sectorId),
+        oldNonce: BigInt(p.oldNonce),
+        elapsedSec: BigInt(p.elapsedSec),
+        oldX: BigInt(p.oldX),
+        oldY: BigInt(p.oldY),
+        oldZ: BigInt(p.oldZ),
+        oldSalt: BigInt(p.oldSalt),
+        newX: BigInt(p.newX),
+        newY: BigInt(p.newY),
+        newZ: BigInt(p.newZ),
+        newSalt: BigInt(p.newSalt),
+      });
+      self.postMessage({ type: "proof", ...result });
+      return;
+    }
 
-  self.postMessage({ proofHex, manhattan, euclidSq, elapsedMs });
+    throw new Error(`Unknown worker message type: ${String(msg.type)}`);
+  } catch (err) {
+    self.postMessage({
+      type: "error",
+      stage: msg.type || "unknown",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 };
