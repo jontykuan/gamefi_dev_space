@@ -1,6 +1,6 @@
 # 產品需求文件（PRD）：去中心化深空探索與地緣經濟策略遊戲
 
-**文件版本：** v5.7.1（sector 對齊、年齡遞減公式、星權鑄造 coordHash、GameConfig）
+**文件版本：** v5.7.2（實作陷阱修正、星權鑄造明文錨點、深空即時 sector 檢查）
 
 **目標受眾：** 智能合約工程師、ZK 電路開發者、全端工程師、遊戲數值與經濟企劃
 
@@ -406,6 +406,14 @@ PRD v5.7 同步實作現況、2026-12-16 開局生態裁決與 2026-12-17 機制
 
 1. **Sector 定案**：`SECTOR_HALF_SPAN = 10,000` 維持合約現行值，PRD 對齊，不重編電路常數。
 2. **年齡遞減公式**：主池產率 = 基礎值 × 1/(1 + 年齡天數/半衰期)，半衰期暫定 30 天，參數進 GameConfig 可調。年齡以創建區塊與當前區塊差計；棄船重生重置年齡並清零原資產。
-3. **星權鑄造 coordHash**：`mintPlanetWithDeed(deedTokenId, coordHash)`，明文座標不進 calldata，Event 只暴露 sectorId。
+3. **星權鑄造（v5.7.2 修訂，取代 coordHash 版）**：路線 A，`mintPlanetWithDeed(deedTokenId, x, y, z)`，合約計算 sectorId 與防重鑄。星球靜態錨點為明文座標例外（與探索星球公開座標一致）；隱匿對象是艦隊而非星球。
 4. **GameConfig**：待裁決參數（起始包 100、鑄艦 20、建艦 150、主池基礎產率、通訊半徑與傳輸上限、假交易成本等）集中於 GameConfig 可配置 Storage 並給暫定預設值，邏輯合約不寫死；前端經 `getConfig()` 讀取。
 5. **工單切分**：採金魚原則原子工單 G-01～G-07b（單一內聚邊界、對抗測試伴生、合併全綠、Event/view 可觀測），第一批 G-01、G-02、G-07a 並行。
+
+## v5.7.2 實作陷阱修正（2026-12-17）
+
+1. **年齡遞減整數公式**：`rate = baseRate * H / (H + ageBlocks)`，H 為半衰期區塊數（Base 2 秒出塊，30 天 = 1,296,000，存 GameConfig）。禁止浮點式寫法，整數除法歸零陷阱。
+2. **電路/合約邊界**：Noir move_circuit 只證明起終點雜湊、三軸位移 (dx,dy,dz)、distSq 與 sector 邊界；時間平方根曲線（Math.sqrt(distSq) × GameConfig.timeFactor）全在 Solidity 端，調參數不重編電路。
+3. **棄船重置前置條件**：名下無 Active/InTransit 艦隊、貨艙與未領主池收益清零，才准重置 createdBlock，防白嫖產率。
+4. **深空交易即時 sector 檢查**：雙方皆非 InTransit 且合約 Storage 即時維護之 sectorId 相同始可交割，非過期快取。
+5. **G-06c 相依**：G-03c、G-03d（與深空交易無關）。
