@@ -110,14 +110,14 @@ contract E2EFullLoopTest is Test {
 
         vm.startPrank(alice);
         docking.dockAtPlanet(aliceFleet, planetId, 0);
-        extractor.installExtractor(planetId, 1, 100);
+        extractor.installExtractor(planetId, 1);
         infra.setInfraLevel(planetId, 2);
         infra.setPlanetTaxBps(planetId, 200);
         vm.stopPrank();
 
         vm.warp(block.timestamp + 4 hours);
         vm.startPrank(alice);
-        assertEq(extractor.claimToFleet(planetId, aliceFleet), 400);
+        assertEq(extractor.claimToFleet(planetId, aliceFleet), 1200);
         ledger.unloadCargo(aliceFleet, planetId, 1, 200);
         fuel.approve(address(market), 100e18);
         uint256 orderId = market.placeOrder(planetId, 1, 200, 1e18, uint64(block.number + 100));

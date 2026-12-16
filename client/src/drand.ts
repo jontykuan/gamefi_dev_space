@@ -8,6 +8,13 @@ export const DRAND_QUICKNET_GENESIS = 1692803367;
 export const DRAND_QUICKNET_PERIOD = 3;
 export const DRAND_QUICKNET_API_BASE = `https://api.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`;
 
+export const DRAND_QUICKNET_ENDPOINTS: readonly string[] = [
+  `https://api.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
+  `https://api2.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
+  `https://api3.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
+  `https://drand.cloudflare.com/${DRAND_QUICKNET_CHAIN_HASH}`,
+];
+
 // BLS12-381 base field modulus p (p % 4 === 3)
 const BLS_P =
   0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaabn;
@@ -82,60 +89,120 @@ export interface DrandBeaconResponse {
   round: number;
   randomness: string;
   signature: string;
+  endpointUsed?: string;
+}
+
+export interface FetchDrandOptions {
+  requestTimeoutMs?: number;
+  maxSweeps?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
 }
 
 export function roundTimestamp(round: number): number {
   return DRAND_QUICKNET_GENESIS + (round - 1) * DRAND_QUICKNET_PERIOD;
 }
 
+async function fetchSingleEndpoint(
+  endpoint: string,
+  round: number,
+  timeoutMs: number
+): Promise<DrandBeaconResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const base = endpoint.replace(/\/+$/, "");
+    const res = await fetch(`${base}/public/${round}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${base}`);
+    }
+    const data = (await res.json()) as DrandBeaconResponse;
+    if (!data.signature || Number(data.round) !== round) {
+      throw new Error(`Invalid drand payload from ${base} for round ${round}`);
+    }
+    return { ...data, endpointUsed: base };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchDrandRound(
   round: number | bigint,
-  apiBase = DRAND_QUICKNET_API_BASE
+  endpointsOrBase: string | readonly string[] = DRAND_QUICKNET_ENDPOINTS,
+  opts?: FetchDrandOptions
 ): Promise<DrandBeaconResponse> {
   const r = Number(round);
-  const res = await fetch(`${apiBase}/public/${r}`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!res.ok) {
-    throw new Error(`drand API HTTP ${res.status} for round ${r}`);
+  const endpoints =
+    typeof endpointsOrBase === "string"
+      ? [endpointsOrBase, ...DRAND_QUICKNET_ENDPOINTS.filter((e) => e !== endpointsOrBase)]
+      : endpointsOrBase.length > 0
+        ? endpointsOrBase
+        : DRAND_QUICKNET_ENDPOINTS;
+
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? 1500;
+  const maxSweeps = opts?.maxSweeps ?? 2;
+  const baseBackoffMs = opts?.baseBackoffMs ?? 200;
+  const maxBackoffMs = opts?.maxBackoffMs ?? 2000;
+
+  const errors: string[] = [];
+  for (let sweep = 0; sweep < maxSweeps; sweep++) {
+    for (const ep of endpoints) {
+      try {
+        return await fetchSingleEndpoint(ep, r, requestTimeoutMs);
+      } catch (err) {
+        errors.push(`${ep}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (sweep + 1 < maxSweeps) {
+      const delay = Math.min(maxBackoffMs, baseBackoffMs * 2 ** sweep);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
   }
-  const data = (await res.json()) as DrandBeaconResponse;
-  if (!data.signature || Number(data.round) !== r) {
-    throw new Error(`Unexpected drand response for round ${r}`);
-  }
-  return data;
+  throw new Error(`All drand endpoints failed for round ${r}: ${errors.join("; ")}`);
 }
 
 export async function waitForDrandProof(
   targetRound: number | bigint,
   opts?: {
     apiBase?: string;
+    endpoints?: readonly string[];
     pollIntervalMs?: number;
     timeoutMs?: number;
+    requestTimeoutMs?: number;
     onTick?: (info: { targetRound: number; remainingSec: number; status: string }) => void;
   }
 ): Promise<{ beaconProof: Hex; response: DrandBeaconResponse }> {
   const r = Number(targetRound);
-  const apiBase = opts?.apiBase ?? DRAND_QUICKNET_API_BASE;
-  const pollIntervalMs = opts?.pollIntervalMs ?? 1200;
+  const endpoints = opts?.endpoints ?? (opts?.apiBase ? [opts.apiBase] : DRAND_QUICKNET_ENDPOINTS);
+  const pollIntervalMs = opts?.pollIntervalMs ?? 1000;
   const timeoutMs = opts?.timeoutMs ?? 60_000;
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? 1500;
   const targetTs = roundTimestamp(r);
   const startedAt = Date.now();
 
+  let attempt = 0;
   while (Date.now() - startedAt < timeoutMs) {
     const remainingSec = Math.max(0, Math.ceil(targetTs - Date.now() / 1000));
     try {
-      const response = await fetchDrandRound(r, apiBase);
+      const response = await fetchDrandRound(r, endpoints, {
+        requestTimeoutMs,
+        maxSweeps: 1,
+      });
       const beaconProof = decompressG1ToEip2537(response.signature);
       opts?.onTick?.({ targetRound: r, remainingSec: 0, status: "ready" });
       return { beaconProof, response };
     } catch (err) {
+      attempt++;
+      const backoff = Math.min(3000, pollIntervalMs * Math.min(2 ** Math.min(attempt - 1, 2), 3));
       opts?.onTick?.({
         targetRound: r,
         remainingSec,
         status: err instanceof Error ? err.message : String(err),
       });
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      await new Promise((resolve) => setTimeout(resolve, backoff));
     }
   }
   throw new Error(`Timed out waiting for drand Quicknet round ${r}`);

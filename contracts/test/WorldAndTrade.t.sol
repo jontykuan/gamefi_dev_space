@@ -124,7 +124,7 @@ contract WorldAndTradeTest is Test {
         docking.dockAtPlanet(f1, planetId, 0);
 
         vm.startPrank(alice);
-        extractor.installExtractor(planetId, 1, 100);
+        extractor.installExtractor(planetId, 1);
         planets.setUser(planetId, bob, uint64(block.timestamp + 2 days));
         vm.stopPrank();
 

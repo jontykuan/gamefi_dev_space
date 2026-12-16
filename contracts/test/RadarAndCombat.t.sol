@@ -289,7 +289,7 @@ contract RadarAndCombatTest is Test {
 
         // 4. Re-enter Stealth while docked, then claimToFleet auto-exposes & removes from stealth list
         vm.prank(bob);
-        extractor.installExtractor(planetId, 1, 100);
+        extractor.installExtractor(planetId, 1);
         vm.warp(block.timestamp + 1 hours);
         vm.prank(bob);
         radar.registerStealth(1, bobFleet);

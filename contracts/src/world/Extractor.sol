@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {GameConfig} from "../core/GameConfig.sol";
 
 /// @title Extractor
 /// @notice Duty-cycle overheating extractor with ERC-4907 renter maintenance (T-203).
 ///         Lv.1 = 4h, Lv.2 = 12h, Lv.3 = 24h cap per maintenance cycle.
-contract Extractor {
+///         G-01: ratePerHour is computed on-chain from GameConfig + PlanetNFT.maxScale + level.
+contract Extractor is Ownable {
     struct ExtractorState {
         uint8 level; // 1, 2, 3
         uint256 ratePerHour;
@@ -16,24 +19,32 @@ contract Extractor {
         uint64 lastClaimAt;
     }
 
+    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 100;
+
     PlanetNFT public immutable planets;
     IFleetState public immutable fleetState;
     ICargoLedger public immutable cargoLedger;
+    GameConfig public gameConfig;
 
     mapping(uint256 => ExtractorState) public extractors;
 
     error UnauthorizedPlanetOperator(address caller, uint256 planetId);
     error InvalidExtractorLevel(uint8 level);
     error FleetNotDockedAtPlanet(uint256 fleetId, uint256 planetId);
+    error CallerCannotSpecifyRatePerHour();
 
     event ExtractorInstalled(uint256 indexed planetId, uint8 level, uint256 ratePerHour);
     event ExtractorMaintained(uint256 indexed planetId, address indexed operator, uint64 timestamp);
     event ExtractorClaimed(uint256 indexed planetId, uint256 indexed fleetId, uint256 amount);
 
-    constructor(address _planets, address _fleetState, address _cargoLedger) {
+    constructor(address _planets, address _fleetState, address _cargoLedger) Ownable(msg.sender) {
         planets = PlanetNFT(_planets);
         fleetState = IFleetState(_fleetState);
         cargoLedger = ICargoLedger(_cargoLedger);
+    }
+
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
     }
 
     function dutyCycleSeconds(uint8 level) public pure returns (uint64) {
@@ -47,9 +58,20 @@ contract Extractor {
         return planets.ownerOf(planetId) == caller || planets.userOf(planetId) == caller;
     }
 
-    function installExtractor(uint256 planetId, uint8 level, uint256 ratePerHour) external {
-        if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
+    function computeRatePerHour(uint256 planetId, uint8 level) public view returns (uint256) {
         dutyCycleSeconds(level);
+        (,,, uint8 maxScale) = planets.planetData(planetId);
+        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        uint256 baseRate = address(gameConfig) != address(0)
+            ? gameConfig.getConfig().extractorBaseRatePerHour
+            : DEFAULT_BASE_RATE_PER_HOUR;
+        return baseRate * uint256(level) * scale;
+    }
+
+    /// @notice Installs or upgrades extractor; ratePerHour is determined strictly on-chain.
+    function installExtractor(uint256 planetId, uint8 level) external {
+        if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
+        uint256 ratePerHour = computeRatePerHour(planetId, level);
         uint64 nowTs = uint64(block.timestamp);
         extractors[planetId] = ExtractorState({
             level: level,
@@ -58,6 +80,11 @@ contract Extractor {
             lastClaimAt: nowTs
         });
         emit ExtractorInstalled(planetId, level, ratePerHour);
+    }
+
+    /// @notice Legacy 3-arg signature permanently disabled: callers cannot specify custom ratePerHour.
+    function installExtractor(uint256, uint8, uint256) external pure {
+        revert CallerCannotSpecifyRatePerHour();
     }
 
     function maintainExtractor(uint256 planetId) external {
