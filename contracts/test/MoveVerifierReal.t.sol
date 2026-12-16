@@ -33,8 +33,8 @@ contract MoveVerifierRealTest is Test {
     }
 
     function _loadFixture() internal view returns (bytes memory proof, bytes32[] memory pubInputs) {
-        proof = vm.readFileBinary("test/fixtures/move_proof.bin");
-        bytes memory rawPub = vm.readFileBinary("test/fixtures/move_public_inputs.bin");
+        proof = vm.parseBytes(vm.readFile("test/fixtures/move_proof.hex"));
+        bytes memory rawPub = vm.parseBytes(vm.readFile("test/fixtures/move_public_inputs.hex"));
         require(rawPub.length == 320, "expected 10 x 32-byte public inputs");
         pubInputs = new bytes32[](10);
         for (uint256 i = 0; i < 10; ++i) {
