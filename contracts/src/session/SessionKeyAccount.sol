@@ -6,7 +6,10 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 
 /// @title SessionKeyAccount
-/// @notice ERC-4337 style scoped Session Key executor for automated radar ZK responses (T-003).
+/// @notice Standalone Session Key prototype for automated radar ZK responses (T-003).
+///         NOTE (T-003 downgrade): This is NOT a full ERC-4337 smart account (it does NOT wire
+///         an EntryPoint or bundler UserOperation flow). Full ERC-4337 integration is deferred
+///         until core gameplay validation is complete.
 ///         Enforces validUntil, maxFuelPerAction, maxTotalFuel, and instant revoke.
 contract SessionKeyAccount is Ownable {
     using ECDSA for bytes32;
@@ -59,32 +62,28 @@ contract SessionKeyAccount is Ownable {
     function executeRadarAutoResponse(
         address sessionKey,
         uint256 fleetId,
-        uint256 fuelUsed,
+        uint256 fuelCost,
         bytes32 nonce,
         bytes calldata signature
     ) external {
-        if (usedNonces[nonce]) revert NonceAlreadyUsed(nonce);
-
-        SessionPolicy storage policy = sessions[sessionKey];
-        if (!policy.active || block.timestamp > policy.validUntil) {
+        SessionPolicy storage p = sessions[sessionKey];
+        if (!p.active || block.timestamp > p.validUntil) {
             revert SessionInactiveOrExpired(sessionKey);
         }
-        if (fuelUsed > policy.maxFuelPerAction) {
-            revert SessionFuelPerActionExceeded(fuelUsed, policy.maxFuelPerAction);
+        if (fuelCost > p.maxFuelPerAction) {
+            revert SessionFuelPerActionExceeded(fuelCost, p.maxFuelPerAction);
         }
-        uint256 nextSpent = policy.spentFuel + fuelUsed;
-        if (nextSpent > policy.maxTotalFuel) {
-            revert SessionTotalFuelExceeded(nextSpent, policy.maxTotalFuel);
+        if (p.spentFuel + fuelCost > p.maxTotalFuel) {
+            revert SessionTotalFuelExceeded(p.spentFuel + fuelCost, p.maxTotalFuel);
         }
+        if (usedNonces[nonce]) revert NonceAlreadyUsed(nonce);
 
-        bytes32 digest = keccak256(abi.encodePacked(address(this), block.chainid, fleetId, fuelUsed, nonce))
+        bytes32 digest = keccak256(abi.encodePacked(address(this), block.chainid, fleetId, fuelCost, nonce))
             .toEthSignedMessageHash();
-        if (digest.recover(signature) != sessionKey) {
-            revert InvalidSessionSignature();
-        }
+        if (digest.recover(signature) != sessionKey) revert InvalidSessionSignature();
 
         usedNonces[nonce] = true;
-        policy.spentFuel = nextSpent;
-        emit RadarAutoResponded(sessionKey, fleetId, fuelUsed, nonce);
+        p.spentFuel += fuelCost;
+        emit RadarAutoResponded(sessionKey, fleetId, fuelCost, nonce);
     }
 }

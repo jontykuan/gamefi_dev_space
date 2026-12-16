@@ -1,3 +1,7 @@
+# Geth Clique PoA (v1.13.15) — 僅供區塊產出與 Raw RLP 重播驗證用途（T-401）。
+# 注意：Geth Clique 最高僅支援到 Shanghai，無法執行 Cancun `mcopy`（MoveVerifier）
+# 與 Prague EIP-2537（DrandQuicknetBeacon）。
+# 完整合約與真實 ZK 驗證之本地開發網請使用 `infra/docker-compose.anvil.yml`（anvil --hardfork osaka）。
 services:
   poa-node:
     image: ethereum/client-go:v1.13.15
