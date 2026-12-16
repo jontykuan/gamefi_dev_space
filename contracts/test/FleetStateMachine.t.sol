@@ -4,13 +4,17 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {IFleetState} from "../src/interfaces/IFleetState.sol";
+import {FuelToken} from "../src/core/FuelToken.sol";
 
 contract FleetStateMachineTest is Test {
     FleetStateMachine public fsm;
+    FuelToken public fuel;
     address public alice = address(0xA11CE);
 
     function setUp() public {
         fsm = new FleetStateMachine();
+        fuel = new FuelToken();
+        fsm.setFuelToken(address(fuel));
     }
 
     function test_AllIllegalTransitionsRevert() public {
@@ -67,5 +71,39 @@ contract FleetStateMachineTest is Test {
         fsm.transitionState(id, IFleetState.FleetState.Derelict);
         vm.expectRevert();
         fsm.transitionState(id, IFleetState.FleetState.IdleExposed);
+    }
+
+    function test_PlayerCreateFleetForSelfDeductsFuelAndAllowsMultipleFleets() public {
+        uint256 cost = fsm.fleetBuildFuelCost();
+        fuel.mint(alice, cost * 3);
+
+        vm.startPrank(alice);
+        fuel.approve(address(fsm), cost * 3);
+        uint256 id1 = fsm.createFleetForSelf(7, keccak256("alice-coord-1"));
+        uint256 id2 = fsm.createFleetForSelf(7, keccak256("alice-coord-2"));
+        uint256 id3 = fsm.createFleetForSelf(8, keccak256("alice-coord-3"));
+        vm.stopPrank();
+
+        assertEq(fsm.getFleetInfo(id1).owner, alice);
+        assertEq(fsm.getFleetInfo(id2).owner, alice);
+        assertEq(fsm.getFleetInfo(id3).owner, alice);
+        assertEq(fsm.getFleetInfo(id3).sectorId, 8);
+        assertEq(fuel.balanceOf(alice), 0);
+    }
+
+    function test_PlayerCreateFleetForSelfInsufficientFuelReverts() public {
+        fuel.mint(alice, fsm.fleetBuildFuelCost() - 1);
+        vm.startPrank(alice);
+        fuel.approve(address(fsm), type(uint256).max);
+        vm.expectRevert();
+        fsm.createFleetForSelf(1, keccak256("alice-no-fuel"));
+        vm.stopPrank();
+    }
+
+    function test_PlayerCannotCreateFleetForOthers() public {
+        address bob = address(0xB0B);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IFleetState.UnauthorizedFleetCaller.selector, alice));
+        fsm.createFleet(bob, 1, keccak256("for-bob"));
     }
 }

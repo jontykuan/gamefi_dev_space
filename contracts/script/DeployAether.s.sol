@@ -6,6 +6,7 @@ import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
 import {Poseidon2CoordHasher} from "../src/verifier/Poseidon2CoordHasher.sol";
 import {HonkVerifier} from "../src/verifier/MoveVerifier.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
+import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
 import {DirectionTokens} from "../src/core/DirectionTokens.sol";
@@ -28,6 +29,7 @@ contract DeployAether is Script {
     Poseidon2CoordHasher public coordHasher;
     HonkVerifier public moveVerifier;
     FleetStateMachine public fsm;
+    PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
     FuelToken public fuel;
     DirectionTokens public tokens;
@@ -55,6 +57,7 @@ contract DeployAether is Script {
         tokens = new DirectionTokens();
         ledger = new CargoLedger(address(fsm), address(tokens));
         planets = new PlanetNFT();
+        pioneerShip = new PioneerShipNFT(address(fsm), address(fuel));
 
         exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(coordHasher));
         docking = new PlanetDocking(address(fsm), 8);
@@ -70,6 +73,10 @@ contract DeployAether is Script {
         fsm.setAuthorizedModule(address(extractor), true);
         fsm.setAuthorizedModule(address(radar), true);
         fsm.setAuthorizedModule(address(combat), true);
+        fsm.setRadar(address(radar));
+        fsm.setFuelToken(address(fuel));
+        fsm.setAuthorizedModule(address(pioneerShip), true);
+        fuel.setMinter(address(pioneerShip), true);
 
         roster.setAuthorizedModule(address(combat), true);
         ledger.setAuthorizedModule(address(extractor), true);

@@ -3,14 +3,30 @@ pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {FuelToken} from "./FuelToken.sol";
+
+interface IRadarStealthHook {
+    function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external;
+}
 
 /// @title FleetStateMachine
 /// @notice Enforces the strict FleetState transition matrix (T-101).
 ///         Make Impossible States Impossible: illegal transitions revert deterministically.
 contract FleetStateMachine is IFleetState, Ownable {
+    /// @notice Proposed fuel cost for building additional fleets (pending owner confirmation).
+    uint256 public constant DEFAULT_FLEET_BUILD_FUEL_COST = 150e18;
+
     uint256 public nextFleetId = 1;
+    address public radar;
+    FuelToken public fuelToken;
+    uint256 public fleetBuildFuelCost = DEFAULT_FLEET_BUILD_FUEL_COST;
     mapping(uint256 => FleetInfo) private _fleets;
     mapping(address => bool) public authorizedModules;
+
+    error FuelTokenNotConfigured();
+    event RadarHookUpdated(address indexed radar);
+    event FuelTokenUpdated(address indexed fuelToken);
+    event FleetBuildFuelCostUpdated(uint256 newCost);
 
     constructor() Ownable(msg.sender) {}
 
@@ -25,11 +41,40 @@ contract FleetStateMachine is IFleetState, Ownable {
         authorizedModules[module] = allowed;
     }
 
+    function setRadar(address _radar) external onlyOwner {
+        radar = _radar;
+        emit RadarHookUpdated(_radar);
+    }
+
+    function setFuelToken(address _fuelToken) external onlyOwner {
+        fuelToken = FuelToken(_fuelToken);
+        emit FuelTokenUpdated(_fuelToken);
+    }
+
+    function setFleetBuildFuelCost(uint256 newCost) external onlyOwner {
+        fleetBuildFuelCost = newCost;
+        emit FleetBuildFuelCostUpdated(newCost);
+    }
+
+    /// @notice Player fleet-expansion entry point: burns `fleetBuildFuelCost` FUEL to create a new fleet
+    ///         owned by `msg.sender` with no per-address fleet cap.
+    function createFleetForSelf(uint32 sectorId, bytes32 coordHash) external returns (uint256 fleetId) {
+        if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+        if (fleetBuildFuelCost > 0) {
+            fuelToken.burnFrom(msg.sender, fleetBuildFuelCost);
+        }
+        fleetId = _createFleet(msg.sender, sectorId, coordHash);
+    }
+
     function createFleet(address fleetOwner, uint32 sectorId, bytes32 coordHash)
         external
         onlyModuleOrOwner
         returns (uint256 fleetId)
     {
+        fleetId = _createFleet(fleetOwner, sectorId, coordHash);
+    }
+
+    function _createFleet(address fleetOwner, uint32 sectorId, bytes32 coordHash) internal returns (uint256 fleetId) {
         fleetId = nextFleetId++;
         _fleets[fleetId] = FleetInfo({
             owner: fleetOwner,
@@ -116,6 +161,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
         f.state = to;
         emit FleetStateChanged(fleetId, from, to);
+        if (from == FleetState.Stealth && to != FleetState.Stealth && radar != address(0)) {
+            IRadarStealthHook(radar).onFleetExitStealth(f.sectorId, fleetId);
+        }
     }
 
     function touchAction(uint256 fleetId) external override onlyModuleOrOwner {

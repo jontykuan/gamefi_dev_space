@@ -40,6 +40,12 @@ contract PlanetDocking {
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         if (info.dockedPlanetId != 0) revert AlreadyDocked(fleetId, info.dockedPlanetId);
 
+        if (info.state == IFleetState.FleetState.Stealth || info.state == IFleetState.FleetState.InTransit) {
+            fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
+        } else if (info.state != IFleetState.FleetState.IdleExposed) {
+            revert IFleetState.InvalidStateTransition(fleetId, info.state, IFleetState.FleetState.IdleExposed);
+        }
+
         uint256[] storage berths = _planetBerths[planetId];
         if (berths.length >= maxBerthsPerPlanet) {
             if (evictCandidateId == 0) revert BerthsFullCandidateRequired(planetId);

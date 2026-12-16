@@ -85,6 +85,11 @@ contract Extractor {
         if (info.owner != msg.sender && !_isOwnerOrRenter(planetId, msg.sender)) {
             revert UnauthorizedPlanetOperator(msg.sender, planetId);
         }
+        if (info.state == IFleetState.FleetState.Stealth || info.state == IFleetState.FleetState.InTransit) {
+            fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
+        } else if (info.state != IFleetState.FleetState.IdleExposed) {
+            revert IFleetState.InvalidStateTransition(fleetId, info.state, IFleetState.FleetState.IdleExposed);
+        }
 
         amount = pendingOutput(planetId);
         ExtractorState storage ex = extractors[planetId];

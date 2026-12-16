@@ -14,6 +14,17 @@ import {IMoveVerifier} from "../src/interfaces/IMoveVerifier.sol";
 import {CombatMath} from "../src/libraries/CombatMath.sol";
 import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
+import {PlanetNFT} from "../src/world/PlanetNFT.sol";
+import {PlanetDocking} from "../src/world/PlanetDocking.sol";
+import {Extractor} from "../src/world/Extractor.sol";
+import {Exploration} from "../src/world/Exploration.sol";
+import {ICoordHasher} from "../src/interfaces/ICoordHasher.sol";
+
+contract TestRadarCoordHasher is ICoordHasher {
+    function hashCoord(int32 x, int32 y, int32 z, bytes32 salt) external pure override returns (bytes32) {
+        return keccak256(abi.encodePacked(x, y, z, salt));
+    }
+}
 
 /// @dev Mock verifier used strictly for contract integration tests; enforces all 10 MoveCircuit public inputs.
 contract TenInputTestMoveVerifier is IMoveVerifier {
@@ -59,6 +70,8 @@ contract RadarAndCombatTest is Test {
 
         fsm.setAuthorizedModule(address(radar), true);
         fsm.setAuthorizedModule(address(combat), true);
+        fsm.setRadar(address(radar));
+        fsm.setFuelToken(address(fuel));
         roster.setAuthorizedModule(address(combat), true);
         ledger.setAuthorizedModule(address(combat), true);
 
@@ -69,23 +82,21 @@ contract RadarAndCombatTest is Test {
     function test_T301_StateAndSectorGuards() public {
         uint256 bobFleet = fsm.createFleet(bob, 1, keccak256("bob-secret"));
 
-        // Cannot registerStealth while IdleExposed
-        vm.prank(bob);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                GravityWaveRadar.InvalidFleetStateForAction.selector,
-                bobFleet,
-                IFleetState.FleetState.IdleExposed,
-                IFleetState.FleetState.Stealth
-            )
-        );
-        radar.registerStealth(1, bobFleet);
-
         // Cannot registerStealth into mismatched sectorId
-        fsm.transitionState(bobFleet, IFleetState.FleetState.Stealth);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(GravityWaveRadar.SectorMismatch.selector, uint32(1), uint32(99)));
         radar.registerStealth(99, bobFleet);
+
+        // Non-owner cannot call registerStealth
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(GravityWaveRadar.UnauthorizedStealthCaller.selector, alice));
+        radar.registerStealth(1, bobFleet);
+
+        // Owner calling registerStealth from IdleExposed transitions to Stealth + registers in one step
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.Stealth));
+        assertEq(radar.getStealthFleets(1).length, 1);
 
         // Cannot call recoverFromSignalLost while Stealth
         vm.prank(bob);
@@ -174,5 +185,120 @@ contract RadarAndCombatTest is Test {
         assertFalse(ledger.isLootLocked(defId));
         assertEq(ledger.getFleetCargo(attId, 1), 1000);
         assertEq(ledger.getFleetCargo(attId, 99), 0);
+    }
+
+    function test_RegisterStealthRevertsFromCombatAndSignalLost() public {
+        uint256 bobFleet = fsm.createFleet(bob, 1, keccak256("bob-secret"));
+
+        // CombatLocked -> registerStealth reverts
+        fsm.transitionState(bobFleet, IFleetState.FleetState.CombatLocked);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                GravityWaveRadar.InvalidFleetStateForAction.selector,
+                bobFleet,
+                IFleetState.FleetState.CombatLocked,
+                IFleetState.FleetState.IdleExposed
+            )
+        );
+        radar.registerStealth(1, bobFleet);
+
+        // InBattle -> registerStealth reverts
+        fsm.transitionState(bobFleet, IFleetState.FleetState.InBattle);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                GravityWaveRadar.InvalidFleetStateForAction.selector,
+                bobFleet,
+                IFleetState.FleetState.InBattle,
+                IFleetState.FleetState.IdleExposed
+            )
+        );
+        radar.registerStealth(1, bobFleet);
+
+        // SignalLost -> registerStealth reverts
+        fsm.transitionState(bobFleet, IFleetState.FleetState.Stealth);
+        fsm.transitionState(bobFleet, IFleetState.FleetState.SignalLost);
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                GravityWaveRadar.InvalidFleetStateForAction.selector,
+                bobFleet,
+                IFleetState.FleetState.SignalLost,
+                IFleetState.FleetState.IdleExposed
+            )
+        );
+        radar.registerStealth(1, bobFleet);
+    }
+
+    function test_PublicActionsAutoExposeRemoveStealthAndPreserveImmunity() public {
+        TestRadarCoordHasher coordHasher = new TestRadarCoordHasher();
+        PlanetNFT planets = new PlanetNFT();
+        PlanetDocking docking = new PlanetDocking(address(fsm), 4);
+        Extractor extractor = new Extractor(address(planets), address(fsm), address(ledger));
+        Exploration exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(coordHasher));
+
+        fsm.setAuthorizedModule(address(docking), true);
+        fsm.setAuthorizedModule(address(extractor), true);
+        fsm.setAuthorizedModule(address(exploration), true);
+        ledger.setAuthorizedModule(address(extractor), true);
+        planets.setMinter(address(exploration), true);
+
+        bytes32 salt = keccak256("salt");
+        bytes32 cHash = coordHasher.hashCoord(16, 32, 48, salt);
+        vm.startPrank(bob);
+        fuel.approve(address(fsm), fsm.fleetBuildFuelCost());
+        uint256 bobFleet = fsm.createFleetForSelf(1, cHash);
+        vm.stopPrank();
+
+        // 1. Stealth + respondToPing sets 8h immunity
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertEq(radar.getStealthFleets(1).length, 1);
+
+        vm.startPrank(alice);
+        fuel.approve(address(radar), 100e18);
+        (uint256 pingId,) = radar.initiatePing(1, beacon.currentRound(), "");
+        vm.stopPrank();
+
+        vm.prank(bob);
+        radar.respondToPing(pingId, new bytes(64), cHash);
+        uint64 immuneUntil = fsm.getFleetInfo(bobFleet).immuneUntil;
+        assertGt(immuneUntil, block.timestamp);
+
+        // 2. Public action: exploreChunk auto-exposes to IdleExposed, removes from stealth list, preserves immunity
+        vm.startPrank(bob);
+        fuel.approve(address(exploration), 100e18);
+        exploration.exploreChunk(bobFleet, 16, 32, 48, salt);
+        vm.stopPrank();
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
+        assertEq(radar.getStealthFleets(1).length, 0);
+        assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);
+
+        // 3. Re-enter Stealth, then dockAtPlanet auto-exposes & removes from stealth list
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertEq(radar.getStealthFleets(1).length, 1);
+
+        uint256 planetId = planets.mintPlanet(bob, 1, 1, 50_000, 1);
+        vm.prank(bob);
+        docking.dockAtPlanet(bobFleet, planetId, 0);
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
+        assertEq(radar.getStealthFleets(1).length, 0);
+        assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);
+
+        // 4. Re-enter Stealth while docked, then claimToFleet auto-exposes & removes from stealth list
+        vm.prank(bob);
+        extractor.installExtractor(planetId, 1, 100);
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertEq(radar.getStealthFleets(1).length, 1);
+
+        vm.prank(bob);
+        extractor.claimToFleet(planetId, bobFleet);
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
+        assertEq(radar.getStealthFleets(1).length, 0);
+        assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);
     }
 }

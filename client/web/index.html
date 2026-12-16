@@ -7,6 +7,7 @@
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
     h1 { font-size: 1.2rem; color: #38bdf8; }
+    h3 { margin-top: 0; font-size: 1rem; color: #7dd3fc; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
     label { display: block; font-size: 0.82rem; margin-top: 8px; color: #94a3b8; }
@@ -14,13 +15,21 @@
     button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: bold; margin-top: 10px; }
     button:hover:not(:disabled) { background: #0369a1; }
     button:disabled { background: #334155; border-color: #475569; color: #94a3b8; cursor: not-allowed; }
+    .btn-warn { background: #d97706; border-color: #d97706; }
+    .btn-warn:hover:not(:disabled) { background: #b45309; }
     .row { display: flex; gap: 6px; }
-    .warn { font-size: 0.76rem; color: #fbbf24; margin-top: 6px; }
-    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; }
+    .warn { font-size: 0.78rem; color: #fbbf24; margin-top: 6px; padding: 6px 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 4px; }
+    .step-box { border: 1px solid #334155; border-radius: 6px; padding: 10px; margin-top: 8px; background: #0f172a; }
+    .step-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; font-weight: bold; }
+    .badge { font-size: 0.72rem; padding: 2px 6px; border-radius: 4px; background: #334155; color: #cbd5e1; }
+    .badge.done { background: #065f46; color: #a7f3d0; }
+    .badge.active { background: #075985; color: #bae6fd; }
+    .story-slot { font-size: 0.76rem; color: #94a3b8; font-style: italic; margin-top: 4px; }
+    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; white-space: pre-wrap; }
   </style>
 </head>
 <body>
-  <h1>Project Aether｜封測極簡控制台（真實 Noir + Barretenberg UltraHonk EVM）</h1>
+  <h1>Project Aether｜封測極簡控制台（開拓者號教學 + Noir UltraHonk + drand Quicknet + 市場基建引導）</h1>
 
   <div class="card">
     <div class="row">
@@ -45,11 +54,57 @@
         <button id="btnConnect" type="button">連線錢包 / RPC</button>
       </div>
     </div>
+    <div style="display:grid; grid-template-columns: repeat(7, 1fr); gap:8px; margin-top:6px;">
+      <div><label>PioneerShipNFT</label><input id="pioneerContract" value="" placeholder="0x... (部署後填入)" /></div>
+      <div><label>CoordHasher</label><input id="hasherContract" value="0x608fC878F19Cd281509339DF37aA607036E4d4b8" /></div>
+      <div><label>Exploration</label><input id="explorationContract" value="0x8F8058cFae2FA14b16620e3d130445390C1CF1c1" /></div>
+      <div><label>FuelToken</label><input id="fuelContract" value="0x47B1CA340C2c932E20091BD382e80989501091e2" /></div>
+      <div><label>PlanetInfra</label><input id="infraContract" value="0xbc9337c815525C89EbB5b7990E7422ba17EB40f2" /></div>
+      <div><label>OrderbookMarket</label><input id="marketContract" value="0x8Fc705522756cFD4e1e72A83C770b31bc9EDb497" /></div>
+      <div><label>PlanetNFT</label><input id="planetsContract" value="0xe0B6600F5FBb44c7f4E1Ef3FbE32e88A233f9Df3" /></div>
+    </div>
     <pre id="connLog">尚未連線</pre>
     <pre id="srsStatus">SRS 狀態：尚未初始化（請先連線錢包/RPC 觸發預載）</pre>
   </div>
 
   <div class="grid">
+    <div class="card">
+      <h3>0. 新手教學骨架（開拓者號引導）</h3>
+      <button id="btnRefreshTutorial" type="button">同步新手教學進度</button>
+
+      <div class="step-box">
+        <div class="step-head"><span>Step 1｜領取起始資源包（100 FUEL）</span><span id="tutBadge1" class="badge">未檢查</span></div>
+        <div class="story-slot" data-story-slot="step1">[STORY_PLACEHOLDER_STEP_1：開場劇情與指揮官配發起始補給文案待補]</div>
+        <button id="btnClaimStarter" type="button">領取起始資源（claimStarterPack）</button>
+      </div>
+
+      <div class="step-box">
+        <div class="step-head"><span>Step 2｜鑄造「開拓者號」NFT（消耗 20 FUEL）</span><span id="tutBadge2" class="badge">待解鎖</span></div>
+        <div class="story-slot" data-story-slot="step2">[STORY_PLACEHOLDER_STEP_2：組裝並啟航第一艘開拓者號劇情文案待補]</div>
+        <div class="row">
+          <input id="pioneerSector" type="number" value="1" placeholder="sectorId" />
+          <input id="px" type="number" value="16" placeholder="x" />
+          <input id="py" type="number" value="32" placeholder="y" />
+          <input id="pz" type="number" value="48" placeholder="z" />
+        </div>
+        <button id="btnMintPioneer" type="button">鑄造開拓者號並建立首支艦隊（mintPioneerShip）</button>
+      </div>
+
+      <div class="step-box">
+        <div class="step-head"><span>Step 3｜第一次星域探索（消耗 55 FUEL）</span><span id="tutBadge3" class="badge">待解鎖</span></div>
+        <div class="story-slot" data-story-slot="step3">[STORY_PLACEHOLDER_STEP_3：首次深空探索與星球掃描劇情文案待補]</div>
+        <div style="font-size:0.78rem; color:#cbd5e1; margin-top:4px;">完成右側「2. 星域探索」並通過 drand 結算後自動標記完成。</div>
+      </div>
+
+      <div class="step-box">
+        <div class="step-head"><span>Step 4｜第一次進入隱匿／雷達回應</span><span id="tutBadge4" class="badge">待解鎖</span></div>
+        <div class="story-slot" data-story-slot="step4">[STORY_PLACEHOLDER_STEP_4：隱匿航行與重力波雷達規避劇情文案待補]</div>
+        <button id="btnEnterStealth" type="button">進入隱匿並註冊雷達清單（registerStealth）</button>
+      </div>
+
+      <pre id="tutorialLog">連線錢包後點擊「同步新手教學進度」</pre>
+    </div>
+
     <div class="card">
       <h3>1. 雷達回應 MoveCircuit（真實 UltraHonk）</h3>
       <div class="row">
@@ -80,11 +135,41 @@
     </div>
 
     <div class="card">
-      <h3>2. 自訂 Calldata 除錯工具</h3>
-      <label>自訂 Calldata (0x...，送往上方 Radar 合約)</label>
-      <input id="rawData" placeholder="0x..." />
-      <button id="btnSendRaw" type="button">送出交易並查詢回執</button>
-      <pre id="marketLog">就緒</pre>
+      <h3>2. 星域探索（drand Quicknet 即時結算）</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Fleet ID</label><input id="exploreFleetId" type="number" value="1" /></div>
+        <div style="flex:1;"><label>座標 (X, Y, Z)</label>
+          <div class="row">
+            <input id="ex" type="number" placeholder="x" />
+            <input id="ey" type="number" placeholder="y" />
+            <input id="ez" type="number" placeholder="z" />
+          </div>
+        </div>
+      </div>
+      <label>Salt（整數或 0x... 32-byte hex，需符合鏈上 coordHash）</label>
+      <input id="esalt" placeholder="salt" />
+      <button id="btnExplore" type="button">探索並自動等待 drand 結算（exploreChunk → finalizeExplore）</button>
+      <pre id="exploreLog">待命...</pre>
+    </div>
+
+    <div class="card">
+      <h3>3. 市場掛單與星球基建引導（Lv.0 防呆）</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Planet ID</label><input id="marketPlanetId" type="number" value="1" /></div>
+        <div style="flex:1;"><label>Resource ID (1–16)</label><input id="orderResourceId" type="number" value="1" /></div>
+      </div>
+      <button id="btnCheckInfra" type="button">檢查星球基建等級與今日配額</button>
+      <div id="infraGuide" class="warn" style="display:none;"></div>
+      <button id="btnUpgradeInfra" type="button" class="btn-warn" style="display:none;">一鍵升級星球基建至 Lv.1（setInfraLevel）</button>
+
+      <div class="row">
+        <div style="flex:1;"><label>掛單數量 (Amount)</label><input id="orderAmount" type="number" value="10" /></div>
+        <div style="flex:1;"><label>單價 (FUEL, wei 或整數)</label><input id="orderPriceFuel" value="1000000000000000000" /></div>
+      </div>
+      <label>有效區塊數（目前區塊 + offset）</label>
+      <input id="orderExpiryOffset" type="number" value="200" />
+      <button id="btnPlaceOrder" type="button">送出市場掛單（placeOrder）</button>
+      <pre id="marketLog">請先點擊「檢查星球基建等級與今日配額」</pre>
     </div>
   </div>
 

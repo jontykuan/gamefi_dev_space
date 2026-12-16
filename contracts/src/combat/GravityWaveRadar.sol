@@ -103,11 +103,14 @@ contract GravityWaveRadar is Ownable {
         if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedStealthCaller(msg.sender);
         }
-        if (info.state != IFleetState.FleetState.Stealth) {
-            revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.Stealth);
-        }
         if (info.sectorId != sectorId) {
             revert SectorMismatch(info.sectorId, sectorId);
+        }
+        if (info.state != IFleetState.FleetState.Stealth) {
+            if (info.state != IFleetState.FleetState.IdleExposed) {
+                revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.IdleExposed);
+            }
+            fleetState.transitionState(fleetId, IFleetState.FleetState.Stealth);
         }
         if (_stealthIndexPlusOne[fleetId] != 0) return;
         _stealthFleets[sectorId].push(fleetId);
@@ -118,6 +121,13 @@ contract GravityWaveRadar is Ownable {
     function removeStealth(uint32 sectorId, uint256 fleetId) external {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedStealthCaller(msg.sender);
+        }
+        _removeStealthInternal(sectorId, fleetId);
+    }
+
+    function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external {
+        if (msg.sender != address(fleetState) && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedStealthCaller(msg.sender);
         }
         _removeStealthInternal(sectorId, fleetId);
