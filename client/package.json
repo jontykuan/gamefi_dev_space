@@ -1,0 +1,14 @@
+{
+  "name": "project-aether-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "daemon": "node --experimental-strip-types src/cli-daemon.ts",
+    "serve:web": "npx serve web -l 3000"
+  },
+  "dependencies": {
+    "viem": "^2.21.0",
+    "zod": "^3.23.8"
+  }
+}

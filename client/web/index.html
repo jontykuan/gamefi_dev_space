@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Aether｜封測極簡控制台</title>
+  <style>
+    body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+    h1 { font-size: 1.25rem; color: #38bdf8; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
+    label { display: block; font-size: 0.85rem; margin-top: 8px; color: #94a3b8; }
+    input, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 4px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
+    button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: bold; margin-top: 12px; }
+    button:hover { background: #0369a1; }
+    ul { list-style: none; padding: 0; }
+    li.slot { padding: 8px; margin: 6px 0; background: #0f172a; border: 1px dashed #64748b; cursor: grab; border-radius: 4px; }
+    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.8rem; color: #a7f3d0; }
+  </style>
+</head>
+<body>
+  <h1>Project Aether｜封測極簡控制面板（T-002 / T-402）</h1>
+  <div class="grid">
+    <div class="card">
+      <h3>1. 座標探索 & ZK MoveCircuit (Web Worker)</h3>
+      <label>RPC URL (Anvil / PoA)</label>
+      <input id="rpc" value="http://127.0.0.1:8545" />
+      <label>目標座標 (X, Y, Z)</label>
+      <div style="display:flex; gap:6px;">
+        <input id="nx" type="number" value="13" />
+        <input id="ny" type="number" value="-1" />
+        <input id="nz" type="number" value="0" />
+      </div>
+      <button id="btnProve">計算 Move Proof 並送出驗證</button>
+      <pre id="proveLog">待命...</pre>
+    </div>
+
+    <div class="card">
+      <h3>2. 戰鬥拖曳排陣（Order Commitment）</h3>
+      <ul id="formation">
+        <li class="slot" draggable="true" data-idx="0">[0] Assault（突擊艦）</li>
+        <li class="slot" draggable="true" data-idx="1">[1] Shield（護盾艦）</li>
+        <li class="slot" draggable="true" data-idx="2">[2] Disruptor（干擾艦）</li>
+      </ul>
+      <button id="btnCommitOrder">鎖定排陣順序</button>
+      <pre id="orderLog">順序: [0, 1, 2]</pre>
+    </div>
+
+    <div class="card">
+      <h3>3. 掛單簿 & Session Key 自動回應</h3>
+      <button id="btnToggleWorker">啟動 Web Worker 雷達監聽</button>
+      <pre id="marketLog">掛單簿就緒（5 $FUEL 刊登 / maxBuyerTaxBps 防搶跑）</pre>
+    </div>
+  </div>
+
+  <script>
+    const worker = new Worker("./worker.js");
+    document.getElementById("btnProve").onclick = () => {
+      const newX = Number(document.getElementById("nx").value);
+      const newY = Number(document.getElementById("ny").value);
+      const newZ = Number(document.getElementById("nz").value);
+      worker.postMessage({ oldX: 10, oldY: -5, oldZ: 0, newX, newY, newZ, nonce: 1 });
+    };
+    worker.onmessage = (e) => {
+      document.getElementById("proveLog").textContent = JSON.stringify(e.data, null, 2);
+    };
+
+    // Drag-and-drop battle formation
+    const list = document.getElementById("formation");
+    let dragged = null;
+    list.addEventListener("dragstart", (e) => { dragged = e.target; });
+    list.addEventListener("dragover", (e) => { e.preventDefault(); });
+    list.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (e.target.classList.contains("slot") && e.target !== dragged) {
+        list.insertBefore(dragged, e.target);
+        const order = [...list.querySelectorAll(".slot")].map(el => Number(el.dataset.idx));
+        document.getElementById("orderLog").textContent = "順序: " + JSON.stringify(order);
+      }
+    });
+    document.getElementById("btnCommitOrder").onclick = () => {
+      const order = [...list.querySelectorAll(".slot")].map(el => Number(el.dataset.idx));
+      document.getElementById("orderLog").textContent = "已鎖定 Bitmask 排列: " + JSON.stringify(order);
+    };
+    document.getElementById("btnToggleWorker").onclick = () => {
+      document.getElementById("marketLog").textContent = "Web Worker 已連線，正在監聽 RadarPingInitiated 事件...";
+    };
+  </script>
+</body>
+</html>

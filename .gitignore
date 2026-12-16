@@ -1,0 +1,9 @@
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+circuits/move_circuit/target/
+client/node_modules/
+**/__pycache__/
+*.pyc
+.DS_Store
+contracts/lib/

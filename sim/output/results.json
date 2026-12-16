@@ -1,0 +1,60 @@
+{
+  "governance": {
+    "0.5": {
+      "final_whale_share": 0.01995657794289561,
+      "mean_whale_share": 0.06575250155258246,
+      "final_gini": 0.03850771340868975,
+      "tyranny_triggered_pct": 0.0
+    },
+    "1.0": {
+      "final_whale_share": 0.020463383917059874,
+      "mean_whale_share": 0.07146994596938955,
+      "final_gini": 0.04110359498421512,
+      "tyranny_triggered_pct": 0.2
+    },
+    "2.0": {
+      "final_whale_share": 0.020165219522354415,
+      "mean_whale_share": 0.06515749150904704,
+      "final_gini": 0.04031876668079537,
+      "tyranny_triggered_pct": 0.0
+    },
+    "3.5": {
+      "final_whale_share": 0.02007547468235937,
+      "mean_whale_share": 0.059655877849566365,
+      "final_gini": 0.04280710586550884,
+      "tyranny_triggered_pct": 0.0
+    },
+    "5.0": {
+      "final_whale_share": 0.020004138435216375,
+      "mean_whale_share": 0.0656067312282918,
+      "final_gini": 0.04495410245049114,
+      "tyranny_triggered_pct": 0.0
+    }
+  },
+  "signal_lost": [
+    {
+      "scheme": "A_Lenient_FeeOnly",
+      "defender_ev": -53.79,
+      "attacker_ev": 43.4,
+      "evade_rationality_pct": 70.44
+    },
+    {
+      "scheme": "B_Moderate_15PctSlash",
+      "defender_ev": -116.94,
+      "attacker_ev": 161.53,
+      "evade_rationality_pct": 0.0
+    },
+    {
+      "scheme": "C_Strict_30PctSlash_NoImmunity",
+      "defender_ev": -116.94,
+      "attacker_ev": 161.53,
+      "evade_rationality_pct": 0.0
+    },
+    {
+      "scheme": "D_Draconian_50PctSlash",
+      "defender_ev": -116.94,
+      "attacker_ev": 161.53,
+      "evade_rationality_pct": 0.0
+    }
+  ]
+}

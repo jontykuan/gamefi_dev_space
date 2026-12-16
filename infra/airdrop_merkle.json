@@ -1,0 +1,33 @@
+{
+  "Airdrop_Merkle_Root": "0x909d50e8cbabc732abb41e8a6ebcd16f4b4ae44b0b7a158064652e1e5aa0fe69",
+  "claims": {
+    "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266": {
+      "amount": "10000000000000000000000",
+      "proof": [
+        "0x72056d5c74124c19f3c4f972e1cbd8573e3fdbb260c3c6e03fec3a2e6ce3073e",
+        "0x9b38a3bc661ef53ad2a9a1a7617c9fceb9ebb8688aa89f0f8c3659ac62727d74"
+      ]
+    },
+    "0x70997970C51812dc3A010C7d01b50e0d17dc79C8": {
+      "amount": "5000000000000000000000",
+      "proof": [
+        "0xaa4e1d68d973d3c278b88cba914133cc7e4eb01556e36885fd1cc0ba487ec646",
+        "0x9b38a3bc661ef53ad2a9a1a7617c9fceb9ebb8688aa89f0f8c3659ac62727d74"
+      ]
+    },
+    "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC": {
+      "amount": "2500000000000000000000",
+      "proof": [
+        "0x16c8ba59c112b9f304e001ee7bbbe60a475cd835637fe27f7e09790835a9f4f8",
+        "0xfd0c2be611ff57e43936efdb33e7c46fa3607241737f3fe6ae101133e38c2c75"
+      ]
+    },
+    "0x90F79bf6EB2c4f870365E785982E1f101E93b906": {
+      "amount": "1000000000000000000000",
+      "proof": [
+        "0xc3096f443a208a711ad53f4d6b8681dcb9a7e7f0656ed1889c8b095be87f62cd",
+        "0xfd0c2be611ff57e43936efdb33e7c46fa3607241737f3fe6ae101133e38c2c75"
+      ]
+    }
+  }
+}

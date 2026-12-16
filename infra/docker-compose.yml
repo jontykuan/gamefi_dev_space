@@ -1,0 +1,27 @@
+services:
+  poa-node:
+    image: ethereum/client-go:v1.14.12
+    container_name: aether-poa-node
+    restart: unless-stopped
+    ports:
+      - "8545:8545"
+      - "8546:8546"
+      - "30303:30303"
+    volumes:
+      - ./data:/data
+      - ./genesis.json:/genesis.json:ro
+    entrypoint: /bin/sh -c
+    command:
+      - |
+        if [ ! -d /data/geth ]; then
+          geth init --datadir /data /genesis.json
+        fi
+        exec geth \
+          --datadir /data \
+          --networkid 420690 \
+          --http --http.addr 0.0.0.0 --http.port 8545 --http.api eth,net,web3,debug,txpool \
+          --ws --ws.addr 0.0.0.0 --ws.port 8546 --ws.api eth,net,web3 \
+          --miner.gasprice 0 \
+          --rpc.txfeecap 0 \
+          --nodiscover \
+          --allow-insecure-unlock
