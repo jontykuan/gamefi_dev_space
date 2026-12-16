@@ -3,16 +3,17 @@ pragma solidity ^0.8.28;
 
 import {IRandomnessBeacon} from "../interfaces/IRandomnessBeacon.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 import {SpawnMath} from "../libraries/SpawnMath.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title Exploration
 /// @notice Two-step exposed exploration & lottery planet generation (T-201).
-///         Step 1: `exploreChunk` verifies coordinate hash + chunk bounds, moves fleet to IdleExposed,
-///                 takes 55 $FUEL, locks target IRandomnessBeacon round.
-///         Step 2: `finalizeExplore` is permissionless; pays 10 $FUEL to caller, burns 45 $FUEL,
-///                 runs SpawnMath, mints PlanetNFT to original `explorer`.
+///         Fixes audit finding #4:
+///         - Both `zoneId` and `chunkId` are deterministically derived from verified `(x, y, z)` coordinates;
+///           callers CANNOT spoof `zoneId` to re-explore the same coordinate chunk.
+///         - Uses injected `ICoordHasher` (e.g., on-chain Poseidon2 matching Noir MoveCircuit).
 contract Exploration {
     uint256 public constant EXPLORE_COST = 55e18;
     uint256 public constant RELAY_REWARD = 10e18;
@@ -22,6 +23,7 @@ contract Exploration {
     IFleetState public immutable fleetState;
     FuelToken public immutable fuel;
     PlanetNFT public immutable planets;
+    ICoordHasher public immutable coordHasher;
 
     struct ExploreCommit {
         address explorer;
@@ -40,40 +42,49 @@ contract Exploration {
     error InvalidCoordHash();
     error UnauthorizedExplorer();
 
-    event ChunkExploreStarted(bytes32 indexed chunkId, address indexed explorer, uint256 indexed fleetId, uint64 targetRound);
+    event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound);
     event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId);
 
-    constructor(address _beacon, address _fleetState, address _fuel, address _planets) {
+    constructor(address _beacon, address _fleetState, address _fuel, address _planets, address _coordHasher) {
         beacon = IRandomnessBeacon(_beacon);
         fleetState = IFleetState(_fleetState);
         fuel = FuelToken(_fuel);
         planets = PlanetNFT(_planets);
+        coordHasher = ICoordHasher(_coordHasher);
+    }
+
+    /// @notice Deterministic 256x256x256 zone ID derived strictly from coordinates.
+    function computeZoneId(int32 x, int32 y, int32 z) public pure returns (uint32) {
+        return uint32(uint256(keccak256(abi.encodePacked(x >> 8, y >> 8, z >> 8))));
+    }
+
+    /// @notice Deterministic 16x16x16 chunk ID derived strictly from coordinates (no caller-supplied zoneId).
+    function computeChunkId(int32 x, int32 y, int32 z) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(x >> 4, y >> 4, z >> 4));
     }
 
     function exploreChunk(
         uint256 fleetId,
-        bytes32 chunkId,
-        uint32 zoneId,
         int32 x,
         int32 y,
         int32 z,
         bytes32 salt
-    ) external {
-        if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
-
+    ) external returns (bytes32 chunkId, uint32 zoneId) {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedExplorer();
-        if (keccak256(abi.encodePacked(x, y, z, salt)) != info.coordHash) {
+        if (coordHasher.hashCoord(x, y, z, salt) != info.coordHash) {
             revert InvalidCoordHash();
         }
 
-        // Transition fleet to IdleExposed if currently Stealth or InTransit
+        chunkId = computeChunkId(x, y, z);
+        zoneId = computeZoneId(x, y, z);
+        if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
+
         if (info.state != IFleetState.FleetState.IdleExposed) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
         }
         fleetState.touchAction(fleetId);
 
-        // Lock 55 $FUEL in this contract (10 paid to finalizer, 45 burned)
         fuel.transferFrom(msg.sender, address(this), EXPLORE_COST);
 
         uint64 targetRound = beacon.targetRoundAfter(1);
@@ -85,11 +96,9 @@ contract Exploration {
             finalized: false
         });
 
-        emit ChunkExploreStarted(chunkId, msg.sender, fleetId, targetRound);
+        emit ChunkExploreStarted(chunkId, zoneId, msg.sender, fleetId, targetRound);
     }
 
-    /// @notice Permissionless finalization: third party can call, receives 10 $FUEL,
-    ///         45 $FUEL is burned, and any spawned Planet NFT goes to `explorer`.
     function finalizeExplore(bytes32 chunkId, bytes calldata beaconProof) external returns (bool spawned, uint256 planetId) {
         ExploreCommit storage c = commits[chunkId];
         if (c.explorer == address(0)) revert CommitNotFound(chunkId);
@@ -98,7 +107,6 @@ contract Exploration {
         c.finalized = true;
         bytes32 rand = beacon.fulfillOrGet(c.targetRound, beaconProof);
 
-        // Burn 45 $FUEL, reward 10 $FUEL to caller
         fuel.burn(EXPLORE_BURN);
         fuel.transfer(msg.sender, RELAY_REWARD);
 

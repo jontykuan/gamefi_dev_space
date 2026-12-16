@@ -3,6 +3,9 @@ services:
     image: ethereum/client-go:v1.14.12
     container_name: aether-poa-node
     restart: unless-stopped
+    environment:
+      - SIGNER_KEY=${SIGNER_KEY:?SIGNER_KEY is required (no default; use a local dev signer key)}
+      - SIGNER_ADDR=${SIGNER_ADDR:?SIGNER_ADDR is required and must match genesis.json clique signer}
     ports:
       - "8545:8545"
       - "8546:8546"
@@ -13,14 +16,22 @@ services:
     entrypoint: /bin/sh -c
     command:
       - |
+        printf %s "${SIGNER_PASSWORD:?SIGNER_PASSWORD is required}" > /tmp/pass.txt
         if [ ! -d /data/geth ]; then
           geth init --datadir /data /genesis.json
+          echo "$SIGNER_KEY" > /tmp/key.hex
+          geth account import --datadir /data --password /tmp/pass.txt /tmp/key.hex || true
+          rm -f /tmp/key.hex
         fi
         exec geth \
           --datadir /data \
           --networkid 420690 \
           --http --http.addr 0.0.0.0 --http.port 8545 --http.api eth,net,web3,debug,txpool \
           --ws --ws.addr 0.0.0.0 --ws.port 8546 --ws.api eth,net,web3 \
+          --mine \
+          --miner.etherbase "$SIGNER_ADDR" \
+          --unlock "$SIGNER_ADDR" \
+          --password /tmp/pass.txt \
           --miner.gasprice 0 \
           --rpc.txfeecap 0 \
           --nodiscover \

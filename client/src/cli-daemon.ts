@@ -1,38 +1,36 @@
 /**
  * T-402 / T-003 | Open-source Node.js/TS CLI Auto-Response Daemon
  * Watches `RadarPingInitiated` events via Viem, validates payloads with Zod,
- * and submits Session Key auto-responses on PoA / Anvil RPC.
+ * and submits real `GravityWaveRadar.respondToPing` transactions.
  */
 import { createPublicClient, createWalletClient, http, parseAbi, keccak256, encodePacked } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { RadarPingEventSchema, SessionAutoResponseTxSchema } from "./schemas.ts";
+import { RadarPingEventSchema } from "./schemas.ts";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8545";
-const RADAR_ADDRESS = (process.env.RADAR_ADDRESS ?? "0x0000000000000000000000000000000000000000") as `0x${string}`;
-const SESSION_ACCOUNT = (process.env.SESSION_ACCOUNT ?? "0x0000000000000000000000000000000000000000") as `0x${string}`;
-const SESSION_PRIV_KEY = process.env.SESSION_PRIV_KEY as `0x${string}` | undefined;
-if (!SESSION_PRIV_KEY) {
-  throw new Error("SESSION_PRIV_KEY environment variable is required");
-}
+const RADAR_ADDRESS = process.env.RADAR_ADDRESS as `0x${string}` | undefined;
+const RESPONDER_PRIV_KEY = process.env.RESPONDER_PRIV_KEY as `0x${string}` | undefined;
 const MY_FLEET_ID = BigInt(process.env.MY_FLEET_ID ?? "1");
 
-const radarAbi = parseAbi([
-  "event RadarPingInitiated(uint256 indexed pingId, uint32 indexed sectorId, uint256 indexed targetFleetId, uint64 deadline)"
-]);
+if (!RADAR_ADDRESS || !RESPONDER_PRIV_KEY) {
+  console.error("Missing required env vars: RADAR_ADDRESS and RESPONDER_PRIV_KEY");
+  process.exit(1);
+}
 
-const sessionAbi = parseAbi([
-  "function executeRadarAutoResponse(address sessionKey, uint256 fleetId, uint256 fuelUsed, bytes32 nonce, bytes signature) external"
+const radarAbi = parseAbi([
+  "event RadarPingInitiated(uint256 indexed pingId, uint32 indexed sectorId, uint256 indexed targetFleetId, uint64 deadline)",
+  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash) external"
 ]);
 
 async function main() {
-  const account = privateKeyToAccount(SESSION_PRIV_KEY);
+  const account = privateKeyToAccount(RESPONDER_PRIV_KEY!);
   const publicClient = createPublicClient({ transport: http(RPC_URL) });
   const walletClient = createWalletClient({ account, transport: http(RPC_URL) });
 
   console.log(`[Aether CLI Daemon] Watching RadarPingInitiated for Fleet #${MY_FLEET_ID} on ${RPC_URL}`);
 
   publicClient.watchContractEvent({
-    address: RADAR_ADDRESS,
+    address: RADAR_ADDRESS!,
     abi: radarAbi,
     eventName: "RadarPingInitiated",
     onLogs: async (logs) => {
@@ -44,32 +42,19 @@ async function main() {
         }
         if (parsed.data.targetFleetId !== MY_FLEET_ID) continue;
 
-        const fuelUsed = 10n * 10n ** 18n;
-        const nonce = keccak256(encodePacked(["string", "uint256"], ["ping", parsed.data.pingId]));
-        const txParams = SessionAutoResponseTxSchema.parse({
-          sessionKey: account.address,
-          fleetId: parsed.data.targetFleetId,
-          fuelUsed,
-          nonce,
-        });
-
-        const chainId = BigInt(await publicClient.getChainId());
-        const msgHash = keccak256(
-          encodePacked(
-            ["address", "uint256", "uint256", "uint256", "bytes32"],
-            [SESSION_ACCOUNT, chainId, txParams.fleetId, txParams.fuelUsed, txParams.nonce as `0x${string}`]
-          )
-        );
-        const signature = await account.signMessage({ message: { raw: msgHash } });
+        const newCoordHash = keccak256(encodePacked(["uint256", "uint256"], [parsed.data.pingId, MY_FLEET_ID]));
+        // Replace with Noir WASM prover output once Barretenberg verifier is deployed
+        const zkProof = ("0x" + "11".repeat(64)) as `0x${string}`;
 
         const txHash = await walletClient.writeContract({
-          address: SESSION_ACCOUNT,
-          abi: sessionAbi,
-          functionName: "executeRadarAutoResponse",
-          args: [account.address, txParams.fleetId, txParams.fuelUsed, txParams.nonce as `0x${string}`, signature],
+          address: RADAR_ADDRESS!,
+          abi: radarAbi,
+          functionName: "respondToPing",
+          args: [parsed.data.pingId, zkProof, newCoordHash],
           chain: null,
         });
-        console.log(`[Auto-Response Sent] pingId=${parsed.data.pingId} tx=${txHash}`);
+        const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+        console.log(`[respondToPing Confirmed] pingId=${parsed.data.pingId} tx=${txHash} status=${receipt.status}`);
       }
     },
   });

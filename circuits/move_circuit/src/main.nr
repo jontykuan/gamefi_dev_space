@@ -1,21 +1,16 @@
-// Project Aether - MoveCircuit (T-002)
+// Project Aether - MoveCircuit (T-002) using Noir std::hash::poseidon2
 // 6 Constraints:
-// 1. Old coordinate hash verification
-// 2. New coordinate hash verification
+// 1. Old coordinate hash verification (Poseidon2)
+// 2. New coordinate hash verification (Poseidon2)
 // 3. Manhattan & Euclidean distance check
 // 4. Speed * elapsed time check
 // 5. Sector boundary check (2^31 offset coordinates)
 // 6. moveNonce monotonic increment (anti-replay)
 
-// Simple deterministic algebraic sponge/hash in Field for zero-external-dep compilation in Noir 1.0.0
-// (Production can swap in poseidon2::Poseidon2::hash once std::hash::poseidon2 is linked).
+use std::hash::poseidon2_permutation;
+
 fn coord_hash(x: u64, y: u64, z: u64, salt: Field) -> Field {
-    let fx = x as Field;
-    let fy = y as Field;
-    let fz = z as Field;
-    let h1 = (fx * 1315423911 + fy * 2654435761 + fz * 2246822519 + salt);
-    let h2 = h1 * h1 + fx + fy * 3 + fz * 7 + salt * 11;
-    h2 * h2 + h1
+    poseidon2_permutation([x as Field, y as Field, z as Field, salt])[0]
 }
 
 fn abs_diff(a: u64, b: u64) -> u64 {
@@ -73,7 +68,6 @@ fn main(
     assert(new_y <= sector_max);
     assert(new_z >= sector_min);
     assert(new_z <= sector_max);
-    // Bind target_sector_id deterministically (non-zero usage)
     assert(target_sector_id < 1_000_000_000);
 
     // 6. moveNonce monotonic increment
@@ -81,7 +75,7 @@ fn main(
 }
 
 #[test]
-fn test_valid_move_2_31_offset() {
+fn test_valid_move_poseidon2_2_31_offset() {
     let offset: u64 = 2147483648; // 2^31
     let ox = offset + 10;
     let oy = offset - 5;
@@ -125,7 +119,7 @@ fn test_invalid_nonce_fails() {
         10,
         10,
         0,
-        2, // invalid nonce jump
+        2,
         offset, offset, offset, 1,
         offset + 1, offset, offset, 2,
     );

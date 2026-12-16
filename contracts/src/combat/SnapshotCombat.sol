@@ -2,21 +2,22 @@
 pragma solidity ^0.8.28;
 
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {IFleetRoster} from "../interfaces/IFleetRoster.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {CombatMath} from "../libraries/CombatMath.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 
 /// @title SnapshotCombat
 /// @notice Two-phase snapshot & LootLocked combat contract (T-302).
-///         - Spatial lock warmup + flee cooldown reduction (80/20 deposit)
-///         - 100-block revealOrder with 5 O(N) validations, bitmask permutation, CombatMath, defender cargo snapshot (<=16)
-///         - Permissionless claimLoot (after 2 blocks, within 200 blocks) and timeout unlockCargo.
+///         - Locks both attacker & defender rosters in IFleetRoster at initiateCombatLock (no mid-battle mutation)
+///         - Supports unequal fleet sizes (min(attLen, defLen) paired duels; unopposed attacker ships survive intact)
 contract SnapshotCombat {
     uint64 public constant REVEAL_WINDOW_BLOCKS = 100;
     uint64 public constant CLAIM_DELAY_BLOCKS = 2;
     uint64 public constant CLAIM_DEADLINE_BLOCKS = 200;
 
     IFleetState public immutable fleetState;
+    IFleetRoster public immutable fleetRoster;
     ICargoLedger public immutable cargoLedger;
     FuelToken public immutable fuel;
 
@@ -28,7 +29,7 @@ contract SnapshotCombat {
         bytes32 orderCommitment;
         uint64 lockBlock;
         uint64 revealBlock;
-        uint256 lootRatioBps; // X in 0..10_000
+        uint256 lootRatioBps;
         uint16[] snapResourceIds;
         uint256[] snapAmounts;
         bool revealed;
@@ -50,8 +51,9 @@ contract SnapshotCombat {
     event LootClaimed(uint256 indexed battleId, address indexed claimer);
     event CargoUnlockedOnTimeout(uint256 indexed battleId);
 
-    constructor(address _fleetState, address _cargoLedger, address _fuel) {
+    constructor(address _fleetState, address _fleetRoster, address _cargoLedger, address _fuel) {
         fleetState = IFleetState(_fleetState);
+        fleetRoster = IFleetRoster(_fleetRoster);
         cargoLedger = ICargoLedger(_cargoLedger);
         fuel = FuelToken(_fuel);
     }
@@ -64,6 +66,12 @@ contract SnapshotCombat {
         IFleetState.FleetInfo memory att = fleetState.getFleetInfo(attackerFleetId);
         IFleetState.FleetInfo memory def = fleetState.getFleetInfo(defenderFleetId);
         if (att.owner != msg.sender) revert UnauthorizedBattleCaller();
+
+        // Ensure both fleets have valid non-empty rosters and freeze them for combat duration
+        fleetRoster.getFleetRoster(attackerFleetId);
+        fleetRoster.getFleetRoster(defenderFleetId);
+        fleetRoster.setCombatLock(attackerFleetId, true);
+        fleetRoster.setCombatLock(defenderFleetId, true);
 
         fleetState.transitionState(attackerFleetId, IFleetState.FleetState.CombatLocked);
         fleetState.transitionState(defenderFleetId, IFleetState.FleetState.CombatLocked);
@@ -81,14 +89,11 @@ contract SnapshotCombat {
         emit BattleLocked(battleId, attackerFleetId, defenderFleetId);
     }
 
-    /// @notice 100-block revealOrder: O(N) bitmask permutation check, CombatMath resolution,
-    ///         and immutable defender cargo snapshot (<= 16 slots).
+    /// @notice 100-block revealOrder supporting unequal fleet sizes (attLen != defLen).
     function revealOrder(
         uint256 battleId,
         uint8[] calldata orderIndices,
-        bytes32 salt,
-        CombatMath.ShipUnit[] calldata attackers,
-        CombatMath.ShipUnit[] calldata defenders
+        bytes32 salt
     ) external {
         Battle storage b = battles[battleId];
         if (b.revealed || b.settled) revert AlreadyRevealedOrSettled();
@@ -97,15 +102,19 @@ contract SnapshotCombat {
             revert InvalidOrderPermutation();
         }
 
-        // O(N) bitmask permutation validation (N <= 16)
-        uint256 n = orderIndices.length;
-        if (n == 0 || n != attackers.length || n != defenders.length || n > 16) {
+        CombatMath.ShipUnit[] memory attackers = fleetRoster.getFleetRoster(b.attackerFleetId);
+        CombatMath.ShipUnit[] memory defenders = fleetRoster.getFleetRoster(b.defenderFleetId);
+
+        uint256 attLen = attackers.length;
+        uint256 defLen = defenders.length;
+        if (attLen == 0 || defLen == 0 || orderIndices.length != attLen || attLen > 16) {
             revert InvalidOrderPermutation();
         }
+
         uint256 mask = 0;
-        for (uint256 i = 0; i < n; ++i) {
+        for (uint256 i = 0; i < attLen; ++i) {
             uint8 idx = orderIndices[i];
-            if (idx >= n) revert InvalidOrderPermutation();
+            if (idx >= attLen) revert InvalidOrderPermutation();
             uint256 bit = 1 << idx;
             if ((mask & bit) != 0) revert InvalidOrderPermutation();
             mask |= bit;
@@ -114,16 +123,20 @@ contract SnapshotCombat {
         fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.InBattle);
         fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.InBattle);
 
-        CombatMath.ShipUnit[] memory attRemaining = new CombatMath.ShipUnit[](n);
-        for (uint256 i = 0; i < n; ++i) {
+        CombatMath.ShipUnit[] memory attRemaining = new CombatMath.ShipUnit[](attLen);
+        uint256 pairs = attLen < defLen ? attLen : defLen;
+        for (uint256 i = 0; i < pairs; ++i) {
             (CombatMath.ShipUnit memory aOut,) = CombatMath.resolveDuelPair(attackers[orderIndices[i]], defenders[i]);
             attRemaining[i] = aOut;
+        }
+        // Unopposed extra attacker ships survive intact
+        for (uint256 i = pairs; i < attLen; ++i) {
+            attRemaining[i] = attackers[orderIndices[i]];
         }
 
         uint256 xBps = CombatMath.hpWeightedBps(attRemaining);
         b.lootRatioBps = xBps;
 
-        // Snapshot defender cargo (<= 16 items) so post-reveal junk deposits cannot dilute loot pool
         (uint16[] memory rIds, uint256[] memory amts) = cargoLedger.getFleetCargoSnapshot(b.defenderFleetId);
         b.snapResourceIds = rIds;
         b.snapAmounts = amts;
@@ -133,8 +146,6 @@ contract SnapshotCombat {
         emit BattleRevealed(battleId, xBps, rIds.length);
     }
 
-    /// @notice Permissionless claimLoot: callable 2 blocks after reveal and within 200 blocks.
-    ///         Even the defender can call after 2 blocks to unlock their cargo!
     function claimLoot(uint256 battleId) external {
         Battle storage b = battles[battleId];
         if (!b.revealed || b.settled) revert AlreadyRevealedOrSettled();
@@ -150,10 +161,7 @@ contract SnapshotCombat {
             }
         }
 
-        cargoLedger.setLootLocked(b.defenderFleetId, false);
-        fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.IdleExposed);
-        fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.IdleExposed);
-
+        _unlockBattle(b);
         emit LootClaimed(battleId, msg.sender);
     }
 
@@ -168,9 +176,15 @@ contract SnapshotCombat {
         }
 
         b.settled = true;
+        _unlockBattle(b);
+        emit CargoUnlockedOnTimeout(battleId);
+    }
+
+    function _unlockBattle(Battle storage b) internal {
         cargoLedger.setLootLocked(b.defenderFleetId, false);
+        fleetRoster.setCombatLock(b.attackerFleetId, false);
+        fleetRoster.setCombatLock(b.defenderFleetId, false);
         fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.IdleExposed);
         fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.IdleExposed);
-        emit CargoUnlockedOnTimeout(battleId);
     }
 }

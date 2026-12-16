@@ -7,10 +7,7 @@ import {PlanetInfra} from "./PlanetInfra.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title OrderbookMarket
-/// @notice Anti-frontrunning escrowed orderbook with dual-track tax engine (T-205).
-///         - Partial fills, expiryBlock, 5 $FUEL burn listing fee
-///         - snapshotSellerTaxBps & maxBuyerTaxBps front-run protection
-///         - Blacklisted users cannot place orders, but can unconditionally cancelOrder.
+/// @notice Anti-frontrunning escrowed orderbook with dual-track tax engine & unit-weighted daily quota (T-204, T-205).
 contract OrderbookMarket {
     uint256 public constant LISTING_FEE_BURN = 5e18;
     uint256 public constant BPS_DENOM = 10_000;
@@ -28,6 +25,8 @@ contract OrderbookMarket {
         uint256 pricePerUnitFuel; // WAD
         uint64 expiryBlock;
         uint16 snapshotSellerTaxBps;
+        uint256 placedDay;
+        uint256 unitWeight;
         bool active;
     }
 
@@ -62,10 +61,10 @@ contract OrderbookMarket {
         if (amount == 0 || pricePerUnitFuel == 0 || expiryBlock <= block.number) revert InvalidOrderParams();
         if (infra.isBlacklisted(planetId, msg.sender)) revert BlacklistedByPlanet(planetId, msg.sender);
 
-        // Burn 5 $FUEL listing fee
-        fuel.burnFrom(msg.sender, LISTING_FEE_BURN);
+        uint256 unitW = infra.getUnitWeight(resourceId);
+        (, uint256 placedDay) = infra.consumeDailyQuota(planetId, msg.sender, resourceId, amount);
 
-        // Escrow resources
+        fuel.burnFrom(msg.sender, LISTING_FEE_BURN);
         resourceTokens.burn(msg.sender, uint256(resourceId), amount);
 
         orderId = nextOrderId++;
@@ -77,6 +76,8 @@ contract OrderbookMarket {
             pricePerUnitFuel: pricePerUnitFuel,
             expiryBlock: expiryBlock,
             snapshotSellerTaxBps: infra.planetTaxBps(planetId),
+            placedDay: placedDay,
+            unitWeight: unitW,
             active: true
         });
 
@@ -94,6 +95,8 @@ contract OrderbookMarket {
         if (currentTaxBps > maxBuyerTaxBps) {
             revert BuyerTaxExceedsMax(currentTaxBps, maxBuyerTaxBps);
         }
+
+        infra.consumeDailyQuota(o.planetId, msg.sender, o.resourceId, fillAmount);
 
         o.remainingAmount -= fillAmount;
         if (o.remainingAmount == 0) {
@@ -114,7 +117,7 @@ contract OrderbookMarket {
         emit OrderFilled(orderId, msg.sender, fillAmount, grossFuel, sellerTax + buyerTax);
     }
 
-    /// @notice Unconditional cancellation: even blacklisted addresses can always cancel & reclaim escrowed cargo.
+    /// @notice Unconditional cancellation: refunds escrowed cargo and same-day unused daily quota.
     function cancelOrder(uint256 orderId) external {
         Order storage o = orders[orderId];
         if (o.seller != msg.sender) revert UnauthorizedOrderCancel();
@@ -123,6 +126,11 @@ contract OrderbookMarket {
         uint256 rem = o.remainingAmount;
         o.remainingAmount = 0;
         o.active = false;
+
+        if (block.timestamp / 1 days == o.placedDay) {
+            infra.refundDailyQuota(o.planetId, msg.sender, o.placedDay, rem * o.unitWeight);
+        }
+
         resourceTokens.mint(msg.sender, uint256(o.resourceId), rem);
         emit OrderCancelled(orderId);
     }

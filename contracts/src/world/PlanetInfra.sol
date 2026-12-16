@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title PlanetInfra
 /// @notice Planet infrastructure Lv.0–Lv.3, per-address daily CargoWeight quota,
 ///         and O(1) blacklistEpoch-keyed blacklist unlocked at Lv.3 (T-204).
-contract PlanetInfra {
+///         Fixes audit finding #5:
+///         - consumeDailyQuota / refundDailyQuota restricted to authorized market modules (anti-griefing)
+///         - Per-resource unit weight (`resourceUnitWeight[resourceId]`, default 1)
+///         - Same-day refund support on order cancellation.
+contract PlanetInfra is Ownable {
     PlanetNFT public immutable planets;
 
+    mapping(address => bool) public authorizedMarkets;
+    mapping(uint16 => uint256) public resourceUnitWeight;
     mapping(uint256 => uint8) public infraLevel; // 0..3
-    mapping(uint256 => uint16) public planetTaxBps; // e.g., 500 = 5%
+    mapping(uint256 => uint16) public planetTaxBps;
 
     // planetId => epoch => user => blacklisted
     mapping(uint256 => mapping(uint256 => mapping(address => bool))) private _blacklist;
@@ -18,6 +25,7 @@ contract PlanetInfra {
     mapping(uint256 => mapping(uint256 => mapping(address => uint256))) public dailyQuotaUsed;
 
     error UnauthorizedPlanetOwner();
+    error UnauthorizedQuotaCaller(address caller);
     error InvalidInfraLevel(uint8 level);
     error BlacklistRequiresLevel3(uint256 planetId);
     error DailyCargoQuotaExceeded(uint256 planetId, address user, uint256 used, uint256 limit);
@@ -27,8 +35,26 @@ contract PlanetInfra {
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
     event BlacklistUpdated(uint256 indexed planetId, uint256 indexed epoch, address indexed user, bool blocked);
 
-    constructor(address _planets) {
+    constructor(address _planets) Ownable(msg.sender) {
         planets = PlanetNFT(_planets);
+    }
+
+    modifier onlyAuthorizedMarket() {
+        if (!authorizedMarkets[msg.sender]) revert UnauthorizedQuotaCaller(msg.sender);
+        _;
+    }
+
+    function setAuthorizedMarket(address market, bool allowed) external onlyOwner {
+        authorizedMarkets[market] = allowed;
+    }
+
+    function setResourceUnitWeight(uint16 resourceId, uint256 unitWeight) external onlyOwner {
+        resourceUnitWeight[resourceId] = unitWeight;
+    }
+
+    function getUnitWeight(uint16 resourceId) public view returns (uint256) {
+        uint256 w = resourceUnitWeight[resourceId];
+        return w == 0 ? 1 : w;
     }
 
     function dailyQuotaLimit(uint8 level) public pure returns (uint256) {
@@ -61,19 +87,31 @@ contract PlanetInfra {
         emit BlacklistUpdated(planetId, epoch, user, blocked);
     }
 
-    /// @notice O(1) blacklist check: automatically invalidated on PlanetNFT transfer because blacklistEpoch increments.
     function isBlacklisted(uint256 planetId, address user) public view returns (bool) {
         uint256 epoch = planets.blacklistEpoch(planetId);
         return _blacklist[planetId][epoch][user];
     }
 
-    function consumeDailyQuota(uint256 planetId, address user, uint256 weight) external {
+    function consumeDailyQuota(uint256 planetId, address user, uint16 resourceId, uint256 amount)
+        external
+        onlyAuthorizedMarket
+        returns (uint256 weight, uint256 day)
+    {
         uint256 limit = dailyQuotaLimit(infraLevel[planetId]);
-        uint256 day = block.timestamp / 1 days;
+        day = block.timestamp / 1 days;
+        weight = amount * getUnitWeight(resourceId);
         uint256 nextUsed = dailyQuotaUsed[planetId][day][user] + weight;
         if (nextUsed > limit) {
             revert DailyCargoQuotaExceeded(planetId, user, nextUsed, limit);
         }
         dailyQuotaUsed[planetId][day][user] = nextUsed;
+    }
+
+    function refundDailyQuota(uint256 planetId, address user, uint256 day, uint256 weight)
+        external
+        onlyAuthorizedMarket
+    {
+        uint256 current = dailyQuotaUsed[planetId][day][user];
+        dailyQuotaUsed[planetId][day][user] = current > weight ? current - weight : 0;
     }
 }

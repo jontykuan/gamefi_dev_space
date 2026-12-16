@@ -1,30 +1,38 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IRandomnessBeacon} from "../interfaces/IRandomnessBeacon.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
+import {IMoveVerifier} from "../interfaces/IMoveVerifier.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 
 /// @title GravityWaveRadar
 /// @notice ZK-assisted gravity wave detection with sector heat surcharge (T-301).
-///         - O(1) Swap-and-Pop stealthFleets[sectorId]
-///         - 10-min exponential surcharge 1x -> 16x, max 5 pings then 10-min cooldown (6th reverts)
-///         - 80% Burn / 20% Pool reward
-///         - Valid response -> 8h immunity; timeout -> SignalLost (0h immunity)
-///         - SignalLost unfreeze via delayed safety proof without revealing coordinates.
-contract GravityWaveRadar {
+///         - Fixes audit findings #1 & #2:
+///           * Constructs ALL 10 on-chain-locked MoveCircuit public inputs so prover cannot forge bounds/speed/time
+///           * Enforces Stealth + matching sectorId on registerStealth & respondToPing
+///           * Enforces SignalLost state on recoverFromSignalLost
+contract GravityWaveRadar is Ownable {
     uint256 public constant BASE_PING_COST = 10e18;
     uint256 public constant MAX_PINGS_PER_WINDOW = 5;
     uint256 public constant HEAT_WINDOW = 10 minutes;
     uint256 public constant RESPONSE_WINDOW = 5 minutes;
     uint256 public constant IMMUNITY_DURATION = 8 hours;
-    uint256 public constant SIGNAL_LOST_RECOVERY_FUEL = 25e18; // From T-303 Scheme B
+    uint256 public constant SIGNAL_LOST_RECOVERY_FUEL = 25e18;
+
+    // On-chain locked MoveCircuit constraint parameters (2^31 offset space)
+    uint64 public constant OFFSET_2_31 = 2147483648;
+    uint64 public constant SECTOR_HALF_SPAN = 10_000;
+    uint64 public constant DEFAULT_MAX_MANHATTAN = 100;
+    uint64 public constant DEFAULT_FLEET_SPEED = 5;
 
     IRandomnessBeacon public immutable beacon;
     IFleetState public immutable fleetState;
     ICargoLedger public immutable cargoLedger;
     FuelToken public immutable fuel;
+    IMoveVerifier public immutable verifier;
 
     struct SectorHeat {
         uint64 windowStart;
@@ -39,6 +47,7 @@ contract GravityWaveRadar {
         bool resolved;
     }
 
+    mapping(address => bool) public authorizedModules;
     mapping(uint32 => uint256[]) private _stealthFleets;
     mapping(uint256 => uint256) private _stealthIndexPlusOne;
     mapping(uint32 => SectorHeat) public sectorHeat;
@@ -53,6 +62,9 @@ contract GravityWaveRadar {
     error ResponseWindowExpired(uint256 pingId);
     error ResponseWindowStillOpen(uint256 pingId);
     error UnauthorizedResponder();
+    error UnauthorizedStealthCaller(address caller);
+    error InvalidFleetStateForAction(uint256 fleetId, IFleetState.FleetState current, IFleetState.FleetState expected);
+    error SectorMismatch(uint32 expectedSector, uint32 actualSector);
     error InvalidSafetyProof();
 
     event StealthRegistered(uint32 indexed sectorId, uint256 indexed fleetId);
@@ -62,12 +74,24 @@ contract GravityWaveRadar {
     event FleetEnteredSignalLost(uint256 indexed pingId, uint256 indexed fleetId);
     event SignalLostRecovered(uint256 indexed fleetId);
 
-    constructor(address _beacon, address _fleetState, address _cargoLedger, address _fuel, address _rewardPool) {
+    constructor(
+        address _beacon,
+        address _fleetState,
+        address _cargoLedger,
+        address _fuel,
+        address _rewardPool,
+        address _verifier
+    ) Ownable(msg.sender) {
         beacon = IRandomnessBeacon(_beacon);
         fleetState = IFleetState(_fleetState);
         cargoLedger = ICargoLedger(_cargoLedger);
         fuel = FuelToken(_fuel);
         rewardPool = _rewardPool;
+        verifier = IMoveVerifier(_verifier);
+    }
+
+    function setAuthorizedModule(address module, bool allowed) external onlyOwner {
+        authorizedModules[module] = allowed;
     }
 
     function getStealthFleets(uint32 sectorId) external view returns (uint256[] memory) {
@@ -75,14 +99,31 @@ contract GravityWaveRadar {
     }
 
     function registerStealth(uint32 sectorId, uint256 fleetId) external {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedStealthCaller(msg.sender);
+        }
+        if (info.state != IFleetState.FleetState.Stealth) {
+            revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.Stealth);
+        }
+        if (info.sectorId != sectorId) {
+            revert SectorMismatch(info.sectorId, sectorId);
+        }
         if (_stealthIndexPlusOne[fleetId] != 0) return;
         _stealthFleets[sectorId].push(fleetId);
         _stealthIndexPlusOne[fleetId] = _stealthFleets[sectorId].length;
         emit StealthRegistered(sectorId, fleetId);
     }
 
-    /// @notice O(1) Swap-and-Pop removal from sector stealth list.
-    function removeStealth(uint32 sectorId, uint256 fleetId) public {
+    function removeStealth(uint32 sectorId, uint256 fleetId) external {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedStealthCaller(msg.sender);
+        }
+        _removeStealthInternal(sectorId, fleetId);
+    }
+
+    function _removeStealthInternal(uint32 sectorId, uint256 fleetId) internal {
         uint256 idxPlusOne = _stealthIndexPlusOne[fleetId];
         if (idxPlusOne == 0) return;
         uint256 idx = idxPlusOne - 1;
@@ -96,18 +137,6 @@ contract GravityWaveRadar {
         arr.pop();
         delete _stealthIndexPlusOne[fleetId];
         emit StealthRemoved(sectorId, fleetId);
-    }
-
-    function currentPingCost(uint32 sectorId) public view returns (uint256 cost, uint8 count) {
-        SectorHeat memory h = sectorHeat[sectorId];
-        if (block.timestamp >= h.windowStart + HEAT_WINDOW) {
-            return (BASE_PING_COST, 0);
-        }
-        if (h.pingCount >= MAX_PINGS_PER_WINDOW) {
-            return (0, h.pingCount);
-        }
-        // Exponential surcharge: 1x, 2x, 4x, 8x, 16x
-        return (BASE_PING_COST * (1 << h.pingCount), h.pingCount);
     }
 
     function initiatePing(uint32 sectorId, uint64 beaconRound, bytes calldata beaconProof)
@@ -136,7 +165,6 @@ contract GravityWaveRadar {
         uint256 len = candidates.length;
         if (len == 0) revert NoTargetableStealthFleets(sectorId);
 
-        // Local Fisher-Yates single step to pick an eligible targetable fleet
         uint256 startIdx = uint256(rand) % len;
         bool found = false;
         for (uint256 i = 0; i < len; ++i) {
@@ -162,17 +190,25 @@ contract GravityWaveRadar {
         emit RadarPingInitiated(pingId, sectorId, targetFleetId, deadline);
     }
 
-    function respondToPing(uint256 pingId, bytes32 proofCommitment) external {
+    function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash) external {
         RadarPing storage p = pings[pingId];
         if (p.resolved) revert PingAlreadyResolved(pingId);
         if (block.timestamp > p.deadline) revert ResponseWindowExpired(pingId);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(p.targetFleetId);
         if (msg.sender != info.owner) revert UnauthorizedResponder();
-        if (proofCommitment == bytes32(0)) revert InvalidSafetyProof();
+        if (info.state != IFleetState.FleetState.Stealth) {
+            revert InvalidFleetStateForAction(p.targetFleetId, info.state, IFleetState.FleetState.Stealth);
+        }
+        if (info.sectorId != p.sectorId) {
+            revert SectorMismatch(p.sectorId, info.sectorId);
+        }
+
+        _verifyMoveZk10(info, p.sectorId, newCoordHash, zkProof);
 
         p.resolved = true;
         uint64 immuneUntil = uint64(block.timestamp + IMMUNITY_DURATION);
+        fleetState.setStealthCoord(p.targetFleetId, p.sectorId, newCoordHash, info.moveNonce + 1);
         fleetState.setImmunity(p.targetFleetId, immuneUntil);
         fleetState.touchAction(p.targetFleetId);
         emit RadarPingResponded(pingId, p.targetFleetId, immuneUntil);
@@ -185,20 +221,60 @@ contract GravityWaveRadar {
 
         p.resolved = true;
         fleetState.transitionState(p.targetFleetId, IFleetState.FleetState.SignalLost);
-        removeStealth(p.sectorId, p.targetFleetId);
+        _removeStealthInternal(p.sectorId, p.targetFleetId);
         emit FleetEnteredSignalLost(pingId, p.targetFleetId);
     }
 
-    /// @notice Unfreezes SignalLost fleet via delayed safety proof WITHOUT revealing coordinates.
-    function recoverFromSignalLost(uint256 fleetId, bytes32 delayedSafetyProof) external {
+    /// @notice Unfreezes SignalLost fleet via verified 10-input ZK proof WITHOUT revealing coordinates.
+    function recoverFromSignalLost(uint256 fleetId, bytes calldata zkProof, bytes32 newCoordHash) external {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedResponder();
-        if (delayedSafetyProof == bytes32(0)) revert InvalidSafetyProof();
+        if (info.state != IFleetState.FleetState.SignalLost) {
+            revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.SignalLost);
+        }
+
+        _verifyMoveZk10(info, info.sectorId, newCoordHash, zkProof);
 
         fuel.burnFrom(msg.sender, SIGNAL_LOST_RECOVERY_FUEL);
+        fleetState.setStealthCoord(fleetId, info.sectorId, newCoordHash, info.moveNonce + 1);
         fleetState.transitionState(fleetId, IFleetState.FleetState.Stealth);
-        // No immunity granted on SignalLost recovery
         fleetState.setImmunity(fleetId, 0);
         emit SignalLostRecovered(fleetId);
+    }
+
+    /// @notice Builds all 10 on-chain-locked MoveCircuit public inputs matching `circuits/move_circuit/src/main.nr`.
+    function buildMovePublicInputs(
+        IFleetState.FleetInfo memory info,
+        uint32 sectorId,
+        bytes32 newCoordHash
+    ) public view returns (bytes32[] memory pubInputs) {
+        uint64 sectorMin = OFFSET_2_31 - SECTOR_HALF_SPAN;
+        uint64 sectorMax = OFFSET_2_31 + SECTOR_HALF_SPAN;
+        uint64 elapsedSec = block.timestamp > info.lastActionAt
+            ? uint64(block.timestamp - info.lastActionAt)
+            : 0;
+
+        pubInputs = new bytes32[](10);
+        pubInputs[0] = info.coordHash;
+        pubInputs[1] = newCoordHash;
+        pubInputs[2] = bytes32(uint256(sectorId));
+        pubInputs[3] = bytes32(uint256(sectorMin));
+        pubInputs[4] = bytes32(uint256(sectorMax));
+        pubInputs[5] = bytes32(uint256(DEFAULT_MAX_MANHATTAN));
+        pubInputs[6] = bytes32(uint256(DEFAULT_FLEET_SPEED));
+        pubInputs[7] = bytes32(uint256(elapsedSec));
+        pubInputs[8] = bytes32(uint256(info.moveNonce));
+        pubInputs[9] = bytes32(uint256(info.moveNonce + 1));
+    }
+
+    function _verifyMoveZk10(
+        IFleetState.FleetInfo memory info,
+        uint32 sectorId,
+        bytes32 newCoordHash,
+        bytes calldata zkProof
+    ) internal view {
+        if (newCoordHash == bytes32(0) || zkProof.length == 0) revert InvalidSafetyProof();
+        bytes32[] memory pubInputs = buildMovePublicInputs(info, sectorId, newCoordHash);
+        if (!verifier.verify(zkProof, pubInputs)) revert InvalidSafetyProof();
     }
 }
