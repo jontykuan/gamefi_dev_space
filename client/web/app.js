@@ -7,6 +7,14 @@ import {
   toHex,
 } from "viem";
 import { DRAND_QUICKNET_API_BASE, waitForDrandProof } from "../src/drand.ts";
+import { calculateThreeAxisMove } from "../src/axis-calculator.ts";
+import {
+  exportEncryptedSaltVault,
+  importEncryptedSaltVault,
+  collectAetherSecretsFromStorage,
+  clearAetherSecretsFromStorage,
+  restoreAetherSecretsToStorage,
+} from "../src/salt-vault.ts";
 
 const RADAR_ABI = parseAbi([
   "function pings(uint256 pingId) external view returns (address pinger, uint32 sectorId, uint256 targetFleetId, uint64 deadline, bool resolved)",
@@ -985,3 +993,84 @@ el("btnEnterStealth").onclick = async () => {
     log.textContent = "進入隱匿失敗: " + translateContractError(err);
   }
 };
+
+
+// --- G-07b: 3-Axis Calculator & Encrypted Salt Backup ---
+function renderThreeAxisCalc() {
+  const log = el("calcLog");
+  if (!log) return;
+  try {
+    const est = calculateThreeAxisMove(
+      {
+        x: Number(el("calcFx").value || 0),
+        y: Number(el("calcFy").value || 0),
+        z: Number(el("calcFz").value || 0),
+      },
+      {
+        x: Number(el("calcTx").value || 0),
+        y: Number(el("calcTy").value || 0),
+        z: Number(el("calcTz").value || 0),
+      }
+    );
+    const mins = (Number(est.travelTimeSeconds) / 60).toFixed(2);
+    log.textContent = [
+      `位移：dx=${est.dx}, dy=${est.dy}, dz=${est.dz} (distSq=${est.distSq}, distance=${est.distance})`,
+      `預估航行時間：${est.travelTimeSeconds} 秒（約 ${mins} 分鐘，timeFactor=${est.timeFactorSec}s）`,
+      `FUEL 消耗：${est.fuelCostFormatted} FUEL`,
+      `三軸代幣銷毀：X=${est.axisCostXFormatted} / Y=${est.axisCostYFormatted} / Z=${est.axisCostZFormatted}`,
+    ].join("\n");
+  } catch (err) {
+    log.textContent = "計算失敗: " + (err instanceof Error ? err.message : String(err));
+  }
+}
+
+if (el("btnCalcMove")) {
+  el("btnCalcMove").onclick = renderThreeAxisCalc;
+  for (const id of ["calcFx", "calcFy", "calcFz", "calcTx", "calcTy", "calcTz"]) {
+    el(id)?.addEventListener("input", renderThreeAxisCalc);
+  }
+  renderThreeAxisCalc();
+}
+
+if (el("btnExportSalt")) {
+  el("btnExportSalt").onclick = async () => {
+    const log = el("saltVaultLog");
+    try {
+      const pass = el("saltPassphrase").value;
+      const entries = collectAetherSecretsFromStorage(localStorage);
+      const count = Object.keys(entries).length;
+      if (count === 0) {
+        log.textContent = "目前本地沒有可匯出的艦隊 salt 資料。";
+        return;
+      }
+      const backup = await exportEncryptedSaltVault(entries, pass);
+      el("saltBackupJson").value = backup;
+      log.textContent = `已加密匯出 ${count} 筆艦隊座標/salt 備份（PBKDF2-SHA256 + AES-256-GCM）。`;
+    } catch (err) {
+      log.textContent = "匯出失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+if (el("btnClearSaltCache")) {
+  el("btnClearSaltCache").onclick = () => {
+    const removed = clearAetherSecretsFromStorage(localStorage);
+    el("saltVaultLog").textContent = `已清除本地 ${removed} 筆艦隊 salt 快取。`;
+  };
+}
+
+if (el("btnImportSalt")) {
+  el("btnImportSalt").onclick = async () => {
+    const log = el("saltVaultLog");
+    try {
+      const pass = el("saltPassphrase").value;
+      const backup = el("saltBackupJson").value.trim();
+      const entries = await importEncryptedSaltVault(backup, pass);
+      const restored = restoreAetherSecretsToStorage(localStorage, entries);
+      hydrateLocalFleetFields();
+      log.textContent = `已成功解密並還原 ${restored} 筆艦隊座標/salt 至 localStorage。`;
+    } catch (err) {
+      log.textContent = "匯入失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}

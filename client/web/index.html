@@ -171,6 +171,35 @@
       <button id="btnPlaceOrder" type="button">送出市場掛單（placeOrder）</button>
       <pre id="marketLog">請先點擊「檢查星球基建等級與今日配額」</pre>
     </div>
+
+    <div class="card">
+      <h3>4. 三軸航行計算器 &amp; Salt 加密備份（G-07b）</h3>
+      <label>起點座標 (fromX, fromY, fromZ)</label>
+      <div class="row">
+        <input id="calcFx" type="number" value="0" placeholder="fromX" />
+        <input id="calcFy" type="number" value="0" placeholder="fromY" />
+        <input id="calcFz" type="number" value="0" placeholder="fromZ" />
+      </div>
+      <label>終點座標 (toX, toY, toZ)</label>
+      <div class="row">
+        <input id="calcTx" type="number" value="100" placeholder="toX" />
+        <input id="calcTy" type="number" value="0" placeholder="toY" />
+        <input id="calcTz" type="number" value="0" placeholder="toZ" />
+      </div>
+      <button id="btnCalcMove" type="button">計算三軸代幣銷毀與預估航行時間</button>
+      <pre id="calcLog">點擊計算（100 單位 = 600 秒 / 5.00 FUEL / 1.00 軸代幣）</pre>
+
+      <label>Salt 備份加密密碼（PBKDF2 + AES-256-GCM，至少 4 字元）</label>
+      <input id="saltPassphrase" type="password" placeholder="輸入加密密碼" />
+      <div class="row">
+        <button id="btnExportSalt" type="button">匯出加密 Salt 備份</button>
+        <button id="btnImportSalt" type="button">匯入並還原 Salt</button>
+      </div>
+      <button id="btnClearSaltCache" type="button" class="btn-warn">清除本地 Salt 快取（測試還原用）</button>
+      <label>加密備份 JSON（匯出結果或貼上欲匯入的 JSON）</label>
+      <textarea id="saltBackupJson" rows="4" style="width:100%;box-sizing:border-box;margin-top:4px;padding:8px;border-radius:4px;border:1px solid #475569;background:#0f172a;color:#a7f3d0;font-family:inherit;font-size:0.75rem;"></textarea>
+      <pre id="saltVaultLog">Salt 加密備份待命...</pre>
+    </div>
   </div>
 
   <script type="module" src="./dist/app.js"></script>

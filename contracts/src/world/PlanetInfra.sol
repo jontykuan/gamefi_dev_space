@@ -2,17 +2,18 @@
 pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {GameConfig} from "../core/GameConfig.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title PlanetInfra
 /// @notice Planet infrastructure Lv.0–Lv.3, per-address daily CargoWeight quota,
-///         and O(1) blacklistEpoch-keyed blacklist unlocked at Lv.3 (T-204).
-///         Fixes audit finding #5:
-///         - consumeDailyQuota / refundDailyQuota restricted to authorized market modules (anti-griefing)
-///         - Per-resource unit weight (`resourceUnitWeight[resourceId]`, default 1)
-///         - Same-day refund support on order cancellation.
+///         comm-radius tiers, and O(1) blacklistEpoch-keyed blacklist unlocked at Lv.3 (T-204, G-06a).
+///         - Comm radii [50, 100, 500, 1200] and daily quotas [0, 1000, 5000, 25000] are read from GameConfig.
+///         - `consumeDailyQuota` / `refundDailyQuota` restricted to authorized market modules (anti-griefing).
+///         - Per-resource unit weight (`resourceUnitWeight[resourceId]`, default 1) and same-day refund on cancel.
 contract PlanetInfra is Ownable {
     PlanetNFT public immutable planets;
+    GameConfig public gameConfig;
 
     mapping(address => bool) public authorizedMarkets;
     mapping(uint16 => uint256) public resourceUnitWeight;
@@ -31,6 +32,7 @@ contract PlanetInfra is Ownable {
     error DailyCargoQuotaExceeded(uint256 planetId, address user, uint256 used, uint256 limit);
     error TaxTooHigh(uint16 bps);
 
+    event GameConfigUpdated(address indexed gameConfig);
     event InfraUpgraded(uint256 indexed planetId, uint8 level);
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
     event BlacklistUpdated(uint256 indexed planetId, uint256 indexed epoch, address indexed user, bool blocked);
@@ -42,6 +44,11 @@ contract PlanetInfra is Ownable {
     modifier onlyAuthorizedMarket() {
         if (!authorizedMarkets[msg.sender]) revert UnauthorizedQuotaCaller(msg.sender);
         _;
+    }
+
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
+        emit GameConfigUpdated(_gameConfig);
     }
 
     function setAuthorizedMarket(address market, bool allowed) external onlyOwner {
@@ -57,12 +64,38 @@ contract PlanetInfra is Ownable {
         return w == 0 ? 1 : w;
     }
 
-    function dailyQuotaLimit(uint8 level) public pure returns (uint256) {
+    function dailyQuotaLimit(uint8 level) public view returns (uint256) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        if (address(gameConfig) != address(0)) {
+            return gameConfig.dailyQuotaForLevel(level);
+        }
         if (level == 0) return 0;
         if (level == 1) return 1_000;
         if (level == 2) return 5_000;
-        if (level == 3) return 25_000;
-        revert InvalidInfraLevel(level);
+        return 25_000;
+    }
+
+    function commRadiusForLevel(uint8 level) public view returns (uint256) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        if (address(gameConfig) != address(0)) {
+            return gameConfig.commRadiusForLevel(level);
+        }
+        if (level == 0) return 50;
+        if (level == 1) return 100;
+        if (level == 2) return 500;
+        return 1_200;
+    }
+
+    function getCommRadius(uint256 planetId) external view returns (uint256) {
+        return commRadiusForLevel(infraLevel[planetId]);
+    }
+
+    /// @notice Observable view (G-06a): remaining daily CargoWeight transfer quota for `user` at `planetId` today.
+    function getRemainingDailyQuota(uint256 planetId, address user) external view returns (uint256) {
+        uint256 limit = dailyQuotaLimit(infraLevel[planetId]);
+        uint256 day = block.timestamp / 1 days;
+        uint256 used = dailyQuotaUsed[planetId][day][user];
+        return limit > used ? limit - used : 0;
     }
 
     function setInfraLevel(uint256 planetId, uint8 level) external {

@@ -20,6 +20,8 @@ import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
 import {Extractor} from "../src/world/Extractor.sol";
 import {PlanetInfra} from "../src/world/PlanetInfra.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
+import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
+import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
 import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
 import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
@@ -46,6 +48,8 @@ contract DeployAether is Script {
     Extractor public extractor;
     PlanetInfra public infra;
     OrderbookMarket public market;
+    DeepSpaceTrade public deepSpaceTrade;
+    DerelictSalvage public derelictSalvage;
     GravityWaveRadar public radar;
     SnapshotCombat public combat;
     SessionKeyAccount public sessionAccount;
@@ -73,6 +77,8 @@ contract DeployAether is Script {
         extractor = new Extractor(address(planets), address(fsm), address(ledger));
         infra = new PlanetInfra(address(planets));
         market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
+        deepSpaceTrade = new DeepSpaceTrade(address(fsm), address(ledger), address(fuel), address(gameConfig));
+        derelictSalvage = new DerelictSalvage(address(fsm), address(ledger), address(fuel), address(gameConfig));
         radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), rewardPool, address(moveVerifier));
         combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
         sessionAccount = new SessionKeyAccount();
@@ -103,6 +109,10 @@ contract DeployAether is Script {
         roster.setAuthorizedModule(address(combat), true);
         ledger.setAuthorizedModule(address(extractor), true);
         ledger.setAuthorizedModule(address(combat), true);
+        fsm.setAuthorizedModule(address(deepSpaceTrade), true);
+        ledger.setAuthorizedModule(address(deepSpaceTrade), true);
+        fsm.setAuthorizedModule(address(derelictSalvage), true);
+        ledger.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setGameConfig(address(gameConfig));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
@@ -116,6 +126,7 @@ contract DeployAether is Script {
         planetDeeds.setAuthorizedRedeemer(address(planets), true);
         fuel.setMinter(address(market), true);
         fuel.setMinter(address(radar), true);
+        infra.setGameConfig(address(gameConfig));
         infra.setAuthorizedMarket(address(market), true);
 
         vm.stopBroadcast();
