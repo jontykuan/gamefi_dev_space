@@ -37,6 +37,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     mapping(uint256 => FleetInfo) private _fleets;
     mapping(uint256 => TransitInfo) private _transits;
+    mapping(address => uint256[]) private _ownerFleets;
     mapping(address => bool) public authorizedModules;
 
     error FuelTokenNotConfigured();
@@ -123,6 +124,7 @@ contract FleetStateMachine is IFleetState, Ownable {
             dockedPlanetId: 0,
             immuneUntil: 0
         });
+        _ownerFleets[fleetOwner].push(fleetId);
         emit FleetCreated(fleetId, fleetOwner, sectorId, coordHash);
     }
 
@@ -433,5 +435,44 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         f.immuneUntil = immuneUntil;
+    }
+
+    function getOwnerFleets(address fleetOwner) external view override returns (uint256[] memory) {
+        return _ownerFleets[fleetOwner];
+    }
+
+    /// @notice Returns count of non-Derelict (Active / InTransit / Combat / SignalLost) fleets owned by `fleetOwner`.
+    function getActiveFleetCount(address fleetOwner) external view override returns (uint256 count) {
+        uint256[] storage ids = _ownerFleets[fleetOwner];
+        uint256 len = ids.length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (_fleets[ids[i]].state != FleetState.Derelict) {
+                ++count;
+            }
+        }
+    }
+
+    /// @notice Voluntarily abandons a fleet into terminal `Derelict` state (blocked while `CombatLocked`).
+    function abandonFleet(uint256 fleetId) external override {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
+        FleetState from = f.state;
+        if (!isTransitionAllowed(from, FleetState.Derelict)) {
+            revert InvalidStateTransition(fleetId, from, FleetState.Derelict);
+        }
+        f.state = FleetState.Derelict;
+        if (f.dockedPlanetId != 0) {
+            f.dockedPlanetId = 0;
+            emit FleetDockedPlanetChanged(fleetId, 0);
+        }
+        if (_transits[fleetId].active) {
+            delete _transits[fleetId];
+        }
+        emit FleetStateChanged(fleetId, from, FleetState.Derelict);
+        if (from == FleetState.Stealth && radar != address(0)) {
+            IRadarStealthHook(radar).onFleetExitStealth(f.sectorId, fleetId);
+        }
+        emit FleetAbandoned(fleetId, msg.sender);
     }
 }

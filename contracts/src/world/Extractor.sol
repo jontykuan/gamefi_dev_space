@@ -5,12 +5,15 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {DirectionTokens} from "../core/DirectionTokens.sol";
 import {GameConfig} from "../core/GameConfig.sol";
 
 /// @title Extractor
-/// @notice Duty-cycle overheating extractor with ERC-4907 renter maintenance (T-203).
+/// @notice Duty-cycle overheating extractor with ERC-4907 renter maintenance (T-203, G-01, G-04a).
 ///         Lv.1 = 4h, Lv.2 = 12h, Lv.3 = 24h cap per maintenance cycle.
-///         G-01: ratePerHour is computed on-chain from GameConfig + PlanetNFT.maxScale + level.
+///         - G-01: ratePerHour is computed on-chain from GameConfig + PlanetNFT.maxScale + level.
+///         - G-04a: Planet infrastructure auto-production credits directly to operator address (`claimInfraToAddress`),
+///           separated from docked-fleet staking harvest (which credits `fleetCargo` in `PlanetDocking`).
 contract Extractor is Ownable {
     struct ExtractorState {
         uint8 level; // 1, 2, 3
@@ -25,8 +28,11 @@ contract Extractor is Ownable {
     IFleetState public immutable fleetState;
     ICargoLedger public immutable cargoLedger;
     GameConfig public gameConfig;
+    DirectionTokens public resourceTokens;
 
     mapping(uint256 => ExtractorState) public extractors;
+    // operator address => resourceId => cumulative auto-production credited to address
+    mapping(address => mapping(uint16 => uint256)) public infraAccountBalance;
 
     error UnauthorizedPlanetOperator(address caller, uint256 planetId);
     error InvalidExtractorLevel(uint8 level);
@@ -36,6 +42,9 @@ contract Extractor is Ownable {
     event ExtractorInstalled(uint256 indexed planetId, uint8 level, uint256 ratePerHour);
     event ExtractorMaintained(uint256 indexed planetId, address indexed operator, uint64 timestamp);
     event ExtractorClaimed(uint256 indexed planetId, uint256 indexed fleetId, uint256 amount);
+    event InfraOutputClaimedToAddress(
+        uint256 indexed planetId, address indexed recipient, uint16 resourceId, uint256 amount
+    );
 
     constructor(address _planets, address _fleetState, address _cargoLedger) Ownable(msg.sender) {
         planets = PlanetNFT(_planets);
@@ -45,6 +54,10 @@ contract Extractor is Ownable {
 
     function setGameConfig(address _gameConfig) external onlyOwner {
         gameConfig = GameConfig(_gameConfig);
+    }
+
+    function setResourceTokens(address _resourceTokens) external onlyOwner {
+        resourceTokens = DirectionTokens(_resourceTokens);
     }
 
     function dutyCycleSeconds(uint8 level) public pure returns (uint64) {
@@ -104,6 +117,30 @@ contract Extractor is Ownable {
         if (effectiveEnd <= ex.lastClaimAt) return 0;
         uint256 elapsed = uint256(effectiveEnd - ex.lastClaimAt);
         return (elapsed * ex.ratePerHour) / 1 hours;
+    }
+
+    /// @notice Planet infrastructure auto-production: credits directly to planet owner or ERC-4907 renter address
+    ///         (does NOT require a docked fleet and does NOT enter fleet cargo).
+    function claimInfraToAddress(uint256 planetId) external returns (uint256 amount) {
+        if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
+        ExtractorState storage ex = extractors[planetId];
+        if (ex.level == 0) revert InvalidExtractorLevel(0);
+
+        amount = pendingOutput(planetId);
+        ex.lastClaimAt = uint64(block.timestamp);
+
+        (, uint16 resourceId,,) = planets.planetData(planetId);
+        if (amount > 0) {
+            infraAccountBalance[msg.sender][resourceId] += amount;
+            if (address(resourceTokens) != address(0)) {
+                resourceTokens.mint(msg.sender, uint256(resourceId), amount);
+            }
+        }
+        emit InfraOutputClaimedToAddress(planetId, msg.sender, resourceId, amount);
+    }
+
+    function getInfraAccountBalance(address account, uint16 resourceId) external view returns (uint256) {
+        return infraAccountBalance[account][resourceId];
     }
 
     function claimToFleet(uint256 planetId, uint256 fleetId) external returns (uint256 amount) {

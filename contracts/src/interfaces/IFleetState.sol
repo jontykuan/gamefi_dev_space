@@ -71,6 +71,7 @@ interface IFleetState {
     event FleetTransitCompleted(
         uint256 indexed fleetId, uint32 indexed sectorId, bytes32 newCoordHash, uint64 newMoveNonce
     );
+    event FleetAbandoned(uint256 indexed fleetId, address indexed owner);
 
     function getFleetState(uint256 fleetId) external view returns (FleetState);
     function getFleetInfo(uint256 fleetId) external view returns (FleetInfo memory);
@@ -83,4 +84,7 @@ interface IFleetState {
     function setStealthCoord(uint256 fleetId, uint32 sectorId, bytes32 newCoordHash, uint64 newMoveNonce) external;
     function setDockedPlanet(uint256 fleetId, uint256 planetId) external;
     function setImmunity(uint256 fleetId, uint64 immuneUntil) external;
+    function getOwnerFleets(address fleetOwner) external view returns (uint256[] memory);
+    function getActiveFleetCount(address fleetOwner) external view returns (uint256);
+    function abandonFleet(uint256 fleetId) external;
 }

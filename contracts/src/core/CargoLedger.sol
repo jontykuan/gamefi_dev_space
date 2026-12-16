@@ -218,6 +218,17 @@ contract CargoLedger is ICargoLedger, Ownable {
         emit FleetCargoDebited(fleetId, resourceId, amount);
     }
 
+    /// @notice Clears all internal cargo slots of a fleet (used on abandon/reset).
+    function clearFleetCargo(uint256 fleetId) external override onlyAuthorized {
+        uint16[] storage ids = _fleetResourceIds[fleetId];
+        uint256 len = ids.length;
+        for (uint256 i = 0; i < len; ++i) {
+            delete _fleetCargo[fleetId][ids[i]];
+        }
+        delete _fleetResourceIds[fleetId];
+        _fleetTotalCargo[fleetId] = 0;
+    }
+
     function setLootLocked(uint256 fleetId, bool locked) external override onlyAuthorized {
         _lootLocked[fleetId] = locked;
         emit LootLockUpdated(fleetId, locked);
