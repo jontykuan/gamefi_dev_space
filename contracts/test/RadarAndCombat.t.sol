@@ -162,6 +162,7 @@ contract RadarAndCombatTest is Test {
         vm.prank(bob);
         roster.setFleetRoster(defId, defUnits);
 
+        ledger.setFleetCapacity(defId, 10_000);
         ledger.creditFleetCargo(defId, 1, 1000);
 
         uint8[] memory order = new uint8[](2);
@@ -305,5 +306,88 @@ contract RadarAndCombatTest is Test {
         assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
         assertEq(radar.getStealthFleets(1).length, 0);
         assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);
+    }
+
+    function test_G03c_InTransitImmuneToPingAndCombatAndRestoredOnArrival() public {
+        uint256 aliceFleet = fsm.createFleet(alice, 1, keccak256("alice-c0"));
+        uint256 bobFleet = fsm.createFleet(bob, 1, keccak256("bob-c0"));
+
+        CombatMath.ShipUnit[] memory unit = new CombatMath.ShipUnit[](1);
+        unit[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Assault, 100, 100, 100, 50);
+        vm.prank(alice);
+        roster.setFleetRoster(aliceFleet, unit);
+        vm.prank(bob);
+        roster.setFleetRoster(bobFleet, unit);
+
+        // Bob registers Stealth in sector 1 -> pingable
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertTrue(radar.isFleetPingable(bobFleet));
+
+        // Bob initiates move (dx=3, dy=4, dz=0 -> dist=5, fuel=0.25 FUEL, time=5s)
+        (, , , uint256 moveFuel, , , ) = fsm.estimateMove(3, 4, 0);
+        vm.startPrank(bob);
+        fuel.approve(address(fsm), moveFuel);
+        (uint64 arrivalTs,) = fsm.initiateMove(bobFleet, 1, keccak256("bob-c1"), 3, 4, 0, "");
+        vm.stopPrank();
+
+        // While InTransit: auto-removed from stealth, not pingable, cannot registerStealth, cannot be attacked
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.InTransit));
+        assertFalse(radar.isFleetPingable(bobFleet));
+        assertEq(radar.getStealthFleets(1).length, 0);
+        assertFalse(combat.canEngageCombat(aliceFleet, bobFleet));
+
+        vm.startPrank(alice);
+        fuel.approve(address(radar), 100e18);
+        uint64 round = beacon.currentRound();
+        vm.expectRevert(abi.encodeWithSelector(GravityWaveRadar.NoTargetableStealthFleets.selector, uint32(1)));
+        radar.initiatePing(1, round, "");
+        vm.stopPrank();
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(GravityWaveRadar.FleetInTransitImmune.selector, bobFleet));
+        radar.registerStealth(1, bobFleet);
+
+        bytes32 commitHash = keccak256(abi.encodePacked(new uint8[](1), bytes32("salt")));
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(SnapshotCombat.FleetInTransitImmune.selector, bobFleet));
+        combat.initiateCombatLock(aliceFleet, bobFleet, commitHash);
+
+        // Also test attacker InTransit reverts
+        vm.warp(block.timestamp + 1);
+        vm.startPrank(alice);
+        fuel.approve(address(fsm), moveFuel);
+        (uint64 aliceArrival,) = fsm.initiateMove(aliceFleet, 1, keccak256("alice-c1"), 3, 4, 0, "");
+        vm.warp(arrivalTs);
+        vm.stopPrank();
+
+        vm.prank(bob);
+        fsm.completeMove(bobFleet);
+        assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
+
+        // Bob has arrived, but Alice is still InTransit -> attacker InTransit reverts
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(SnapshotCombat.FleetInTransitImmune.selector, aliceFleet));
+        combat.initiateCombatLock(aliceFleet, bobFleet, commitHash);
+
+        // Alice arrives -> both restored! Bob can re-enter Stealth & be pinged, and combat can engage
+        vm.warp(aliceArrival);
+        vm.prank(alice);
+        fsm.completeMove(aliceFleet);
+
+        vm.prank(bob);
+        radar.registerStealth(1, bobFleet);
+        assertTrue(radar.isFleetPingable(bobFleet));
+
+        uint64 round2 = beacon.currentRound();
+        vm.prank(alice);
+        (uint256 pingId, uint256 target) = radar.initiatePing(1, round2, "");
+        assertGt(pingId, 0);
+        assertEq(target, bobFleet);
+
+        assertTrue(combat.canEngageCombat(aliceFleet, bobFleet));
+        vm.prank(alice);
+        uint256 battleId = combat.initiateCombatLock(aliceFleet, bobFleet, commitHash);
+        assertGt(battleId, 0);
     }
 }

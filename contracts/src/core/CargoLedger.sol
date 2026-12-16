@@ -4,17 +4,31 @@ pragma solidity ^0.8.28;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 import {DirectionTokens} from "./DirectionTokens.sol";
+import {FuelToken} from "./FuelToken.sol";
+import {GameConfig} from "./GameConfig.sol";
 
 /// @title CargoLedger
-/// @notice Separates internal deep-space `fleetCargo` ledger from external ERC-1155/ERC-20 wallet balances (T-103).
-///         - Max 16 distinct normal resource types per fleet.
-///         - `LootLocked` blocks outbound `unloadCargo`, while still allowing inbound `creditFleetCargo`.
+/// @notice Separates internal deep-space `fleetCargo` ledger from external ERC-1155/ERC-20 wallet balances (T-103 / G-03d).
+///         - Dual cargo caps: max 16 distinct lootable resource types + total hull capacity (default 1,000 via GameConfig).
+///         - `LootLocked` blocks outbound `unloadCargo` and tow rescue, while still allowing inbound `creditFleetCargo`.
+///         - Rescue options: paid tow back to default home planet (50 FUEL via GameConfig) or free public distress signal.
 contract CargoLedger is ICargoLedger, Ownable {
     uint256 public constant override MAX_RESOURCE_SLOTS = 16;
+    uint256 public constant DEFAULT_CARGO_CAPACITY = 1_000;
+    uint256 public constant DEFAULT_TOW_COST_FUEL = 50e18;
 
     IFleetState public immutable fleetState;
     DirectionTokens public immutable resourceTokens;
+
+    GameConfig public gameConfig;
+    FuelToken public fuelToken;
+    ICoordHasher public coordHasher;
+
+    uint256 public defaultHomePlanetId = 1;
+    uint32 public defaultHomeSectorId = 0;
+    bytes32 public defaultHomeCoordHash = keccak256("AETHER_DEFAULT_HOME_PLANET_1");
 
     mapping(address => bool) public authorizedModules;
     mapping(uint256 => bool) private _lootLocked;
@@ -23,6 +37,18 @@ contract CargoLedger is ICargoLedger, Ownable {
     mapping(uint256 => mapping(uint16 => uint256)) private _fleetCargo;
     // fleetId => active resourceId list (max 16)
     mapping(uint256 => uint16[]) private _fleetResourceIds;
+    // fleetId => sum of all cargo units currently aboard
+    mapping(uint256 => uint256) private _fleetTotalCargo;
+    // fleetId => custom hull capacity override (0 => use GameConfig / DEFAULT_CARGO_CAPACITY)
+    mapping(uint256 => uint256) private _fleetCapacityOverride;
+    // fleetId => active public distress signal
+    mapping(uint256 => DistressSignal) private _distressSignals;
+
+    event GameConfigUpdated(address indexed gameConfig);
+    event FuelTokenUpdated(address indexed fuelToken);
+    event CoordHasherUpdated(address indexed coordHasher);
+    event DefaultHomePlanetUpdated(uint256 indexed planetId, uint32 sectorId, bytes32 coordHash);
+    event FleetCapacityUpdated(uint256 indexed fleetId, uint256 maxCapacity);
 
     constructor(address _fleetState, address _resourceTokens) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -40,8 +66,35 @@ contract CargoLedger is ICargoLedger, Ownable {
         authorizedModules[module] = allowed;
     }
 
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
+        emit GameConfigUpdated(_gameConfig);
+    }
+
+    function setFuelToken(address _fuelToken) external onlyOwner {
+        fuelToken = FuelToken(_fuelToken);
+        emit FuelTokenUpdated(_fuelToken);
+    }
+
+    function setCoordHasher(address _coordHasher) external onlyOwner {
+        coordHasher = ICoordHasher(_coordHasher);
+        emit CoordHasherUpdated(_coordHasher);
+    }
+
+    function setDefaultHomePlanet(uint256 planetId, uint32 sectorId, bytes32 coordHash) external onlyOwner {
+        defaultHomePlanetId = planetId;
+        defaultHomeSectorId = sectorId;
+        defaultHomeCoordHash = coordHash;
+        emit DefaultHomePlanetUpdated(planetId, sectorId, coordHash);
+    }
+
+    function setFleetCapacity(uint256 fleetId, uint256 maxCapacity) external onlyAuthorized {
+        _fleetCapacityOverride[fleetId] = maxCapacity;
+        emit FleetCapacityUpdated(fleetId, maxCapacity);
+    }
+
     /// @notice Loads cargo from external wallet into `fleetCargo[fleetId]`.
-    ///         Requires the fleet to be docked within planet communication radius (`dockedPlanetId == planetId`).
+    ///         Requires the fleet to be docked at `planetId` (`dockedPlanetId == planetId`).
     function loadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
@@ -56,7 +109,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     }
 
     /// @notice Unloads cargo from `fleetCargo[fleetId]` to external wallet.
-    ///         Reverts if `LootLocked` is active or fleet is outside planet communication radius.
+    ///         Reverts if `LootLocked` is active or fleet is not docked at `planetId`.
     function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
         if (_lootLocked[fleetId]) revert CargoLootLocked(fleetId);
@@ -69,6 +122,82 @@ contract CargoLedger is ICargoLedger, Ownable {
         _debit(fleetId, resourceId, amount);
         resourceTokens.mint(msg.sender, uint256(resourceId), amount);
         emit CargoUnloaded(fleetId, planetId, resourceId, amount);
+    }
+
+    /// @notice Paid tow rescue: burns `GameConfig.towCostFuel` (default 50 FUEL) to tow a stranded fleet
+    ///         back to `defaultHomePlanetId` (auto-exposed and docked). Blocked while LootLocked/Combat/InTransit/Derelict.
+    function towFleetToDefaultPlanet(uint256 fleetId) external {
+        if (_lootLocked[fleetId]) revert CargoLootLocked(fleetId);
+        if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
+        if (
+            info.state == IFleetState.FleetState.InTransit || info.state == IFleetState.FleetState.CombatLocked
+                || info.state == IFleetState.FleetState.InBattle || info.state == IFleetState.FleetState.Derelict
+        ) {
+            revert FleetCannotBeTowed(fleetId, info.state);
+        }
+
+        uint256 towCost = address(gameConfig) != address(0) ? gameConfig.towCostFuel() : DEFAULT_TOW_COST_FUEL;
+        if (towCost > 0) {
+            fuelToken.burnFrom(msg.sender, towCost);
+        }
+
+        if (info.state != IFleetState.FleetState.IdleExposed) {
+            fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
+        }
+        fleetState.setStealthCoord(fleetId, defaultHomeSectorId, defaultHomeCoordHash, info.moveNonce + 1);
+        fleetState.setDockedPlanet(fleetId, defaultHomePlanetId);
+        fleetState.touchAction(fleetId);
+
+        if (_distressSignals[fleetId].active) {
+            delete _distressSignals[fleetId];
+            emit DistressSignalCleared(fleetId);
+        }
+
+        emit FleetTowedToHome(fleetId, msg.sender, defaultHomePlanetId, defaultHomeSectorId, towCost);
+    }
+
+    /// @notice Free rescue option: voluntarily reveals plaintext coordinates & exposes sector for rescue.
+    function broadcastDistressSignal(uint256 fleetId, int32 x, int32 y, int32 z, bytes32 salt) external {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
+        if (
+            info.state == IFleetState.FleetState.InTransit || info.state == IFleetState.FleetState.CombatLocked
+                || info.state == IFleetState.FleetState.InBattle || info.state == IFleetState.FleetState.Derelict
+        ) {
+            revert FleetCannotBeTowed(fleetId, info.state);
+        }
+
+        if (address(coordHasher) != address(0)) {
+            if (coordHasher.hashCoord(x, y, z, salt) != info.coordHash) {
+                revert InvalidDistressCoordHash();
+            }
+        }
+
+        if (info.state == IFleetState.FleetState.Stealth) {
+            fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
+        }
+
+        _distressSignals[fleetId] = DistressSignal({
+            active: true,
+            sectorId: info.sectorId,
+            x: x,
+            y: y,
+            z: z,
+            timestamp: uint64(block.timestamp)
+        });
+        emit DistressSignalBroadcast(fleetId, msg.sender, info.sectorId, x, y, z);
+    }
+
+    function cancelDistressSignal(uint256 fleetId) external {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
+        if (_distressSignals[fleetId].active) {
+            delete _distressSignals[fleetId];
+            emit DistressSignalCleared(fleetId);
+        }
     }
 
     /// @notice Credits internal fleet cargo (e.g., mining/combat loot). Allowed even when `LootLocked` is true.
@@ -106,6 +235,22 @@ contract CargoLedger is ICargoLedger, Ownable {
         return _fleetResourceIds[fleetId];
     }
 
+    function getCargoUsage(uint256 fleetId)
+        external
+        view
+        override
+        returns (uint256 usedSlots, uint256 maxSlots, uint256 usedCapacity, uint256 maxCapacity)
+    {
+        usedSlots = _fleetResourceIds[fleetId].length;
+        maxSlots = MAX_RESOURCE_SLOTS;
+        usedCapacity = _fleetTotalCargo[fleetId];
+        maxCapacity = _maxCapacityFor(fleetId);
+    }
+
+    function getDistressSignal(uint256 fleetId) external view override returns (DistressSignal memory) {
+        return _distressSignals[fleetId];
+    }
+
     function getFleetCargoSnapshot(uint256 fleetId)
         external
         view
@@ -123,7 +268,19 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
     }
 
+    function _maxCapacityFor(uint256 fleetId) internal view returns (uint256) {
+        uint256 overrideCap = _fleetCapacityOverride[fleetId];
+        if (overrideCap != 0) return overrideCap;
+        return address(gameConfig) != address(0) ? gameConfig.defaultCargoCapacity() : DEFAULT_CARGO_CAPACITY;
+    }
+
     function _credit(uint256 fleetId, uint16 resourceId, uint256 amount) internal {
+        uint256 maxCap = _maxCapacityFor(fleetId);
+        uint256 curTotal = _fleetTotalCargo[fleetId];
+        if (curTotal + amount > maxCap) {
+            revert CargoCapacityExceeded(fleetId, curTotal, amount, maxCap);
+        }
+
         uint256 prev = _fleetCargo[fleetId][resourceId];
         if (prev == 0) {
             uint16[] storage ids = _fleetResourceIds[fleetId];
@@ -133,6 +290,7 @@ contract CargoLedger is ICargoLedger, Ownable {
             ids.push(resourceId);
         }
         _fleetCargo[fleetId][resourceId] = prev + amount;
+        _fleetTotalCargo[fleetId] = curTotal + amount;
     }
 
     function _debit(uint256 fleetId, uint16 resourceId, uint256 amount) internal {
@@ -142,6 +300,7 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
         uint256 next = prev - amount;
         _fleetCargo[fleetId][resourceId] = next;
+        _fleetTotalCargo[fleetId] -= amount;
         if (next == 0) {
             uint16[] storage ids = _fleetResourceIds[fleetId];
             uint256 len = ids.length;

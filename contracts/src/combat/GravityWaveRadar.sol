@@ -66,6 +66,7 @@ contract GravityWaveRadar is Ownable {
     error InvalidFleetStateForAction(uint256 fleetId, IFleetState.FleetState current, IFleetState.FleetState expected);
     error SectorMismatch(uint32 expectedSector, uint32 actualSector);
     error InvalidSafetyProof();
+    error FleetInTransitImmune(uint256 fleetId);
 
     event StealthRegistered(uint32 indexed sectorId, uint256 indexed fleetId);
     event StealthRemoved(uint32 indexed sectorId, uint256 indexed fleetId);
@@ -98,6 +99,10 @@ contract GravityWaveRadar is Ownable {
         return _stealthFleets[sectorId];
     }
 
+    function isFleetPingable(uint256 fleetId) external view returns (bool) {
+        return _stealthIndexPlusOne[fleetId] != 0 && fleetState.isTargetableByRadar(fleetId);
+    }
+
     function registerStealth(uint32 sectorId, uint256 fleetId) external {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
@@ -105,6 +110,9 @@ contract GravityWaveRadar is Ownable {
         }
         if (info.sectorId != sectorId) {
             revert SectorMismatch(info.sectorId, sectorId);
+        }
+        if (info.state == IFleetState.FleetState.InTransit) {
+            revert FleetInTransitImmune(fleetId);
         }
         if (info.state != IFleetState.FleetState.Stealth) {
             if (info.state != IFleetState.FleetState.IdleExposed) {

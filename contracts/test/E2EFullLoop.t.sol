@@ -117,6 +117,9 @@ contract E2EFullLoopTest is Test {
 
         vm.warp(block.timestamp + 4 hours);
         vm.startPrank(alice);
+        vm.stopPrank();
+        ledger.setFleetCapacity(aliceFleet, 2_000);
+        vm.startPrank(alice);
         assertEq(extractor.claimToFleet(planetId, aliceFleet), 1200);
         ledger.unloadCargo(aliceFleet, planetId, 1, 200);
         fuel.approve(address(market), 100e18);

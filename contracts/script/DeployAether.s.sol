@@ -79,13 +79,21 @@ contract DeployAether is Script {
         fsm.setRadar(address(radar));
         extractor.setGameConfig(address(gameConfig));
         fsm.setFuelToken(address(fuel));
+        fsm.setDirectionTokens(address(tokens));
+        fsm.setGameConfig(address(gameConfig));
+        fsm.setMoveVerifier(address(moveVerifier));
         fsm.setAuthorizedModule(address(pioneerShip), true);
         fuel.setMinter(address(pioneerShip), true);
 
         roster.setAuthorizedModule(address(combat), true);
         ledger.setAuthorizedModule(address(extractor), true);
         ledger.setAuthorizedModule(address(combat), true);
+        ledger.setGameConfig(address(gameConfig));
+        ledger.setFuelToken(address(fuel));
+        ledger.setCoordHasher(address(coordHasher));
+        fsm.setAuthorizedModule(address(ledger), true);
 
+        tokens.setOperator(address(fsm), true);
         tokens.setOperator(address(ledger), true);
         tokens.setOperator(address(market), true);
         planets.setMinter(address(exploration), true);

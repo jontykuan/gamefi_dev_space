@@ -5,7 +5,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 /// @title GameConfig
 /// @notice Centralized configurable storage for Project Aether economic and gameplay parameters.
-///         All pending-decision parameters live here with provisional defaults; only owner can update.
+///         Defaults reflect the 2026-12-17 finalized owner rulings; only owner can update.
 contract GameConfig is Ownable {
     struct Config {
         uint256 starterFuelGrant;
@@ -22,6 +22,14 @@ contract GameConfig is Ownable {
 
     Config private _config;
 
+    // Additional finalized parameters (2026-12-17)
+    uint256[4] private _commRadii;
+    uint256 public defaultCargoCapacity;
+    uint256 public towCostFuel;
+    uint256 public mainPoolBaseRatePerHour;
+    uint256 public mainPoolTotalCapacity;
+    uint256 public mainPoolRegenBps;
+
     event GameConfigUpdated(address indexed updater);
 
     constructor() Ownable(msg.sender) {
@@ -33,10 +41,16 @@ contract GameConfig is Ownable {
             commRadius: 100,
             dailyQuotas: [uint256(0), 1_000, 5_000, 25_000],
             fakeTradeCost: 10e18,
-            timeFactor: 1,
-            derelictIdleDays: 7,
+            timeFactor: 6, // 100 units * 6s = 600s (10 min)
+            derelictIdleDays: 7, // Closed beta 7 days; mainnet 30 days via config update
             extractorBaseRatePerHour: 100
         });
+        _commRadii = [uint256(50), 100, 500, 1_200];
+        defaultCargoCapacity = 1_000;
+        towCostFuel = 50e18;
+        mainPoolBaseRatePerHour = 18e18; // ~18 FUEL mixed value / hr
+        mainPoolTotalCapacity = 129_600e18; // 10 players * 18/hr * 24h * 30d
+        mainPoolRegenBps = 1_000; // 10% of base rate
     }
 
     function getConfig() external view returns (Config memory) {
@@ -51,6 +65,37 @@ contract GameConfig is Ownable {
     function dailyQuotaForLevel(uint8 level) external view returns (uint256) {
         require(level <= 3, "invalid infra level");
         return _config.dailyQuotas[level];
+    }
+
+    function commRadiusForLevel(uint8 level) external view returns (uint256) {
+        require(level <= 3, "invalid infra level");
+        return _commRadii[level];
+    }
+
+    function getCommRadii() external view returns (uint256[4] memory) {
+        return _commRadii;
+    }
+
+    function setCommRadii(uint256[4] calldata nextRadii) external onlyOwner {
+        _commRadii = nextRadii;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setDefaultCargoCapacity(uint256 nextCap) external onlyOwner {
+        defaultCargoCapacity = nextCap;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setTowCostFuel(uint256 nextCost) external onlyOwner {
+        towCostFuel = nextCost;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMainPoolParams(uint256 baseRatePerHour, uint256 totalCapacity, uint256 regenBps) external onlyOwner {
+        mainPoolBaseRatePerHour = baseRatePerHour;
+        mainPoolTotalCapacity = totalCapacity;
+        mainPoolRegenBps = regenBps;
+        emit GameConfigUpdated(msg.sender);
     }
 
     function derelictIdleSeconds() external view returns (uint256) {

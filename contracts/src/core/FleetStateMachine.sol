@@ -2,30 +2,49 @@
 pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {IMoveVerifier} from "../interfaces/IMoveVerifier.sol";
 import {FuelToken} from "./FuelToken.sol";
+import {DirectionTokens} from "./DirectionTokens.sol";
+import {GameConfig} from "./GameConfig.sol";
 
 interface IRadarStealthHook {
     function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external;
 }
 
 /// @title FleetStateMachine
-/// @notice Enforces the strict FleetState transition matrix (T-101).
+/// @notice Enforces the strict FleetState transition matrix (T-101) and floating movement curve (G-03b).
 ///         Make Impossible States Impossible: illegal transitions revert deterministically.
 contract FleetStateMachine is IFleetState, Ownable {
     /// @notice Proposed fuel cost for building additional fleets (pending owner confirmation).
     uint256 public constant DEFAULT_FLEET_BUILD_FUEL_COST = 150e18;
+    /// @notice Linear FUEL cost per Euclidean distance unit (0.05 FUEL/unit, PRD §2.2).
+    uint256 public constant FUEL_COST_PER_UNIT = 5e16;
+    /// @notice Axis token burn per axis displacement unit (0.01 axis token/unit, PRD §2.2).
+    uint256 public constant AXIS_COST_PER_UNIT = 1e16;
+    uint256 public constant DEFAULT_TIME_FACTOR = 1;
+    uint64 public constant OFFSET_2_31 = 2147483648;
+    uint64 public constant SECTOR_HALF_SPAN = 10_000;
 
     uint256 public nextFleetId = 1;
     address public radar;
     FuelToken public fuelToken;
+    DirectionTokens public directionTokens;
+    GameConfig public gameConfig;
+    IMoveVerifier public moveVerifier;
     uint256 public fleetBuildFuelCost = DEFAULT_FLEET_BUILD_FUEL_COST;
+
     mapping(uint256 => FleetInfo) private _fleets;
+    mapping(uint256 => TransitInfo) private _transits;
     mapping(address => bool) public authorizedModules;
 
     error FuelTokenNotConfigured();
     event RadarHookUpdated(address indexed radar);
     event FuelTokenUpdated(address indexed fuelToken);
+    event DirectionTokensUpdated(address indexed directionTokens);
+    event GameConfigUpdated(address indexed gameConfig);
+    event MoveVerifierUpdated(address indexed moveVerifier);
     event FleetBuildFuelCostUpdated(uint256 newCost);
 
     constructor() Ownable(msg.sender) {}
@@ -51,6 +70,21 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit FuelTokenUpdated(_fuelToken);
     }
 
+    function setDirectionTokens(address _directionTokens) external onlyOwner {
+        directionTokens = DirectionTokens(_directionTokens);
+        emit DirectionTokensUpdated(_directionTokens);
+    }
+
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
+        emit GameConfigUpdated(_gameConfig);
+    }
+
+    function setMoveVerifier(address _moveVerifier) external onlyOwner {
+        moveVerifier = IMoveVerifier(_moveVerifier);
+        emit MoveVerifierUpdated(_moveVerifier);
+    }
+
     function setFleetBuildFuelCost(uint256 newCost) external onlyOwner {
         fleetBuildFuelCost = newCost;
         emit FleetBuildFuelCostUpdated(newCost);
@@ -60,8 +94,11 @@ contract FleetStateMachine is IFleetState, Ownable {
     ///         owned by `msg.sender` with no per-address fleet cap.
     function createFleetForSelf(uint32 sectorId, bytes32 coordHash) external returns (uint256 fleetId) {
         if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
-        if (fleetBuildFuelCost > 0) {
-            fuelToken.burnFrom(msg.sender, fleetBuildFuelCost);
+        uint256 buildCost = address(gameConfig) != address(0)
+            ? gameConfig.getConfig().fleetBuildFuelCost
+            : fleetBuildFuelCost;
+        if (buildCost > 0) {
+            fuelToken.burnFrom(msg.sender, buildCost);
         }
         fleetId = _createFleet(msg.sender, sectorId, coordHash);
     }
@@ -89,6 +126,200 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit FleetCreated(fleetId, fleetOwner, sectorId, coordHash);
     }
 
+    /// @notice Observable view for frontend/clients: computes floating movement curve strictly on-chain.
+    ///         - `distSq = dx^2 + dy^2 + dz^2`
+    ///         - `distance = Math.sqrt(distSq)`
+    ///         - `travelTime = Math.sqrt(distSq) * GameConfig.timeFactor`
+    ///         - `fuelCost = distance * FUEL_COST_PER_UNIT` (linear in distance)
+    function estimateMove(uint64 dx, uint64 dy, uint64 dz)
+        public
+        view
+        returns (
+            uint256 distSq,
+            uint256 distance,
+            uint256 travelTime,
+            uint256 fuelCost,
+            uint256 axisCostX,
+            uint256 axisCostY,
+            uint256 axisCostZ
+        )
+    {
+        distSq = uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz);
+        distance = Math.sqrt(distSq);
+        uint256 timeFactor = address(gameConfig) != address(0)
+            ? gameConfig.getConfig().timeFactor
+            : DEFAULT_TIME_FACTOR;
+        travelTime = distance * timeFactor;
+        fuelCost = distance * FUEL_COST_PER_UNIT;
+        axisCostX = uint256(dx) * AXIS_COST_PER_UNIT;
+        axisCostY = uint256(dy) * AXIS_COST_PER_UNIT;
+        axisCostZ = uint256(dz) * AXIS_COST_PER_UNIT;
+    }
+
+    /// @notice Initiates a floating-curve move into `InTransit`.
+    ///         - Travel time: `Math.sqrt(distSq) * GameConfig.timeFactor`
+    ///         - Fuel cost: linear in Euclidean distance (`distance * 0.05 FUEL`)
+    ///         - Emits `FleetSectorExposed(fleetId, fromSectorId)` on departure.
+    function initiateMove(
+        uint256 fleetId,
+        uint32 targetSectorId,
+        bytes32 targetCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz,
+        bytes calldata zkProof
+    ) external returns (uint64 arrivalTimestamp, uint256 fuelCost) {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (msg.sender != f.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedFleetCaller(msg.sender);
+        }
+        if (!isTransitionAllowed(f.state, FleetState.InTransit)) {
+            revert InvalidStateTransition(fleetId, f.state, FleetState.InTransit);
+        }
+
+        if (address(moveVerifier) != address(0)) {
+            _verifyMoveProof(fleetId, f, targetSectorId, targetCoordHash, dx, dy, dz, zkProof);
+        }
+        uint256 travelTime;
+        (travelTime, fuelCost) = _consumeMoveResources(f.owner, dx, dy, dz);
+        arrivalTimestamp = uint64(block.timestamp + travelTime);
+
+        _enterTransit(fleetId, targetSectorId, targetCoordHash, dx, dy, dz, arrivalTimestamp, fuelCost);
+    }
+
+    function _enterTransit(
+        uint256 fleetId,
+        uint32 targetSectorId,
+        bytes32 targetCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz,
+        uint64 arrivalTimestamp,
+        uint256 fuelCost
+    ) internal {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.dockedPlanetId != 0) {
+            f.dockedPlanetId = 0;
+            emit FleetDockedPlanetChanged(fleetId, 0);
+        }
+
+        FleetState from = f.state;
+        uint32 fromSectorId = f.sectorId;
+        f.state = FleetState.InTransit;
+        emit FleetStateChanged(fleetId, from, FleetState.InTransit);
+        if (from == FleetState.Stealth && radar != address(0)) {
+            IRadarStealthHook(radar).onFleetExitStealth(fromSectorId, fleetId);
+        }
+
+        _transits[fleetId] = TransitInfo({
+            fromSectorId: fromSectorId,
+            targetSectorId: targetSectorId,
+            targetCoordHash: targetCoordHash,
+            startBlock: uint64(block.number),
+            arrivalTimestamp: arrivalTimestamp,
+            dx: dx,
+            dy: dy,
+            dz: dz,
+            distSq: uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz),
+            active: true
+        });
+
+        emit FleetSectorExposed(fleetId, fromSectorId);
+        emit FleetTransitStarted(fleetId, fromSectorId, targetSectorId, arrivalTimestamp, fuelCost);
+    }
+
+    /// @notice Completes an active `InTransit` move once `block.timestamp >= arrivalTimestamp`.
+    ///         Transitions fleet to `IdleExposed` and emits `FleetSectorExposed(fleetId, targetSectorId)`.
+    function completeMove(uint256 fleetId) external {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (msg.sender != f.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedFleetCaller(msg.sender);
+        }
+
+        TransitInfo storage t = _transits[fleetId];
+        if (f.state != FleetState.InTransit || !t.active) {
+            revert TransitNotActive(fleetId);
+        }
+        if (block.timestamp < t.arrivalTimestamp) {
+            revert TransitNotArrived(fleetId, t.arrivalTimestamp, uint64(block.timestamp));
+        }
+
+        t.active = false;
+        f.sectorId = t.targetSectorId;
+        f.coordHash = t.targetCoordHash;
+        f.moveNonce += 1;
+        f.lastActionAt = uint64(block.timestamp);
+        f.state = FleetState.IdleExposed;
+
+        emit FleetStateChanged(fleetId, FleetState.InTransit, FleetState.IdleExposed);
+        emit FleetCoordUpdated(fleetId, f.sectorId, f.coordHash, f.moveNonce);
+        emit FleetSectorExposed(fleetId, f.sectorId);
+        emit FleetTransitCompleted(fleetId, f.sectorId, f.coordHash, f.moveNonce);
+    }
+
+    function _verifyMoveProof(
+        uint256 fleetId,
+        FleetInfo storage f,
+        uint32 targetSectorId,
+        bytes32 targetCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz,
+        bytes calldata zkProof
+    ) internal view {
+        if (targetCoordHash == bytes32(0) || zkProof.length == 0) {
+            revert InvalidMoveProof(fleetId);
+        }
+        uint256 distSq = uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz);
+        bytes32[] memory pubInputs = _buildMovePublicInputs(f, targetSectorId, targetCoordHash, dx, dy, dz, distSq);
+        if (!moveVerifier.verify(zkProof, pubInputs)) {
+            revert InvalidMoveProof(fleetId);
+        }
+    }
+
+    function _consumeMoveResources(address payer, uint64 dx, uint64 dy, uint64 dz)
+        internal
+        returns (uint256 travelTime, uint256 requiredFuel)
+    {
+        uint256 axisX;
+        uint256 axisY;
+        uint256 axisZ;
+        (,, travelTime, requiredFuel, axisX, axisY, axisZ) = estimateMove(dx, dy, dz);
+        if (address(fuelToken) != address(0) && requiredFuel > 0) {
+            fuelToken.burnFrom(payer, requiredFuel);
+        }
+        if (address(directionTokens) != address(0) && (axisX > 0 || axisY > 0 || axisZ > 0)) {
+            directionTokens.burnAxes(payer, axisX, axisY, axisZ);
+        }
+    }
+
+    function _buildMovePublicInputs(
+        FleetInfo storage f,
+        uint32 targetSectorId,
+        bytes32 targetCoordHash,
+        uint64 dx,
+        uint64 dy,
+        uint64 dz,
+        uint256 distSq
+    ) internal view returns (bytes32[] memory pubInputs) {
+        uint64 sectorMin = OFFSET_2_31 - SECTOR_HALF_SPAN;
+        uint64 sectorMax = OFFSET_2_31 + SECTOR_HALF_SPAN;
+        pubInputs = new bytes32[](11);
+        pubInputs[0] = f.coordHash;
+        pubInputs[1] = targetCoordHash;
+        pubInputs[2] = bytes32(uint256(targetSectorId));
+        pubInputs[3] = bytes32(uint256(sectorMin));
+        pubInputs[4] = bytes32(uint256(sectorMax));
+        pubInputs[5] = bytes32(uint256(dx));
+        pubInputs[6] = bytes32(uint256(dy));
+        pubInputs[7] = bytes32(uint256(dz));
+        pubInputs[8] = bytes32(distSq);
+        pubInputs[9] = bytes32(uint256(f.moveNonce));
+        pubInputs[10] = bytes32(uint256(f.moveNonce + 1));
+    }
+
     function getFleetState(uint256 fleetId) external view override returns (FleetState) {
         if (_fleets[fleetId].owner == address(0)) revert FleetNotFound(fleetId);
         return _fleets[fleetId].state;
@@ -97,6 +328,11 @@ contract FleetStateMachine is IFleetState, Ownable {
     function getFleetInfo(uint256 fleetId) external view override returns (FleetInfo memory) {
         if (_fleets[fleetId].owner == address(0)) revert FleetNotFound(fleetId);
         return _fleets[fleetId];
+    }
+
+    function getTransitInfo(uint256 fleetId) external view override returns (TransitInfo memory) {
+        if (_fleets[fleetId].owner == address(0)) revert FleetNotFound(fleetId);
+        return _transits[fleetId];
     }
 
     /// @notice Strict state transition matrix:

@@ -45,6 +45,7 @@ contract SnapshotCombat {
     error ClaimWindowExpired();
     error AlreadyRevealedOrSettled();
     error UnauthorizedBattleCaller();
+    error FleetInTransitImmune(uint256 fleetId);
 
     event BattleLocked(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event BattleRevealed(uint256 indexed battleId, uint256 lootRatioBps, uint256 snapshotSlots);
@@ -66,6 +67,8 @@ contract SnapshotCombat {
         IFleetState.FleetInfo memory att = fleetState.getFleetInfo(attackerFleetId);
         IFleetState.FleetInfo memory def = fleetState.getFleetInfo(defenderFleetId);
         if (att.owner != msg.sender) revert UnauthorizedBattleCaller();
+        if (att.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(attackerFleetId);
+        if (def.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(defenderFleetId);
 
         // Ensure both fleets have valid non-empty rosters and freeze them for combat duration
         fleetRoster.getFleetRoster(attackerFleetId);
@@ -186,5 +189,15 @@ contract SnapshotCombat {
         fleetRoster.setCombatLock(b.defenderFleetId, false);
         fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.IdleExposed);
         fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.IdleExposed);
+    }
+
+    function canEngageCombat(uint256 attackerFleetId, uint256 defenderFleetId) external view returns (bool) {
+        IFleetState.FleetState attState = fleetState.getFleetState(attackerFleetId);
+        IFleetState.FleetState defState = fleetState.getFleetState(defenderFleetId);
+        if (attState == IFleetState.FleetState.InTransit || defState == IFleetState.FleetState.InTransit) {
+            return false;
+        }
+        return fleetState.isTransitionAllowed(attState, IFleetState.FleetState.CombatLocked)
+            && fleetState.isTransitionAllowed(defState, IFleetState.FleetState.CombatLocked);
     }
 }

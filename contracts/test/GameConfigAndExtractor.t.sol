@@ -42,10 +42,19 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(c.dailyQuotas[2], 5_000);
         assertEq(c.dailyQuotas[3], 25_000);
         assertEq(c.fakeTradeCost, 10e18);
-        assertEq(c.timeFactor, 1);
+        assertEq(c.timeFactor, 6);
         assertEq(c.derelictIdleDays, 7);
         assertEq(cfg.derelictIdleSeconds(), 7 days);
         assertEq(c.extractorBaseRatePerHour, 100);
+        assertEq(cfg.commRadiusForLevel(0), 50);
+        assertEq(cfg.commRadiusForLevel(1), 100);
+        assertEq(cfg.commRadiusForLevel(2), 500);
+        assertEq(cfg.commRadiusForLevel(3), 1_200);
+        assertEq(cfg.defaultCargoCapacity(), 1_000);
+        assertEq(cfg.towCostFuel(), 50e18);
+        assertEq(cfg.mainPoolBaseRatePerHour(), 18e18);
+        assertEq(cfg.mainPoolTotalCapacity(), 129_600e18);
+        assertEq(cfg.mainPoolRegenBps(), 1_000);
     }
 
     function test_NonAdminCannotModifyGameConfig() public {
