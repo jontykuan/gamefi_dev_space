@@ -5,6 +5,7 @@ import {FuelToken} from "../core/FuelToken.sol";
 import {DirectionTokens} from "../core/DirectionTokens.sol";
 import {PlanetInfra} from "./PlanetInfra.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
+import {CargoLedger} from "../core/CargoLedger.sol";
 
 /// @title OrderbookMarket
 /// @notice Anti-frontrunning escrowed orderbook with dual-track tax engine & unit-weighted daily quota (T-204, T-205).
@@ -16,6 +17,8 @@ contract OrderbookMarket {
     DirectionTokens public immutable resourceTokens;
     PlanetInfra public immutable infra;
     PlanetNFT public immutable planets;
+    address public immutable admin;
+    CargoLedger public cargoLedger;
 
     struct Order {
         address seller;
@@ -39,6 +42,7 @@ contract OrderbookMarket {
     error InsufficientOrderAmount(uint256 remaining, uint256 requested);
     error UnauthorizedOrderCancel();
     error InvalidOrderParams();
+    error BoundAssetForbiddenForOrder(address user, uint16 assetId);
 
     event OrderPlaced(uint256 indexed orderId, address indexed seller, uint256 indexed planetId, uint16 resourceId, uint256 amount, uint256 pricePerUnit);
     event OrderFilled(uint256 indexed orderId, address indexed buyer, uint256 fillAmount, uint256 totalFuel, uint256 taxPaid);
@@ -49,6 +53,12 @@ contract OrderbookMarket {
         resourceTokens = DirectionTokens(_resourceTokens);
         infra = PlanetInfra(_infra);
         planets = PlanetNFT(_planets);
+        admin = msg.sender;
+    }
+
+    function setCargoLedger(address _cargoLedger) external {
+        require(msg.sender == admin, "only admin");
+        cargoLedger = CargoLedger(_cargoLedger);
     }
 
     function placeOrder(
@@ -64,6 +74,17 @@ contract OrderbookMarket {
         uint256 unitW = infra.getUnitWeight(resourceId);
         (, uint256 placedDay) = infra.consumeDailyQuota(planetId, msg.sender, resourceId, amount);
 
+        if (address(cargoLedger) != address(0)) {
+            if (fuel.balanceOf(msg.sender) < LISTING_FEE_BURN && cargoLedger.getBoundBalance(msg.sender, 0) > 0) {
+                revert BoundAssetForbiddenForOrder(msg.sender, 0);
+            }
+            if (
+                resourceTokens.balanceOf(msg.sender, uint256(resourceId)) < amount
+                    && cargoLedger.getBoundBalance(msg.sender, resourceId) > 0
+            ) {
+                revert BoundAssetForbiddenForOrder(msg.sender, resourceId);
+            }
+        }
         fuel.burnFrom(msg.sender, LISTING_FEE_BURN);
         resourceTokens.burn(msg.sender, uint256(resourceId), amount);
 

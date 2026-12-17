@@ -5,6 +5,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
+import {CargoLedger} from "../core/CargoLedger.sol";
 import {PioneerShipNFT} from "../core/PioneerShipNFT.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
@@ -34,6 +35,7 @@ contract MainPlanetPool is Ownable {
 
     uint256 public poolReserve;
     uint64 public lastPoolUpdateAt;
+    bool public boundOutputEnabled;
 
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
@@ -70,6 +72,10 @@ contract MainPlanetPool is Ownable {
     }
 
     /// @notice Pure lazy view of current main-pool reserve including 10% base-rate regeneration.
+    function setBoundOutputEnabled(bool enabled) external onlyOwner {
+        boundOutputEnabled = enabled;
+    }
+
     function currentPoolReserve() public view returns (uint256) {
         uint256 totalCap = gameConfig.mainPoolTotalCapacity();
         if (block.timestamp <= lastPoolUpdateAt) {
@@ -161,7 +167,11 @@ contract MainPlanetPool is Ownable {
         s.lastClaimAt = uint64(block.timestamp);
         if (reward > 0) {
             poolReserve -= reward;
-            fuel.mint(msg.sender, reward);
+            if (boundOutputEnabled) {
+                CargoLedger(address(cargoLedger)).creditBound(msg.sender, 0, reward);
+            } else {
+                fuel.mint(msg.sender, reward);
+            }
         }
 
         fleetState.touchAction(s.fleetId);

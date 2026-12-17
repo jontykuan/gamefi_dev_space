@@ -6,6 +6,7 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 import {SpawnMath} from "../libraries/SpawnMath.sol";
 import {FuelToken} from "../core/FuelToken.sol";
+import {CargoLedger} from "../core/CargoLedger.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title Exploration
@@ -24,6 +25,8 @@ contract Exploration {
     FuelToken public immutable fuel;
     PlanetNFT public immutable planets;
     ICoordHasher public immutable coordHasher;
+    address public immutable admin;
+    CargoLedger public cargoLedger;
 
     struct ExploreCommit {
         address explorer;
@@ -35,6 +38,7 @@ contract Exploration {
 
     mapping(bytes32 => ExploreCommit) public commits;
     mapping(uint32 => uint256) public zonePlanetCount;
+    mapping(bytes32 => bool) public commitPaidWithBound;
 
     error ChunkAlreadyExplored(bytes32 chunkId);
     error CommitNotFound(bytes32 chunkId);
@@ -51,6 +55,12 @@ contract Exploration {
         fuel = FuelToken(_fuel);
         planets = PlanetNFT(_planets);
         coordHasher = ICoordHasher(_coordHasher);
+        admin = msg.sender;
+    }
+
+    function setCargoLedger(address _cargoLedger) external {
+        if (msg.sender != admin) revert UnauthorizedExplorer();
+        cargoLedger = CargoLedger(_cargoLedger);
     }
 
     /// @notice Deterministic 256x256x256 zone ID derived strictly from coordinates.
@@ -85,7 +95,12 @@ contract Exploration {
         }
         fleetState.touchAction(fleetId);
 
-        fuel.transferFrom(msg.sender, address(this), EXPLORE_COST);
+        if (address(cargoLedger) != address(0)) {
+            (uint256 usedBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, 0, EXPLORE_COST);
+            commitPaidWithBound[chunkId] = usedBound > 0;
+        } else {
+            fuel.transferFrom(msg.sender, address(this), EXPLORE_COST);
+        }
 
         uint64 targetRound = beacon.targetRoundAfter(1);
         commits[chunkId] = ExploreCommit({
@@ -107,8 +122,17 @@ contract Exploration {
         c.finalized = true;
         bytes32 rand = beacon.fulfillOrGet(c.targetRound, beaconProof);
 
-        fuel.burn(EXPLORE_BURN);
-        fuel.transfer(msg.sender, RELAY_REWARD);
+        if (address(cargoLedger) != address(0)) {
+            // S-01: when exploration was paid (in whole or part) with bound FUEL, the 10 FUEL refund/relay stays bound!
+            if (commitPaidWithBound[chunkId]) {
+                cargoLedger.creditBound(msg.sender, 0, RELAY_REWARD);
+            } else {
+                fuel.mint(msg.sender, RELAY_REWARD);
+            }
+        } else {
+            fuel.burn(EXPLORE_BURN);
+            fuel.transfer(msg.sender, RELAY_REWARD);
+        }
 
         uint256 n = zonePlanetCount[c.zoneId];
         spawned = SpawnMath.shouldSpawnPlanet(rand, n);

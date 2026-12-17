@@ -52,7 +52,7 @@ contract ResourceRegistryTest is Test {
     /// @notice Verifies 6 finalized resources, getResource(id) view, and ResourceRegistered event.
     function test_R01_SixFinalizedResourcesGetResourceAndEvent() public {
         uint16[] memory ids = registry.getRegisteredResourceIds();
-        assertEq(ids.length, 6);
+        assertEq(ids.length, 8);
 
         ResourceRegistry.ResourceDef memory r1 = registry.getResource(1);
         assertEq(r1.code, "SILICON_IRON");
@@ -66,18 +66,18 @@ contract ResourceRegistryTest is Test {
         assertEq(registry.getResource(5).unitWeight, 5); // 重子核
 
         ResourceRegistry.ResourceDef memory r6 = registry.getResource(6);
-        assertEq(r6.code, "AETHERIUM_ORE");
+        assertEq(r6.code, "AETHERIUM_CRYSTAL");
         assertEq(r6.unitWeight, 10);
         assertTrue(r6.isLootable);
         assertEq(r6.minCommForTransfer, 3);
 
         vm.expectEmit(true, false, false, true, address(registry));
-        emit ResourceRegistry.ResourceRegistered(7, "NON_LOOT_ITEM", "Badge", 2, false, 0);
-        registry.registerResource(7, "NON_LOOT_ITEM", "Badge", 2, false, 0);
+        emit ResourceRegistry.ResourceRegistered(9, "NON_LOOT_ITEM", "Badge", 2, false, 0);
+        registry.registerResource(9, "NON_LOOT_ITEM", "Badge", 2, false, 0);
 
-        ResourceRegistry.ResourceDef memory r7 = registry.getResource(7);
-        assertEq(r7.unitWeight, 2);
-        assertFalse(r7.isLootable);
+        ResourceRegistry.ResourceDef memory r9 = registry.getResource(9);
+        assertEq(r9.unitWeight, 2);
+        assertFalse(r9.isLootable);
     }
 
     /// @notice unitWeight==0, id==0, or axis ID collision 10001..10003 reverts; non-owner reverts.

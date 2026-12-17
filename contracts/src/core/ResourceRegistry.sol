@@ -17,7 +17,10 @@ contract ResourceRegistry is Ownable {
     uint16 public constant RES_SUBSPACE_ESSENCE = 3; // 亞空間原液
     uint16 public constant RES_HEX_STEEL = 4; // 海克斯鋼
     uint16 public constant RES_BARYON_CORE = 5; // 重子核
-    uint16 public constant RES_AETHERIUM_ORE = 6; // 乙金礦
+    uint16 public constant RES_AETHERIUM_ORE = 6; // 乙金晶 (legacy alias)
+    uint16 public constant RES_AETHERIUM_CRYSTAL = 6; // 乙金晶
+    uint16 public constant RES_SUPERCONDUCTING_CLUSTER = 7; // 超導晶簇
+    uint16 public constant RES_SINGULARITY_DUST = 8; // 奇點塵 (v6.0 佔位)
 
     struct ResourceDef {
         uint16 id;
@@ -52,7 +55,9 @@ contract ResourceRegistry is Ownable {
         _register(RES_SUBSPACE_ESSENCE, "SUBSPACE_ESSENCE", unicode"亞空間原液", 2, true, 0);
         _register(RES_HEX_STEEL, "HEX_STEEL", unicode"海克斯鋼", 3, true, 0);
         _register(RES_BARYON_CORE, "BARYON_CORE", unicode"重子核", 5, true, 0);
-        _register(RES_AETHERIUM_ORE, "AETHERIUM_ORE", unicode"乙金礦", 10, true, 3);
+        _register(RES_AETHERIUM_CRYSTAL, "AETHERIUM_CRYSTAL", unicode"乙金晶", 10, true, 3);
+        _register(RES_SUPERCONDUCTING_CLUSTER, "SUPERCONDUCTING_CLUSTER", unicode"超導晶簇", 4, true, 0);
+        _register(RES_SINGULARITY_DUST, "SINGULARITY_DUST", unicode"奇點塵", 8, true, 3);
     }
 
     function registerResource(

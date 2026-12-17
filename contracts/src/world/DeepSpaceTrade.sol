@@ -6,6 +6,7 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
+import {CargoLedger} from "../core/CargoLedger.sol";
 
 /// @title DeepSpaceTrade
 /// @notice Live same-sector P2P cargo trading & fake-trade signaling (G-06b, PRD v5.7.2).
@@ -42,6 +43,7 @@ contract DeepSpaceTrade is Ownable {
     error FleetStateCannotTrade(uint256 fleetId, IFleetState.FleetState currentState);
     error SectorMismatchForTrade(uint32 sellerSector, uint32 buyerSector);
     error CargoLockedForTrade(uint256 fleetId);
+    error BoundAssetForbiddenForFakeTrade(address trader);
 
     event DeepSpaceOfferCreated(
         uint256 indexed offerId,
@@ -154,6 +156,12 @@ contract DeepSpaceTrade is Ownable {
 
         uint256 cost = gameConfig.getConfig().fakeTradeCost;
         if (cost > 0) {
+            if (
+                fuel.balanceOf(msg.sender) < cost
+                    && CargoLedger(address(cargoLedger)).getBoundBalance(msg.sender, 0) > 0
+            ) {
+                revert BoundAssetForbiddenForFakeTrade(msg.sender);
+            }
             fuel.burnFrom(msg.sender, cost);
         }
 

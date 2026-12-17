@@ -20,6 +20,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     uint256 public constant override MAX_RESOURCE_SLOTS = 16;
     uint256 public constant DEFAULT_CARGO_CAPACITY = 1_000;
     uint256 public constant DEFAULT_TOW_COST_FUEL = 50e18;
+    uint16 public constant ASSET_FUEL = 0;
 
     IFleetState public immutable fleetState;
     DirectionTokens public immutable resourceTokens;
@@ -52,6 +53,9 @@ contract CargoLedger is ICargoLedger, Ownable {
     mapping(uint256 => bool) public hasFleetHullModel;
     // fleetId => active public distress signal
     mapping(uint256 => DistressSignal) private _distressSignals;
+    // S-01: account-bound starter & main-pool asset ledger (user => assetId => balance; assetId 0 = FUEL)
+    // Strictly excluded from fleetCargo loot snapshots, salvage pools, transfers, orders, fake trades, governance, and treasury.
+    mapping(address => mapping(uint16 => uint256)) public boundBalance;
 
     event GameConfigUpdated(address indexed gameConfig);
     event FuelTokenUpdated(address indexed fuelToken);
@@ -61,6 +65,13 @@ contract CargoLedger is ICargoLedger, Ownable {
     event ShipHullRegistryUpdated(address indexed shipHullRegistry);
     event FleetHullModelUpdated(uint256 indexed fleetId, uint16 indexed hullModelId);
     event FleetCapacityUpdated(uint256 indexed fleetId, uint256 maxCapacity);
+    event BoundAssetCredited(address indexed user, uint16 indexed assetId, uint256 amount);
+    event BoundAssetDebited(address indexed user, uint16 indexed assetId, uint256 amount);
+    event BoundPriorityConsumed(address indexed user, uint16 indexed assetId, uint256 usedBound, uint256 usedUnbound);
+
+    error InsufficientBoundBalance(address user, uint16 assetId, uint256 available, uint256 required);
+    error BoundAssetNonTransferable(address user, uint16 assetId);
+    error BoundAssetForbiddenForAction(address user, uint16 assetId, string action);
 
     constructor(address _fleetState, address _resourceTokens) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -296,6 +307,69 @@ contract CargoLedger is ICargoLedger, Ownable {
         maxSlots = MAX_RESOURCE_SLOTS;
         usedCapacity = _fleetTotalCargo[fleetId];
         maxCapacity = _maxCapacityFor(fleetId);
+    }
+
+    /// @notice S-01 observable view: returns account-bound balance for `user` and `assetId` (0 = FUEL).
+    function getBoundBalance(address user, uint16 assetId) external view returns (uint256) {
+        return boundBalance[user][assetId];
+    }
+
+    /// @notice S-01: Credits account-bound starter / main-pool / refund assets.
+    function creditBound(address user, uint16 assetId, uint256 amount) external onlyAuthorized {
+        if (amount == 0) revert ZeroAmount();
+        boundBalance[user][assetId] += amount;
+        emit BoundAssetCredited(user, assetId, amount);
+    }
+
+    /// @notice S-01: Debits account-bound assets directly.
+    function debitBound(address user, uint16 assetId, uint256 amount) external onlyAuthorized {
+        if (amount == 0) revert ZeroAmount();
+        uint256 cur = boundBalance[user][assetId];
+        if (cur < amount) revert InsufficientBoundBalance(user, assetId, cur, amount);
+        boundBalance[user][assetId] = cur - amount;
+        emit BoundAssetDebited(user, assetId, amount);
+    }
+
+    /// @notice S-01 priority deduction: ALWAYS consumes `boundBalance[user][assetId]` FIRST,
+    ///         then burns any remainder from unbound `FuelToken` (assetId 0) or `DirectionTokens` (assetId > 0).
+    function consumeAssetBoundFirst(address user, uint16 assetId, uint256 amount)
+        external
+        onlyAuthorized
+        returns (uint256 usedBound, uint256 usedUnbound)
+    {
+        if (amount == 0) return (0, 0);
+        uint256 curBound = boundBalance[user][assetId];
+        usedBound = curBound >= amount ? amount : curBound;
+        if (usedBound > 0) {
+            boundBalance[user][assetId] = curBound - usedBound;
+            emit BoundAssetDebited(user, assetId, usedBound);
+        }
+        usedUnbound = amount - usedBound;
+        if (usedUnbound > 0) {
+            if (assetId == ASSET_FUEL) {
+                if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+                fuelToken.burnFrom(user, usedUnbound);
+            } else {
+                resourceTokens.burn(user, uint256(assetId), usedUnbound);
+            }
+        }
+        emit BoundPriorityConsumed(user, assetId, usedBound, usedUnbound);
+    }
+
+    /// @notice S-01 anti-laundering guard: bound assets can NEVER be transferred peer-to-peer.
+    function transferBound(address, uint16 assetId, uint256) external view {
+        revert BoundAssetNonTransferable(msg.sender, assetId);
+    }
+
+    /// @notice S-01 anti-laundering guard: bound assets can NEVER be deposited into any treasury.
+    function depositBoundToTreasury(uint16 assetId, uint256) external view {
+        revert BoundAssetForbiddenForAction(msg.sender, assetId, "TREASURY_DEPOSIT");
+    }
+
+    /// @notice S-01 governance threshold view: returns ONLY unbound FUEL (strictly excludes `boundBalance`).
+    function getGovernanceEligibleBalance(address user) external view returns (uint256) {
+        if (address(fuelToken) == address(0)) return 0;
+        return fuelToken.balanceOf(user);
     }
 
     function getDistressSignal(uint256 fleetId) external view override returns (DistressSignal memory) {

@@ -131,6 +131,13 @@ contract DeployAether is Script {
         ledger.setResourceRegistry(address(resourceRegistry));
         ledger.setShipHullRegistry(address(shipHullRegistry));
         pioneerShip.setShipHullRegistry(address(shipHullRegistry));
+        pioneerShip.setCargoLedger(address(ledger));
+        ledger.setAuthorizedModule(address(pioneerShip), true);
+        ledger.setAuthorizedModule(address(exploration), true);
+        exploration.setCargoLedger(address(ledger));
+        fuel.setMinter(address(exploration), true);
+        mainPool.setBoundOutputEnabled(true);
+        market.setCargoLedger(address(ledger));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
         fsm.setAuthorizedModule(address(ledger), true);

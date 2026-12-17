@@ -6,6 +6,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {FleetStateMachine} from "./FleetStateMachine.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {ShipHullRegistry} from "./ShipHullRegistry.sol";
+import {CargoLedger} from "./CargoLedger.sol";
 
 /// @title PioneerShipNFT
 /// @notice Onboarding Pioneer Ship ("開拓者號") Soulbound NFT & starter resource grant.
@@ -26,6 +27,7 @@ contract PioneerShipNFT is ERC721, Ownable {
     FleetStateMachine public immutable fleetState;
     FuelToken public immutable fuel;
     ShipHullRegistry public shipHullRegistry;
+    CargoLedger public cargoLedger;
 
     uint256 public nextTokenId = 1;
     mapping(address => bool) public starterClaimed;
@@ -57,11 +59,19 @@ contract PioneerShipNFT is ERC721, Ownable {
         emit ShipHullRegistryUpdated(_shipHullRegistry);
     }
 
+    function setCargoLedger(address _cargoLedger) external onlyOwner {
+        cargoLedger = CargoLedger(_cargoLedger);
+    }
+
     /// @notice Tutorial Step 1: claim one-time starter FUEL pack per address.
     function claimStarterPack() external {
         if (starterClaimed[msg.sender]) revert StarterPackAlreadyClaimed(msg.sender);
         starterClaimed[msg.sender] = true;
-        fuel.mint(msg.sender, STARTER_FUEL_GRANT);
+        if (address(cargoLedger) != address(0)) {
+            cargoLedger.creditBound(msg.sender, 0, STARTER_FUEL_GRANT);
+        } else {
+            fuel.mint(msg.sender, STARTER_FUEL_GRANT);
+        }
         emit StarterPackClaimed(msg.sender, STARTER_FUEL_GRANT);
     }
 
@@ -74,7 +84,11 @@ contract PioneerShipNFT is ERC721, Ownable {
         uint256 existing = pioneerTokenOf[msg.sender];
         if (existing != 0) revert PioneerAlreadyMinted(msg.sender, existing);
 
-        fuel.burnFrom(msg.sender, PIONEER_MINT_COST);
+        if (address(cargoLedger) != address(0)) {
+            cargoLedger.consumeAssetBoundFirst(msg.sender, 0, PIONEER_MINT_COST);
+        } else {
+            fuel.burnFrom(msg.sender, PIONEER_MINT_COST);
+        }
 
         tokenId = nextTokenId++;
         pioneerTokenOf[msg.sender] = tokenId;
