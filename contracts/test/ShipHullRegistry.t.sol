@@ -55,6 +55,8 @@ contract ShipHullRegistryTest is Test {
         assertEq(h0.tier, 0);
         assertEq(h0.moduleSlots, 1);
         assertEq(h0.cargoCapacity, 1_000);
+        assertEq(h0.miningBonusBps, 10_000);
+        assertEq(h0.salvageRecoveryBps, 10_000);
         assertTrue(h0.isSoulbound);
         assertTrue(h0.enabled);
 
@@ -62,19 +64,25 @@ contract ShipHullRegistryTest is Test {
         assertEq(uint8(h101.shipClass), uint8(IFleetState.ShipClass.Assault));
         assertEq(h101.tier, 1);
         assertEq(h101.moduleSlots, 2);
-        assertEq(h101.cargoCapacity, 1_000);
+        assertEq(h101.cargoCapacity, 600);
+        assertEq(h101.miningBonusBps, 10_000);
+        assertEq(h101.salvageRecoveryBps, 10_000);
         assertFalse(h101.isSoulbound);
         assertTrue(h101.enabled);
 
         ShipHullRegistry.ShipHull memory h201 = hulls.getShipHull(201);
         assertEq(uint8(h201.shipClass), uint8(IFleetState.ShipClass.Shield));
         assertEq(h201.cargoCapacity, 1_600);
+        assertEq(h201.miningBonusBps, 10_000);
+        assertEq(h201.salvageRecoveryBps, 10_000);
         assertFalse(h201.isSoulbound);
         assertTrue(h201.enabled);
 
         ShipHullRegistry.ShipHull memory h301 = hulls.getShipHull(301);
         assertEq(uint8(h301.shipClass), uint8(IFleetState.ShipClass.Disruptor));
-        assertEq(h301.cargoCapacity, 1_200);
+        assertEq(h301.cargoCapacity, 800);
+        assertEq(h301.miningBonusBps, 10_000);
+        assertEq(h301.salvageRecoveryBps, 10_000);
         assertFalse(h301.isSoulbound);
         assertTrue(h301.enabled);
 
@@ -199,6 +207,8 @@ contract ShipHullRegistryTest is Test {
                 speedBps: 11_500,
                 fuelBurnBps: 11_000,
                 cargoCapacity: 1_200,
+                miningBonusBps: 0,
+                salvageRecoveryBps: 0,
                 isSoulbound: false,
                 enabled: false,
                 exists: true

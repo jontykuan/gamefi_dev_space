@@ -184,7 +184,7 @@ contract CargoLedger is ICargoLedger, Ownable {
 
         uint256 towCost = address(gameConfig) != address(0) ? gameConfig.towCostFuel() : DEFAULT_TOW_COST_FUEL;
         if (towCost > 0) {
-            fuelToken.burnFrom(msg.sender, towCost);
+            _consumeAssetBoundFirst(msg.sender, ASSET_FUEL, towCost);
         }
 
         if (info.state != IFleetState.FleetState.IdleExposed) {
@@ -310,7 +310,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     }
 
     /// @notice S-01 observable view: returns account-bound balance for `user` and `assetId` (0 = FUEL).
-    function getBoundBalance(address user, uint16 assetId) external view returns (uint256) {
+    function getBoundBalance(address user, uint16 assetId) external view override returns (uint256) {
         return boundBalance[user][assetId];
     }
 
@@ -334,7 +334,15 @@ contract CargoLedger is ICargoLedger, Ownable {
     ///         then burns any remainder from unbound `FuelToken` (assetId 0) or `DirectionTokens` (assetId > 0).
     function consumeAssetBoundFirst(address user, uint16 assetId, uint256 amount)
         external
+        override
         onlyAuthorized
+        returns (uint256 usedBound, uint256 usedUnbound)
+    {
+        return _consumeAssetBoundFirst(user, assetId, amount);
+    }
+
+    function _consumeAssetBoundFirst(address user, uint16 assetId, uint256 amount)
+        internal
         returns (uint256 usedBound, uint256 usedUnbound)
     {
         if (amount == 0) return (0, 0);

@@ -66,4 +66,8 @@ interface ICargoLedger {
         external
         view
         returns (uint16[] memory resourceIds, uint256[] memory amounts);
+    function getBoundBalance(address user, uint16 assetId) external view returns (uint256);
+    function consumeAssetBoundFirst(address user, uint16 assetId, uint256 amount)
+        external
+        returns (uint256 usedBound, uint256 usedUnbound);
 }

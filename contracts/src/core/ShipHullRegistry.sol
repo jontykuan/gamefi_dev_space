@@ -6,17 +6,19 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {CombatMath} from "../libraries/CombatMath.sol";
 
 /// @title ShipHullRegistry
-/// @notice Decouples ship class from hull model ID (`hullModelId` primary key, R-02).
+/// @notice Decouples ship class from hull model ID (`hullModelId` primary key, R-02 / S-03).
 ///         - Stores class, tier, moduleSlots, base combat stats (hp/shield/attack), speedBps,
-///           fuelBurnBps, cargoCapacity, isSoulbound, and enabled status per model.
-///         - Closed beta pre-registers and enables 4 models:
-///           0 (Pioneer / Civilian, soulbound), 101 (Assault T1), 201 (Shield T1, 1,600 cargo), 301 (Disruptor T1).
+///           fuelBurnBps, cargoCapacity, miningBonusBps, salvageRecoveryBps, isSoulbound, and enabled status.
+///         - Closed beta pre-registers and enables 4 models (PRD v5.8 Table 3 capacities):
+///           0 (Pioneer / Civilian, 1,000, soulbound), 101 (Assault T1, 600),
+///           201 (Shield T1, 1,600), 301 (Disruptor T1, 800).
 ///         - Connects directly to `CombatMath.ShipUnit` and `CargoLedger` total weight capacity.
 contract ShipHullRegistry is Ownable {
     uint16 public constant HULL_PIONEER = 0;
     uint16 public constant HULL_ASSAULT_T1 = 101;
     uint16 public constant HULL_SHIELD_T1 = 201;
     uint16 public constant HULL_DISRUPTOR_T1 = 301;
+    uint16 public constant DEFAULT_BONUS_BPS = 10_000;
 
     struct ShipHull {
         uint16 hullModelId;
@@ -31,6 +33,8 @@ contract ShipHullRegistry is Ownable {
         uint16 speedBps;
         uint16 fuelBurnBps;
         uint256 cargoCapacity;
+        uint16 miningBonusBps;
+        uint16 salvageRecoveryBps;
         bool isSoulbound;
         bool enabled;
         bool exists;
@@ -55,7 +59,7 @@ contract ShipHullRegistry is Ownable {
     event ShipHullEnabledUpdated(uint16 indexed hullModelId, bool enabled);
 
     constructor() Ownable(msg.sender) {
-        // 0: 開拓者 (Pioneer — soulbound starter hull)
+        // 0: 開拓者 (Pioneer — soulbound starter hull, 1,000 cargo)
         _register(
             ShipHull({
                 hullModelId: HULL_PIONEER,
@@ -70,13 +74,15 @@ contract ShipHullRegistry is Ownable {
                 speedBps: 10_000,
                 fuelBurnBps: 10_000,
                 cargoCapacity: 1_000,
+                miningBonusBps: DEFAULT_BONUS_BPS,
+                salvageRecoveryBps: DEFAULT_BONUS_BPS,
                 isSoulbound: true,
                 enabled: true,
                 exists: true
             })
         );
 
-        // 101: 突擊艦 T1 (Assault — counters Disruptor at 1.4x)
+        // 101: 突擊艦 T1 (Assault — counters Disruptor at 1.4x; v5.8 Table 3: 600 cargo)
         _register(
             ShipHull({
                 hullModelId: HULL_ASSAULT_T1,
@@ -90,14 +96,16 @@ contract ShipHullRegistry is Ownable {
                 attack: 180,
                 speedBps: 11_000,
                 fuelBurnBps: 10_500,
-                cargoCapacity: 1_000,
+                cargoCapacity: 600,
+                miningBonusBps: DEFAULT_BONUS_BPS,
+                salvageRecoveryBps: DEFAULT_BONUS_BPS,
                 isSoulbound: false,
                 enabled: true,
                 exists: true
             })
         );
 
-        // 201: 護盾艦 T1 (Shield — counters Assault at 1.4x; expanded 1,600 cargo capacity)
+        // 201: 護盾艦 T1 (Shield — counters Assault at 1.4x; v5.8 Table 3: 1,600 cargo)
         _register(
             ShipHull({
                 hullModelId: HULL_SHIELD_T1,
@@ -112,13 +120,15 @@ contract ShipHullRegistry is Ownable {
                 speedBps: 9_500,
                 fuelBurnBps: 11_000,
                 cargoCapacity: 1_600,
+                miningBonusBps: DEFAULT_BONUS_BPS,
+                salvageRecoveryBps: DEFAULT_BONUS_BPS,
                 isSoulbound: false,
                 enabled: true,
                 exists: true
             })
         );
 
-        // 301: 干擾艦 T1 (Disruptor — counters Shield at 1.4x)
+        // 301: 干擾艦 T1 (Disruptor — counters Shield at 1.4x; v5.8 Table 3: 800 cargo)
         _register(
             ShipHull({
                 hullModelId: HULL_DISRUPTOR_T1,
@@ -132,7 +142,9 @@ contract ShipHullRegistry is Ownable {
                 attack: 150,
                 speedBps: 10_500,
                 fuelBurnBps: 10_000,
-                cargoCapacity: 1_200,
+                cargoCapacity: 800,
+                miningBonusBps: DEFAULT_BONUS_BPS,
+                salvageRecoveryBps: DEFAULT_BONUS_BPS,
                 isSoulbound: false,
                 enabled: true,
                 exists: true
@@ -197,6 +209,8 @@ contract ShipHullRegistry is Ownable {
         if (hull.hp == 0 || hull.cargoCapacity == 0 || hull.speedBps == 0 || hull.fuelBurnBps == 0) {
             revert InvalidHullStats(hull.hullModelId);
         }
+        if (hull.miningBonusBps == 0) hull.miningBonusBps = DEFAULT_BONUS_BPS;
+        if (hull.salvageRecoveryBps == 0) hull.salvageRecoveryBps = DEFAULT_BONUS_BPS;
         if (!_hulls[hull.hullModelId].exists) {
             _registeredHullIds.push(hull.hullModelId);
         }

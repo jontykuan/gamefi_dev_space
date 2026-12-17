@@ -75,6 +75,7 @@ contract PlanetDocking is Ownable {
     error InvalidDockingDuration();
     error BlacklistedByPlanet(uint256 planetId, address user);
     error DockingFeeExceedsMax(uint256 planetId, uint256 currentFeePerHour, uint256 maxFeePerHour);
+    error BoundFuelForbiddenForDockingFee(address payer, uint256 required, uint256 unboundBalance, uint256 boundBalance);
     error FuelTokenNotConfigured();
     error ResourceTokensNotConfigured();
     error ZeroAmount();
@@ -385,6 +386,13 @@ contract PlanetDocking is Ownable {
         totalFee = feePerHour * durationHours;
         if (totalFee > 0) {
             if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+            uint256 unboundBal = fuelToken.balanceOf(msg.sender);
+            if (unboundBal < totalFee && address(cargoLedger) != address(0)) {
+                uint256 boundBal = cargoLedger.getBoundBalance(msg.sender, 0);
+                if (boundBal > 0) {
+                    revert BoundFuelForbiddenForDockingFee(msg.sender, totalFee, unboundBal, boundBal);
+                }
+            }
             address planetOwner = planets.ownerOf(planetId);
             fuelToken.transferFrom(msg.sender, planetOwner, totalFee);
         }

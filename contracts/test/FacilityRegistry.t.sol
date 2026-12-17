@@ -59,8 +59,9 @@ contract FacilityRegistryTest is Test {
         tokens.setOperator(address(facilities), true);
         tokens.setOperator(address(legacyExtractor), true);
 
-        // Give alice FUEL for demolish fees
+        // Give alice FUEL & Hex Steel (ID 4) for CommRelay #1 build and demolish fees
         fuel.mint(alice, 500e18);
+        tokens.mint(alice, 4, 20);
         vm.prank(alice);
         fuel.approve(address(facilities), type(uint256).max);
     }

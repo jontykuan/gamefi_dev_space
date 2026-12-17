@@ -7,6 +7,7 @@ import {PlanetInfra} from "./PlanetInfra.sol";
 import {DirectionTokens} from "../core/DirectionTokens.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
+import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 
 /// @title FacilityRegistry
 /// @notice Dual-slot planet facility registry & stackable extractor system with shared vein reserves (R-04).
@@ -28,6 +29,11 @@ contract FacilityRegistry is Ownable {
     uint8 public constant EXT_CRYSTAL = 2;
     uint8 public constant EXT_SUBSPACE = 3;
     uint8 public constant EXT_BARYON = 4;
+    uint8 public constant EXT_SUPERCOND = 5;
+
+    uint16 public constant RES_CRYSTAL = 2;
+    uint16 public constant RES_HEX_STEEL = 4;
+    uint16 public constant RES_SUPERCOND = 7;
 
     uint256 public constant DEMOLISH_FUEL_COST = 20e18;
     uint256 public constant DEFAULT_BUILD_COOLDOWN = 1 hours;
@@ -40,6 +46,21 @@ contract FacilityRegistry is Ownable {
         uint16 resourceId;
         uint256 baseRatePerHour;
         bool exists;
+    }
+
+    struct ExtractorBuildCost {
+        uint256 fuelCost;
+        uint256 hexSteelCost;
+        uint256 crystalCost;
+    }
+
+    struct CommRelayBuildCost {
+        uint256 fuelCost;
+        uint256 hexSteelCost;
+        uint256 supercondCost;
+        uint8 requiredInfraLevel;
+        uint256 commRadius;
+        uint256 dailyQuota;
     }
 
     struct ExtractorInstance {
@@ -59,11 +80,15 @@ contract FacilityRegistry is Ownable {
     FuelToken public immutable fuelToken;
     DirectionTokens public immutable resourceTokens;
     GameConfig public gameConfig;
+    ICargoLedger public cargoLedger;
 
     uint256 public buildCooldownSeconds = DEFAULT_BUILD_COOLDOWN;
+    uint256 public maintainFuelCost;
     uint256 public nextInstanceId = 1;
 
     mapping(uint8 => FacilityDef) private _facilityDefs;
+    // Optional explicit per-level rates (e.g. EXT_SUPERCOND: Lv.1=5, Lv.2=9, Lv.3=12)
+    mapping(uint8 => mapping(uint8 => uint256)) public facilityLevelRates;
     mapping(uint256 => ExtractorInstance) private _instances;
     mapping(uint256 => uint256[]) private _planetInstanceIds;
 
@@ -96,6 +121,7 @@ contract FacilityRegistry is Ownable {
     error OnlyPlanetOwner(address caller, uint256 planetId);
     error OnlyPlanetOwnerCanDemolish(address caller, uint256 planetId);
     error UnauthorizedVeinConsumer(address caller);
+    error InvalidCommRelayNumber(uint8 relayNumber);
 
     event FacilityDefRegistered(
         uint8 indexed facilityType, string code, string name, uint16 resourceId, uint256 baseRatePerHour
@@ -141,10 +167,22 @@ contract FacilityRegistry is Ownable {
         _registerFacilityDef(EXT_CRYSTAL, "EXT_CRYSTAL", unicode"共鳴採集廠", 2, DEFAULT_BASE_RATE_PER_HOUR);
         _registerFacilityDef(EXT_SUBSPACE, "EXT_SUBSPACE", unicode"中子離心廠", 3, DEFAULT_BASE_RATE_PER_HOUR);
         _registerFacilityDef(EXT_BARYON, "EXT_BARYON", unicode"深約束探井", 5, DEFAULT_BASE_RATE_PER_HOUR);
+        _registerFacilityDef(EXT_SUPERCOND, "EXT_SUPERCOND", unicode"晶簇冷卻池", RES_SUPERCOND, 5);
+        facilityLevelRates[EXT_SUPERCOND][1] = 5;
+        facilityLevelRates[EXT_SUPERCOND][2] = 9;
+        facilityLevelRates[EXT_SUPERCOND][3] = 12;
     }
 
     function setGameConfig(address _gameConfig) external onlyOwner {
         gameConfig = GameConfig(_gameConfig);
+    }
+
+    function setCargoLedger(address _cargoLedger) external onlyOwner {
+        cargoLedger = ICargoLedger(_cargoLedger);
+    }
+
+    function setMaintainFuelCost(uint256 cost) external onlyOwner {
+        maintainFuelCost = cost;
     }
 
     function setBuildCooldownSeconds(uint256 cooldown) external onlyOwner {
@@ -205,6 +243,54 @@ contract FacilityRegistry is Ownable {
         extractCap = planetInfra.extractSlotCapForLevel(lv);
     }
 
+    /// @notice S-03 build cost for `facilityType` at `level` (EXT_SUPERCOND Lv.1 = 100 FUEL + 35 Hex Steel + 10 Crystal).
+    function getExtractorBuildCost(uint8 facilityType, uint8 level) public pure returns (ExtractorBuildCost memory) {
+        if (level == 0 || level > 3) revert InvalidExtractorLevel(level);
+        if (facilityType == EXT_SUPERCOND) {
+            return ExtractorBuildCost({
+                fuelCost: 100e18 * uint256(level),
+                hexSteelCost: 35 * uint256(level),
+                crystalCost: 10 * uint256(level)
+            });
+        }
+        return ExtractorBuildCost({fuelCost: 0, hexSteelCost: 0, crystalCost: 0});
+    }
+
+    /// @notice S-03 CommRelay build cost & capabilities for target relay #1, #2, or #3.
+    function getCommRelayBuildCost(uint8 targetRelayNumber) public pure returns (CommRelayBuildCost memory) {
+        if (targetRelayNumber == 1) {
+            return CommRelayBuildCost({
+                fuelCost: 50e18,
+                hexSteelCost: 20,
+                supercondCost: 0,
+                requiredInfraLevel: 1,
+                commRadius: 100,
+                dailyQuota: 1_000
+            });
+        }
+        if (targetRelayNumber == 2) {
+            return CommRelayBuildCost({
+                fuelCost: 120e18,
+                hexSteelCost: 40,
+                supercondCost: 12,
+                requiredInfraLevel: 2,
+                commRadius: 500,
+                dailyQuota: 5_000
+            });
+        }
+        if (targetRelayNumber == 3) {
+            return CommRelayBuildCost({
+                fuelCost: 300e18,
+                hexSteelCost: 80,
+                supercondCost: 30,
+                requiredInfraLevel: 3,
+                commRadius: 1_200,
+                dailyQuota: 25_000
+            });
+        }
+        revert InvalidCommRelayNumber(targetRelayNumber);
+    }
+
     function dutyCycleSeconds(uint8 level) public pure returns (uint64) {
         if (level == 1) return 4 hours;
         if (level == 2) return 12 hours;
@@ -253,11 +339,22 @@ contract FacilityRegistry is Ownable {
             revert ExtractSlotsFull(planetId, curExtract, extractCap);
         }
 
-        uint256 baseRate = address(gameConfig) != address(0)
-            ? gameConfig.getConfig().extractorBaseRatePerHour
-            : def.baseRatePerHour;
-        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
-        uint256 ratePerHour = baseRate * uint256(level) * scale;
+        ExtractorBuildCost memory cost = getExtractorBuildCost(facilityType, level);
+        _burnFuelBoundFirst(msg.sender, cost.fuelCost);
+        _burnResourceBoundFirst(msg.sender, RES_HEX_STEEL, cost.hexSteelCost);
+        _burnResourceBoundFirst(msg.sender, RES_CRYSTAL, cost.crystalCost);
+
+        uint256 explicitRate = facilityLevelRates[facilityType][level];
+        uint256 ratePerHour;
+        if (explicitRate != 0) {
+            ratePerHour = explicitRate;
+        } else {
+            uint256 baseRate = address(gameConfig) != address(0)
+                ? gameConfig.getConfig().extractorBaseRatePerHour
+                : def.baseRatePerHour;
+            uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+            ratePerHour = baseRate * uint256(level) * scale;
+        }
 
         uint64 nowTs = uint64(block.timestamp);
         instanceId = nextInstanceId++;
@@ -279,7 +376,8 @@ contract FacilityRegistry is Ownable {
         emit ExtractorBuilt(instanceId, planetId, facilityType, def.resourceId, level, ratePerHour);
     }
 
-    /// @notice Builds a comm facility in the strictly isolated comm slot pool `[0, 1, 2, 3]`.
+    /// @notice Builds a CommRelay facility (#1/#2/#3) in the strictly isolated comm slot pool `[0, 1, 2, 3]`.
+    ///         Enforces Infra level & comm slot cap and burns S-03 tiered FUEL + Hex Steel + Superconducting Cluster costs.
     function buildCommFacility(uint256 planetId) external {
         if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
         uint8 commCap = planetInfra.getCommSlotCap(planetId);
@@ -287,26 +385,36 @@ contract FacilityRegistry is Ownable {
         if (curComm >= commCap) {
             revert CommSlotsFull(planetId, curComm, commCap);
         }
-        activeCommCount[planetId] = curComm + 1;
-        emit CommFacilityBuilt(planetId, curComm + 1, commCap);
+        uint8 nextRelay = curComm + 1;
+        CommRelayBuildCost memory cost = getCommRelayBuildCost(nextRelay);
+        _burnFuelBoundFirst(msg.sender, cost.fuelCost);
+        _burnResourceBoundFirst(msg.sender, RES_HEX_STEEL, cost.hexSteelCost);
+        _burnResourceBoundFirst(msg.sender, RES_SUPERCOND, cost.supercondCost);
+
+        activeCommCount[planetId] = nextRelay;
+        emit CommFacilityBuilt(planetId, nextRelay, commCap);
     }
 
-    /// @notice Demolishes a comm facility (burns 20 FUEL, no refund). Never expands extract slots.
+    /// @notice Demolishes a comm facility (pure Burn 20 FUEL, bound-first, no refund). Never expands extract slots.
     function demolishCommFacility(uint256 planetId) external {
         if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwnerCanDemolish(msg.sender, planetId);
         uint8 curComm = activeCommCount[planetId];
         if (curComm == 0) revert CommSlotsFull(planetId, 0, 0);
-        fuelToken.burnFrom(msg.sender, DEMOLISH_FUEL_COST);
+        _burnFuelBoundFirst(msg.sender, DEMOLISH_FUEL_COST);
         activeCommCount[planetId] = curComm - 1;
         emit CommFacilityDemolished(planetId, curComm - 1);
     }
 
     /// @notice ERC-4907 renter OR planet owner can maintain an active extractor to reset duty cycle.
+    ///         If `maintainFuelCost > 0`, burns FUEL bound-first.
     function maintainExtractor(uint256 instanceId) external {
         ExtractorInstance storage inst = _instances[instanceId];
         if (!inst.active) revert InstanceNotActive(instanceId);
         if (!_isOwnerOrRenter(inst.planetId, msg.sender)) {
             revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
+        }
+        if (maintainFuelCost > 0) {
+            _burnFuelBoundFirst(msg.sender, maintainFuelCost);
         }
         inst.lastMaintainAt = uint64(block.timestamp);
         emit ExtractorMaintained(instanceId, inst.planetId, msg.sender, inst.lastMaintainAt);
@@ -355,7 +463,7 @@ contract FacilityRegistry is Ownable {
         }
 
         settledYield = _settleInstance(inst, msg.sender);
-        fuelToken.burnFrom(msg.sender, DEMOLISH_FUEL_COST);
+        _burnFuelBoundFirst(msg.sender, DEMOLISH_FUEL_COST);
 
         inst.active = false;
         activeExtractCount[inst.planetId] -= 1;
@@ -422,6 +530,24 @@ contract FacilityRegistry is Ownable {
             return true;
         }
         return false;
+    }
+
+    function _burnFuelBoundFirst(address user, uint256 amount) internal {
+        if (amount == 0) return;
+        if (address(cargoLedger) != address(0)) {
+            cargoLedger.consumeAssetBoundFirst(user, 0, amount);
+        } else {
+            fuelToken.burnFrom(user, amount);
+        }
+    }
+
+    function _burnResourceBoundFirst(address user, uint16 resourceId, uint256 amount) internal {
+        if (amount == 0) return;
+        if (address(cargoLedger) != address(0)) {
+            cargoLedger.consumeAssetBoundFirst(user, resourceId, amount);
+        } else {
+            resourceTokens.burn(user, uint256(resourceId), amount);
+        }
     }
 
     function _isOwnerOrRenter(uint256 planetId, address caller) internal view returns (bool) {

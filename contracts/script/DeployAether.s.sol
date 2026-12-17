@@ -114,6 +114,8 @@ contract DeployAether is Script {
         tokens.setOperator(address(extractor), true);
         tokens.setOperator(address(facilityRegistry), true);
         facilityRegistry.setGameConfig(address(gameConfig));
+        facilityRegistry.setCargoLedger(address(ledger));
+        ledger.setAuthorizedModule(address(facilityRegistry), true);
         facilityRegistry.setAuthorizedVeinConsumer(address(extractor), true);
         extractor.setFacilityRegistry(address(facilityRegistry));
         fsm.setFuelToken(address(fuel));
@@ -155,6 +157,7 @@ contract DeployAether is Script {
         fuel.setMinter(address(radar), true);
         infra.setGameConfig(address(gameConfig));
         infra.setResourceRegistry(address(resourceRegistry));
+        infra.setFacilityRegistry(address(facilityRegistry));
         infra.setAuthorizedMarket(address(market), true);
 
         vm.stopBroadcast();

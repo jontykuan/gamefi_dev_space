@@ -6,6 +6,10 @@ import {GameConfig} from "../core/GameConfig.sol";
 import {ResourceRegistry} from "../core/ResourceRegistry.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
+interface IFacilityCommCount {
+    function activeCommCount(uint256 planetId) external view returns (uint8);
+}
+
 /// @title PlanetInfra
 /// @notice Planet infrastructure Lv.0–Lv.3, per-address daily CargoWeight quota,
 ///         comm-radius tiers, and O(1) blacklistEpoch-keyed blacklist unlocked at Lv.3 (T-204, G-06a).
@@ -16,6 +20,7 @@ contract PlanetInfra is Ownable {
     PlanetNFT public immutable planets;
     GameConfig public gameConfig;
     ResourceRegistry public resourceRegistry;
+    IFacilityCommCount public facilityRegistry;
 
     mapping(address => bool) public authorizedMarkets;
     mapping(uint16 => uint256) public resourceUnitWeight;
@@ -39,6 +44,7 @@ contract PlanetInfra is Ownable {
 
     event GameConfigUpdated(address indexed gameConfig);
     event ResourceRegistryUpdated(address indexed resourceRegistry);
+    event FacilityRegistryUpdated(address indexed facilityRegistry);
     event InfraUpgraded(uint256 indexed planetId, uint8 level);
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
     event PlanetDockingFeeUpdated(uint256 indexed planetId, uint256 feePerHour);
@@ -63,6 +69,20 @@ contract PlanetInfra is Ownable {
         emit ResourceRegistryUpdated(_resourceRegistry);
     }
 
+    function setFacilityRegistry(address _facilityRegistry) external onlyOwner {
+        facilityRegistry = IFacilityCommCount(_facilityRegistry);
+        emit FacilityRegistryUpdated(_facilityRegistry);
+    }
+
+    /// @notice Effective comm tier for `planetId`: uses built CommRelay count when `facilityRegistry`
+    ///         is wired (S-03), or falls back to `infraLevel[planetId]` when unwired.
+    function effectiveCommTier(uint256 planetId) public view returns (uint8) {
+        if (address(facilityRegistry) != address(0)) {
+            return facilityRegistry.activeCommCount(planetId);
+        }
+        return infraLevel[planetId];
+    }
+
     function setAuthorizedMarket(address market, bool allowed) external onlyOwner {
         authorizedMarkets[market] = allowed;
     }
@@ -83,7 +103,39 @@ contract PlanetInfra is Ownable {
     function canTransferResource(uint256 planetId, uint16 resourceId) public view returns (bool) {
         if (address(resourceRegistry) == address(0)) return true;
         uint8 req = resourceRegistry.getMinCommForTransfer(resourceId);
-        return infraLevel[planetId] >= req;
+        return effectiveCommTier(planetId) >= req;
+    }
+
+    /// @notice S-03 inter-planet transfer comm threshold:
+    ///         2 CommRelays unlock standard resources (ID1-5/7); 3 CommRelays unlock rare resources (ID6/8).
+    function requiredCommForInterPlanetTransfer(uint16 resourceId) public view returns (uint8) {
+        if (address(resourceRegistry) != address(0)) {
+            uint8 req = resourceRegistry.getMinCommForTransfer(resourceId);
+            return req >= 3 ? req : 2;
+        }
+        return 2;
+    }
+
+    function canInterPlanetTransfer(uint256 planetId, uint16 resourceId) public view returns (bool) {
+        return effectiveCommTier(planetId) >= requiredCommForInterPlanetTransfer(resourceId);
+    }
+
+    function getCommTierCapabilities(uint256 planetId)
+        external
+        view
+        returns (
+            uint8 commCount,
+            uint256 commRadius,
+            uint256 dailyQuota,
+            bool interPlanetStandardUnlocked,
+            bool interPlanetRareUnlocked
+        )
+    {
+        commCount = effectiveCommTier(planetId);
+        commRadius = commRadiusForLevel(commCount);
+        dailyQuota = dailyQuotaLimit(commCount);
+        interPlanetStandardUnlocked = commCount >= 2;
+        interPlanetRareUnlocked = commCount >= 3;
     }
 
     function dailyQuotaLimit(uint8 level) public view returns (uint256) {
@@ -109,7 +161,7 @@ contract PlanetInfra is Ownable {
     }
 
     function getCommRadius(uint256 planetId) external view returns (uint256) {
-        return commRadiusForLevel(infraLevel[planetId]);
+        return commRadiusForLevel(effectiveCommTier(planetId));
     }
 
     /// @notice Infra Lv.0..3 berth capacity [2, 5, 15, 40] (R-04).
@@ -150,7 +202,7 @@ contract PlanetInfra is Ownable {
 
     /// @notice Observable view (G-06a): remaining daily CargoWeight transfer quota for `user` at `planetId` today.
     function getRemainingDailyQuota(uint256 planetId, address user) external view returns (uint256) {
-        uint256 limit = dailyQuotaLimit(infraLevel[planetId]);
+        uint256 limit = dailyQuotaLimit(effectiveCommTier(planetId));
         uint256 day = block.timestamp / 1 days;
         uint256 used = dailyQuotaUsed[planetId][day][user];
         return limit > used ? limit - used : 0;
@@ -200,14 +252,14 @@ contract PlanetInfra is Ownable {
         onlyAuthorizedMarket
         returns (uint256 weight, uint256 day)
     {
+        uint8 commTier = effectiveCommTier(planetId);
         if (address(resourceRegistry) != address(0)) {
             uint8 reqComm = resourceRegistry.getMinCommForTransfer(resourceId);
-            uint8 curComm = infraLevel[planetId];
-            if (curComm < reqComm) {
-                revert InsufficientCommForResourceTransfer(planetId, resourceId, curComm, reqComm);
+            if (commTier < reqComm) {
+                revert InsufficientCommForResourceTransfer(planetId, resourceId, commTier, reqComm);
             }
         }
-        uint256 limit = dailyQuotaLimit(infraLevel[planetId]);
+        uint256 limit = dailyQuotaLimit(commTier);
         day = block.timestamp / 1 days;
         weight = amount * getUnitWeight(resourceId);
         uint256 nextUsed = dailyQuotaUsed[planetId][day][user] + weight;
