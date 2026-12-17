@@ -6,19 +6,32 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
+import {ShipHullRegistry} from "../core/ShipHullRegistry.sol";
 
 /// @title DerelictSalvage
-/// @notice Lazy idle-to-Derelict transition (7d closed beta via GameConfig) & radar-scanned cargo salvage (G-06c).
+/// @notice Lazy idle-to-Derelict transition (7d closed beta via GameConfig), radar-scanned cargo salvage (G-06c),
+///         and v5.8 linear derelict decay (70% -> 0% over 10 days from `becameDerelictAt`, capped at 90% with hull bonus) (R-06).
 ///         - `FleetMarkedDerelict` emits ONLY `(fleetId, sectorId)` — never leaks exact coordinates or coordHash.
 ///         - Salvaging requires prior radar scan (`scanDerelict`) in the same sector before claiming cargo residual.
 contract DerelictSalvage is Ownable {
     uint256 public constant SCAN_COST_FUEL = 10e18;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant DECAY_INITIAL_BPS = 7_000; // 70% at becameDerelictAt
+    uint256 public constant DECAY_DURATION = 10 days; // 70% -> 0% linearly over 10 days
+    uint256 public constant SALVAGE_CAP_BPS = 9_000; // 90% absolute cap
 
     IFleetState public immutable fleetState;
     ICargoLedger public immutable cargoLedger;
     FuelToken public immutable fuel;
     GameConfig public immutable gameConfig;
 
+    ShipHullRegistry public shipHullRegistry;
+    bool public decayEnabled;
+
+    // derelictFleetId => timestamp when marked Derelict (R-06 decay anchor)
+    mapping(uint256 => uint64) public becameDerelictAt;
+    // optional fleetId => hullModelId for salvageRecoveryBps bonus
+    mapping(uint256 => uint16) public fleetHullModel;
     // derelictFleetId => scanner address => scanned
     mapping(uint256 => mapping(address => bool)) public scannedBy;
     // derelictFleetId => whether residual cargo has been salvaged
@@ -53,12 +66,54 @@ contract DerelictSalvage is Ownable {
         gameConfig = GameConfig(_gameConfig);
     }
 
+    function setDecayEnabled(bool enabled) external onlyOwner {
+        decayEnabled = enabled;
+    }
+
+    function setShipHullRegistry(address _shipHullRegistry) external onlyOwner {
+        shipHullRegistry = ShipHullRegistry(_shipHullRegistry);
+    }
+
+    function setFleetHullModel(uint256 fleetId, uint16 hullModelId) external onlyOwner {
+        fleetHullModel[fleetId] = hullModelId;
+    }
+
     function isDerelictEligible(uint256 fleetId) external view returns (bool) {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.state == IFleetState.FleetState.Derelict) return false;
         if (!fleetState.isTransitionAllowed(info.state, IFleetState.FleetState.Derelict)) return false;
         uint256 required = gameConfig.derelictIdleSeconds();
         return block.timestamp >= uint256(info.lastActionAt) + required;
+    }
+
+    /// @notice R-06 v5.8 linear derelict decay view: starts at 70% (`7000` bps) at `becameDerelictAt`,
+    ///         decays linearly to 0% over 10 days, optionally multiplied by salvager hull `salvageRecoveryBps`,
+    ///         and strictly capped at 90% (`9000` bps).
+    function getSalvageRatioBps(uint256 derelictFleetId, uint256 salvagerFleetId) public view returns (uint256) {
+        uint64 markedAt = becameDerelictAt[derelictFleetId];
+        uint256 baseBps;
+        if (markedAt == 0) {
+            baseBps = DECAY_INITIAL_BPS;
+        } else {
+            uint256 elapsed = block.timestamp > markedAt ? block.timestamp - uint256(markedAt) : 0;
+            if (elapsed >= DECAY_DURATION) {
+                return 0;
+            }
+            baseBps = (DECAY_INITIAL_BPS * (DECAY_DURATION - elapsed)) / DECAY_DURATION;
+        }
+
+        uint256 recoveryBps = BPS_DENOMINATOR;
+        if (address(shipHullRegistry) != address(0)) {
+            uint16 modelId = fleetHullModel[salvagerFleetId];
+            try shipHullRegistry.getShipHull(modelId) returns (ShipHullRegistry.ShipHull memory hull) {
+                if (hull.salvageRecoveryBps > 0) {
+                    recoveryBps = uint256(hull.salvageRecoveryBps);
+                }
+            } catch {}
+        }
+
+        uint256 effectiveBps = (baseBps * recoveryBps) / BPS_DENOMINATOR;
+        return effectiveBps > SALVAGE_CAP_BPS ? SALVAGE_CAP_BPS : effectiveBps;
     }
 
     /// @notice Permissionless lazy transition: marks a fleet `Derelict` once idle >= `GameConfig.derelictIdleDays`.
@@ -74,6 +129,7 @@ contract DerelictSalvage is Ownable {
         }
 
         fleetState.transitionState(fleetId, IFleetState.FleetState.Derelict);
+        becameDerelictAt[fleetId] = uint64(block.timestamp);
         if (info.dockedPlanetId != 0) {
             fleetState.setDockedPlanet(fleetId, 0);
         }
@@ -103,6 +159,7 @@ contract DerelictSalvage is Ownable {
     }
 
     /// @notice Claims residual cargo from a radar-scanned `Derelict` fleet into `salvagerFleetId`.
+    ///         When `decayEnabled` is true, applies `getSalvageRatioBps` (70%->0% over 10d, 90% cap) and clears derelict cargo.
     function salvageDerelict(uint256 salvagerFleetId, uint256 derelictFleetId)
         external
         returns (uint256 totalSalvaged)
@@ -124,22 +181,44 @@ contract DerelictSalvage is Ownable {
 
         salvaged[derelictFleetId] = true;
 
-        (uint16[] memory rids, uint256[] memory amts) = cargoLedger.getFleetCargoSnapshot(derelictFleetId);
-        (,, uint256 usedCap, uint256 maxCap) = cargoLedger.getCargoUsage(salvagerFleetId);
-        uint256 remCap = maxCap > usedCap ? maxCap - usedCap : 0;
-
-        for (uint256 i = 0; i < rids.length && remCap > 0; ++i) {
-            uint256 amt = amts[i];
-            if (amt == 0) continue;
-            uint256 take = amt <= remCap ? amt : remCap;
-            cargoLedger.debitFleetCargoForCombat(derelictFleetId, rids[i], take);
-            cargoLedger.creditFleetCargo(salvagerFleetId, rids[i], take);
-            remCap -= take;
-            totalSalvaged += take;
-        }
+        uint256 ratioBps = decayEnabled ? getSalvageRatioBps(derelictFleetId, salvagerFleetId) : BPS_DENOMINATOR;
+        totalSalvaged = _transferSalvageCargo(salvagerFleetId, derelictFleetId, ratioBps);
 
         fleetState.touchAction(salvagerFleetId);
         emit DerelictSalvaged(derelictFleetId, salvagerFleetId, msg.sender, dInfo.sectorId, totalSalvaged);
+    }
+
+    function _transferSalvageCargo(uint256 salvagerFleetId, uint256 derelictFleetId, uint256 ratioBps)
+        internal
+        returns (uint256 totalSalvaged)
+    {
+        (uint16[] memory rids, uint256[] memory amts) = cargoLedger.getFleetCargoSnapshot(derelictFleetId);
+        (,, uint256 usedCap, uint256 maxCap) = cargoLedger.getCargoUsage(salvagerFleetId);
+        uint256 remCap = maxCap > usedCap ? maxCap - usedCap : 0;
+        bool useDecay = decayEnabled;
+
+        for (uint256 i = 0; i < rids.length; ++i) {
+            uint256 amt = amts[i];
+            if (amt == 0) continue;
+
+            if (useDecay) {
+                uint256 recoverable = (amt * ratioBps) / BPS_DENOMINATOR;
+                uint256 take = recoverable <= remCap ? recoverable : remCap;
+                cargoLedger.debitFleetCargoForCombat(derelictFleetId, rids[i], amt);
+                if (take > 0) {
+                    cargoLedger.creditFleetCargo(salvagerFleetId, rids[i], take);
+                    remCap -= take;
+                    totalSalvaged += take;
+                }
+            } else {
+                if (remCap == 0) break;
+                uint256 take = amt <= remCap ? amt : remCap;
+                cargoLedger.debitFleetCargoForCombat(derelictFleetId, rids[i], take);
+                cargoLedger.creditFleetCargo(salvagerFleetId, rids[i], take);
+                remCap -= take;
+                totalSalvaged += take;
+            }
+        }
     }
 
     function _requireActiveSalvager(uint256 fleetId, IFleetState.FleetState state) internal pure {

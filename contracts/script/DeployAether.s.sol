@@ -9,6 +9,8 @@ import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
 import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
+import {ShipModuleManager} from "../src/core/ShipModuleManager.sol";
+import {RecipeEngine} from "../src/core/RecipeEngine.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -22,6 +24,7 @@ import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
 import {Extractor} from "../src/world/Extractor.sol";
 import {PlanetInfra} from "../src/world/PlanetInfra.sol";
 import {FacilityRegistry} from "../src/world/FacilityRegistry.sol";
+import {YieldRegistry} from "../src/world/YieldRegistry.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
@@ -39,6 +42,8 @@ contract DeployAether is Script {
     GameConfig public gameConfig;
     ResourceRegistry public resourceRegistry;
     ShipHullRegistry public shipHullRegistry;
+    ShipModuleManager public shipModuleManager;
+    RecipeEngine public recipeEngine;
     FleetStateMachine public fsm;
     PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
@@ -53,6 +58,7 @@ contract DeployAether is Script {
     Extractor public extractor;
     PlanetInfra public infra;
     FacilityRegistry public facilityRegistry;
+    YieldRegistry public yieldRegistry;
     OrderbookMarket public market;
     DeepSpaceTrade public deepSpaceTrade;
     DerelictSalvage public derelictSalvage;
@@ -85,6 +91,22 @@ contract DeployAether is Script {
         extractor = new Extractor(address(planets), address(fsm), address(ledger));
         infra = new PlanetInfra(address(planets));
         facilityRegistry = new FacilityRegistry(address(planets), address(infra), address(fuel), address(tokens));
+        yieldRegistry = new YieldRegistry();
+        shipModuleManager = new ShipModuleManager(
+            address(fsm),
+            address(shipHullRegistry),
+            address(ledger),
+            address(fuel),
+            address(coordHasher),
+            address(planets)
+        );
+        recipeEngine = new RecipeEngine(
+            address(fsm),
+            address(ledger),
+            address(fuel),
+            address(tokens),
+            address(infra)
+        );
         market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
         deepSpaceTrade = new DeepSpaceTrade(address(fsm), address(ledger), address(fuel), address(gameConfig));
         derelictSalvage = new DerelictSalvage(address(fsm), address(ledger), address(fuel), address(gameConfig));
@@ -97,18 +119,36 @@ contract DeployAether is Script {
         fsm.setAuthorizedModule(address(extractor), true);
         fsm.setAuthorizedModule(address(radar), true);
         fsm.setAuthorizedModule(address(combat), true);
+        fsm.setAuthorizedModule(address(shipModuleManager), true);
+        fsm.setAuthorizedModule(address(recipeEngine), true);
         fsm.setRadar(address(radar));
+        radar.setShipModuleManager(address(shipModuleManager));
+        shipModuleManager.setGameConfig(address(gameConfig));
+        shipModuleManager.setPlanetDocking(address(docking));
+        ledger.setAuthorizedModule(address(shipModuleManager), true);
+        ledger.setAuthorizedModule(address(recipeEngine), true);
+        fuel.setMinter(address(recipeEngine), true);
+        tokens.setOperator(address(recipeEngine), true);
+
         docking.setPlanets(address(planets));
         docking.setCargoLedger(address(ledger));
         docking.setGameConfig(address(gameConfig));
         docking.setPlanetInfra(address(infra));
         docking.setFuelToken(address(fuel));
         docking.setResourceTokens(address(tokens));
+        docking.setFacilityRegistry(address(facilityRegistry));
+        docking.setOuterStakingLimitsEnabled(true);
         tokens.setOperator(address(docking), true);
         ledger.setAuthorizedModule(address(docking), true);
+        facilityRegistry.setAuthorizedVeinConsumer(address(docking), true);
+        yieldRegistry.setFacilityRegistry(address(facilityRegistry));
+
         fsm.setAuthorizedModule(address(mainPool), true);
         fuel.setMinter(address(mainPool), true);
         ledger.setAuthorizedModule(address(mainPool), true);
+        mainPool.setBoundOutputEnabled(true);
+        mainPool.setTriSplitBoundEnabled(true);
+
         extractor.setGameConfig(address(gameConfig));
         extractor.setResourceTokens(address(tokens));
         tokens.setOperator(address(extractor), true);
@@ -118,6 +158,7 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(facilityRegistry), true);
         facilityRegistry.setAuthorizedVeinConsumer(address(extractor), true);
         extractor.setFacilityRegistry(address(facilityRegistry));
+
         fsm.setFuelToken(address(fuel));
         fsm.setDirectionTokens(address(tokens));
         fsm.setGameConfig(address(gameConfig));
@@ -132,6 +173,9 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(deepSpaceTrade), true);
         fsm.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setAuthorizedModule(address(derelictSalvage), true);
+        derelictSalvage.setDecayEnabled(true);
+        derelictSalvage.setShipHullRegistry(address(shipHullRegistry));
+
         ledger.setGameConfig(address(gameConfig));
         ledger.setResourceRegistry(address(resourceRegistry));
         ledger.setShipHullRegistry(address(shipHullRegistry));
@@ -141,7 +185,6 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(exploration), true);
         exploration.setCargoLedger(address(ledger));
         fuel.setMinter(address(exploration), true);
-        mainPool.setBoundOutputEnabled(true);
         market.setCargoLedger(address(ledger));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));

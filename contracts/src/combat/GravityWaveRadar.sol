@@ -8,6 +8,10 @@ import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {IMoveVerifier} from "../interfaces/IMoveVerifier.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 
+interface IShipModuleRadarCheck {
+    function hasRadarEquipped(address user) external view returns (bool);
+}
+
 /// @title GravityWaveRadar
 /// @notice ZK-assisted gravity wave detection with sector heat surcharge (T-301).
 ///         - Fixes audit findings #1 & #2:
@@ -55,6 +59,7 @@ contract GravityWaveRadar is Ownable {
     uint256 public nextPingId = 1;
     mapping(uint256 => RadarPing) public pings;
     address public rewardPool;
+    IShipModuleRadarCheck public shipModuleManager;
 
     error SectorRadarCooldown(uint32 sectorId);
     error NoTargetableStealthFleets(uint32 sectorId);
@@ -67,6 +72,7 @@ contract GravityWaveRadar is Ownable {
     error SectorMismatch(uint32 expectedSector, uint32 actualSector);
     error InvalidSafetyProof();
     error FleetInTransitImmune(uint256 fleetId);
+    error RadarModuleRequired(address pinger);
 
     event StealthRegistered(uint32 indexed sectorId, uint256 indexed fleetId);
     event StealthRemoved(uint32 indexed sectorId, uint256 indexed fleetId);
@@ -93,6 +99,10 @@ contract GravityWaveRadar is Ownable {
 
     function setAuthorizedModule(address module, bool allowed) external onlyOwner {
         authorizedModules[module] = allowed;
+    }
+
+    function setShipModuleManager(address _shipModuleManager) external onlyOwner {
+        shipModuleManager = IShipModuleRadarCheck(_shipModuleManager);
     }
 
     function getStealthFleets(uint32 sectorId) external view returns (uint256[] memory) {
@@ -161,6 +171,9 @@ contract GravityWaveRadar is Ownable {
         external
         returns (uint256 pingId, uint256 targetFleetId)
     {
+        if (address(shipModuleManager) != address(0) && !shipModuleManager.hasRadarEquipped(msg.sender)) {
+            revert RadarModuleRequired(msg.sender);
+        }
         SectorHeat storage h = sectorHeat[sectorId];
         if (block.timestamp >= h.windowStart + HEAT_WINDOW) {
             h.windowStart = uint64(block.timestamp);

@@ -12,9 +12,10 @@ import {GameConfig} from "../core/GameConfig.sol";
 
 /// @title MainPlanetPool
 /// @notice Starting home-planet finite resource pool with Pioneer-only single-ship mining,
-///         lazy 10% pool regeneration, integer age-decay formula, and guarded abandon-reset (G-04b).
+///         lazy 10% pool regeneration, integer age-decay formula, guarded abandon-reset (G-04b),
+///         and v5.8 3-way bound split (6 FUEL + 8 Silicon + 4 Crystal / hr, 129,600 cap, 7d 10% regen, safe zone 500, 2 comm) (R-06).
 ///         - One ship per wallet, strictly restricted to the wallet's Pioneer Ship fleet.
-///         - Integer age decay (PRD v5.7.2): `rate = baseRate * H / (H + ageBlocks)`, H = 1,296,000.
+///         - Integer age decay (PRD v5.7.2/v5.8): `rate = baseRate * H / (H + ageBlocks)`, H = 1,296,000.
 ///         - Abandon-reset precondition: caller must have zero Active/InTransit (non-Derelict) fleets;
 ///           all fleet cargo and unclaimed main-pool rewards are zeroed before resetting `createdBlock`.
 contract MainPlanetPool is Ownable {
@@ -26,6 +27,19 @@ contract MainPlanetPool is Ownable {
     }
 
     uint256 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant SAFE_ZONE_RADIUS = 500;
+    uint8 public constant INITIAL_COMM_FACILITIES = 2;
+    uint256 public constant REGEN_PERIOD = 7 days;
+
+    uint16 public constant RES_SILICON = 1; // unit weight 2
+    uint16 public constant RES_CRYSTAL = 2; // unit weight 1
+    uint256 public constant SILICON_WEIGHT = 2;
+    uint256 public constant CRYSTAL_WEIGHT = 1;
+
+    uint256 public constant TRI_FUEL_SHARE = 6;
+    uint256 public constant TRI_SILICON_SHARE = 8;
+    uint256 public constant TRI_CRYSTAL_SHARE = 4;
+    uint256 public constant TRI_TOTAL_SHARES = 18;
 
     PioneerShipNFT public immutable pioneerShip;
     IFleetState public immutable fleetState;
@@ -36,6 +50,7 @@ contract MainPlanetPool is Ownable {
     uint256 public poolReserve;
     uint64 public lastPoolUpdateAt;
     bool public boundOutputEnabled;
+    bool public triSplitBoundEnabled;
 
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
@@ -51,6 +66,14 @@ contract MainPlanetPool is Ownable {
     event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId);
     event MainPoolRewardClaimed(
         address indexed player, uint256 indexed fleetId, uint256 reward, uint256 remainingPoolReserve
+    );
+    event MainPoolTriSplitClaimed(
+        address indexed player,
+        uint256 indexed fleetId,
+        uint256 fuelBound,
+        uint256 siliconBound,
+        uint256 crystalBound,
+        uint256 remainingPoolReserve
     );
     event AccountAbandonedAndReset(address indexed player, uint256 newCreatedBlock, uint256 forfeitedPendingReward);
 
@@ -71,25 +94,51 @@ contract MainPlanetPool is Ownable {
         lastPoolUpdateAt = uint64(block.timestamp);
     }
 
-    /// @notice Pure lazy view of current main-pool reserve including 10% base-rate regeneration.
     function setBoundOutputEnabled(bool enabled) external onlyOwner {
         boundOutputEnabled = enabled;
     }
 
+    function setTriSplitBoundEnabled(bool enabled) external onlyOwner {
+        triSplitBoundEnabled = enabled;
+    }
+
+    /// @notice Pure lazy view of current main-pool reserve.
+    ///         - Legacy mode: regenerates `mainPoolRegenBps` of `mainPoolBaseRatePerHour` per hour.
+    ///         - R-06 v5.8 tri-split mode: regenerates 10% (`mainPoolRegenBps`) of `mainPoolTotalCapacity` per 7 days,
+    ///           using overflow-safe `Math.mulDiv`.
     function currentPoolReserve() public view returns (uint256) {
         uint256 totalCap = gameConfig.mainPoolTotalCapacity();
         if (block.timestamp <= lastPoolUpdateAt) {
             return Math.min(poolReserve, totalCap);
         }
         uint256 elapsed = block.timestamp - uint256(lastPoolUpdateAt);
-        uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
         uint256 regenBps = gameConfig.mainPoolRegenBps();
-        uint256 regenPerHour = (baseRate * regenBps) / BPS_DENOMINATOR;
-        uint256 regenerated = (regenPerHour * elapsed) / 1 hours;
-        return Math.min(totalCap, poolReserve + regenerated);
+        uint256 regenerated;
+        if (triSplitBoundEnabled) {
+            uint256 regenPerPeriod = Math.mulDiv(totalCap, regenBps, BPS_DENOMINATOR);
+            if (elapsed >= REGEN_PERIOD && regenPerPeriod >= totalCap) {
+                return totalCap;
+            }
+            // Cap elapsed contribution safely without overflow even under extreme fuzz timestamps
+            uint256 maxNeeded = totalCap > poolReserve ? totalCap - poolReserve : 0;
+            if (maxNeeded == 0 || regenPerPeriod == 0) {
+                return Math.min(poolReserve, totalCap);
+            }
+            uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, REGEN_PERIOD, regenPerPeriod) + REGEN_PERIOD;
+            uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
+            regenerated = Math.mulDiv(regenPerPeriod, boundedElapsed, REGEN_PERIOD);
+        } else {
+            uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
+            uint256 regenPerHour = Math.mulDiv(baseRate, regenBps, BPS_DENOMINATOR);
+            regenerated = Math.mulDiv(regenPerHour, elapsed, 1 hours);
+        }
+        if (regenerated >= totalCap || poolReserve >= totalCap - regenerated) {
+            return totalCap;
+        }
+        return poolReserve + regenerated;
     }
 
-    /// @notice Observable view (PRD v5.7.2): `rate = baseRate * H / (H + ageBlocks)` using pure integer math.
+    /// @notice Observable view (PRD v5.7.2/v5.8): `rate = baseRate * H / (H + ageBlocks)` using overflow-safe integer math.
     function getCurrentMainPoolRate(address player) public view returns (uint256) {
         uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
         uint256 halfLife = gameConfig.getConfig().halfLifeBlocks;
@@ -98,7 +147,7 @@ contract MainPlanetPool is Ownable {
             return baseRate;
         }
         uint256 ageBlocks = block.number - created;
-        return (baseRate * halfLife) / (halfLife + ageBlocks);
+        return Math.mulDiv(baseRate, halfLife, halfLife + ageBlocks);
     }
 
     /// @notice Pure lazy view of pending main-pool reward for `player`, capped by live pool reserve.
@@ -107,8 +156,30 @@ contract MainPlanetPool is Ownable {
         if (!s.active || block.timestamp <= s.lastClaimAt) return 0;
         uint256 elapsed = block.timestamp - uint256(s.lastClaimAt);
         uint256 rate = getCurrentMainPoolRate(player);
-        uint256 rawReward = (rate * elapsed) / 1 hours;
-        return Math.min(rawReward, currentPoolReserve());
+        uint256 liveReserve = currentPoolReserve();
+        if (rate == 0 || liveReserve == 0) return 0;
+        uint256 maxUsefulElapsed = Math.mulDiv(liveReserve, 1 hours, rate) + 1 hours;
+        uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
+        uint256 rawReward = Math.mulDiv(rate, boundedElapsed, 1 hours);
+        return Math.min(rawReward, liveReserve);
+    }
+
+    /// @notice Pure lazy view of R-06 v5.8 3-way bound split (6 FUEL + 8 Silicon + 4 Crystal / hr)
+    ///         with automatic truncation to remaining Pioneer cargo weight cap (1,000) so claims never deadlock.
+    function pendingTriSplitReward(address player)
+        public
+        view
+        returns (uint256 fuelOut, uint256 siliconOut, uint256 crystalOut, uint256 poolUnits)
+    {
+        MinerSession memory s = miners[player];
+        poolUnits = pendingMainPoolReward(player);
+        if (poolUnits == 0) return (0, 0, 0, 0);
+
+        fuelOut = Math.mulDiv(poolUnits, TRI_FUEL_SHARE, TRI_TOTAL_SHARES);
+        uint256 rawSilicon = Math.mulDiv(poolUnits, TRI_SILICON_SHARE, TRI_TOTAL_SHARES * 1e18);
+        uint256 rawCrystal = Math.mulDiv(poolUnits, TRI_CRYSTAL_SHARE, TRI_TOTAL_SHARES * 1e18);
+
+        (siliconOut, crystalOut) = _truncateMineralsToCargoCap(s.fleetId, rawSilicon, rawCrystal);
     }
 
     /// @notice Starts main-pool mining: one ship per wallet, strictly restricted to the caller's Pioneer Ship fleet.
@@ -148,34 +219,15 @@ contract MainPlanetPool is Ownable {
         emit MainPoolMiningStarted(msg.sender, fleetId, accountCreatedBlock[msg.sender]);
     }
 
-    /// @notice Claims accrued main-pool yield (minted as FUEL representing ~18 FUEL/hr mixed value).
+    /// @notice Claims accrued main-pool yield. When `triSplitBoundEnabled` is true, credits 3-way bound
+    ///         (6 FUEL + 8 Silicon + 4 Crystal / hr) with cargo-cap auto-truncation.
     function claimMainPoolReward() external returns (uint256 reward) {
-        MinerSession storage s = miners[msg.sender];
-        if (!s.active) revert NotMiningInMainPool(msg.sender);
+        (reward,,,) = _claimCore(msg.sender);
+    }
 
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
-        if (info.state != IFleetState.FleetState.IdleExposed) {
-            revert FleetNotEligibleToMine(s.fleetId, info.state);
-        }
-
-        _syncPool();
-        uint256 elapsed = block.timestamp > s.lastClaimAt ? block.timestamp - uint256(s.lastClaimAt) : 0;
-        uint256 rate = getCurrentMainPoolRate(msg.sender);
-        uint256 rawReward = (rate * elapsed) / 1 hours;
-        reward = Math.min(rawReward, poolReserve);
-
-        s.lastClaimAt = uint64(block.timestamp);
-        if (reward > 0) {
-            poolReserve -= reward;
-            if (boundOutputEnabled) {
-                CargoLedger(address(cargoLedger)).creditBound(msg.sender, 0, reward);
-            } else {
-                fuel.mint(msg.sender, reward);
-            }
-        }
-
-        fleetState.touchAction(s.fleetId);
-        emit MainPoolRewardClaimed(msg.sender, s.fleetId, reward, poolReserve);
+    /// @notice Explicit R-06 v5.8 3-way bound claim returning `(fuelBound, siliconBound, crystalBound)`.
+    function claimTriSplitReward() external returns (uint256 fuelBound, uint256 siliconBound, uint256 crystalBound) {
+        (, fuelBound, siliconBound, crystalBound) = _claimCore(msg.sender);
     }
 
     function stopMining() external {
@@ -194,21 +246,87 @@ contract MainPlanetPool is Ownable {
             revert ActiveFleetsRemaining(msg.sender, activeCount);
         }
 
-        // Zero all remaining internal fleet cargo across all owned fleets
         uint256[] memory fleetIds = fleetState.getOwnerFleets(msg.sender);
         for (uint256 i = 0; i < fleetIds.length; ++i) {
             cargoLedger.clearFleetCargo(fleetIds[i]);
         }
 
-        // Forfeit / zero any unclaimed main-pool reward
         uint256 forfeited = pendingMainPoolReward(msg.sender);
         if (miners[msg.sender].active) {
             delete miners[msg.sender];
         }
 
-        // Reset account age to current block
         accountCreatedBlock[msg.sender] = block.number;
         emit AccountAbandonedAndReset(msg.sender, block.number, forfeited);
+    }
+
+    function _claimCore(address player)
+        internal
+        returns (uint256 reward, uint256 fuelBound, uint256 siliconBound, uint256 crystalBound)
+    {
+        MinerSession storage s = miners[player];
+        if (!s.active) revert NotMiningInMainPool(player);
+
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
+        if (info.state != IFleetState.FleetState.IdleExposed) {
+            revert FleetNotEligibleToMine(s.fleetId, info.state);
+        }
+
+        _syncPool();
+        uint256 elapsed = block.timestamp > s.lastClaimAt ? block.timestamp - uint256(s.lastClaimAt) : 0;
+        uint256 rate = getCurrentMainPoolRate(player);
+        if (rate > 0 && poolReserve > 0 && elapsed > 0) {
+            uint256 maxUsefulElapsed = Math.mulDiv(poolReserve, 1 hours, rate) + 1 hours;
+            uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
+            uint256 rawReward = Math.mulDiv(rate, boundedElapsed, 1 hours);
+            reward = Math.min(rawReward, poolReserve);
+        }
+
+        s.lastClaimAt = uint64(block.timestamp);
+        if (reward > 0) {
+            poolReserve -= reward;
+            if (triSplitBoundEnabled) {
+                fuelBound = Math.mulDiv(reward, TRI_FUEL_SHARE, TRI_TOTAL_SHARES);
+                uint256 rawSilicon = Math.mulDiv(reward, TRI_SILICON_SHARE, TRI_TOTAL_SHARES * 1e18);
+                uint256 rawCrystal = Math.mulDiv(reward, TRI_CRYSTAL_SHARE, TRI_TOTAL_SHARES * 1e18);
+                (siliconBound, crystalBound) = _truncateMineralsToCargoCap(s.fleetId, rawSilicon, rawCrystal);
+
+                CargoLedger ledger = CargoLedger(address(cargoLedger));
+                if (fuelBound > 0) ledger.creditBound(player, 0, fuelBound);
+                if (siliconBound > 0) ledger.creditBound(player, RES_SILICON, siliconBound);
+                if (crystalBound > 0) ledger.creditBound(player, RES_CRYSTAL, crystalBound);
+
+                emit MainPoolTriSplitClaimed(player, s.fleetId, fuelBound, siliconBound, crystalBound, poolReserve);
+            } else if (boundOutputEnabled) {
+                fuelBound = reward;
+                CargoLedger(address(cargoLedger)).creditBound(player, 0, reward);
+            } else {
+                fuelBound = reward;
+                fuel.mint(player, reward);
+            }
+        }
+
+        fleetState.touchAction(s.fleetId);
+        emit MainPoolRewardClaimed(player, s.fleetId, reward, poolReserve);
+    }
+
+    /// @dev Auto-truncates mineral output against the Pioneer ship's remaining cargo weight cap (1,000)
+    ///      so claiming never reverts / deadlocks when the cargo hold is near or at capacity.
+    function _truncateMineralsToCargoCap(uint256 fleetId, uint256 rawSilicon, uint256 rawCrystal)
+        internal
+        view
+        returns (uint256 siliconOut, uint256 crystalOut)
+    {
+        (,, uint256 usedWeight, uint256 maxWeight) = cargoLedger.getCargoUsage(fleetId);
+        uint256 remWeight = maxWeight > usedWeight ? maxWeight - usedWeight : 0;
+        if (remWeight == 0) return (0, 0);
+
+        uint256 maxSilByWeight = remWeight / SILICON_WEIGHT;
+        siliconOut = Math.min(rawSilicon, maxSilByWeight);
+        remWeight -= siliconOut * SILICON_WEIGHT;
+
+        uint256 maxCryByWeight = remWeight / CRYSTAL_WEIGHT;
+        crystalOut = Math.min(rawCrystal, maxCryByWeight);
     }
 
     function _syncPool() internal {
