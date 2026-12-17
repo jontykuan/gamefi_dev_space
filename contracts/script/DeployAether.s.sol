@@ -34,10 +34,12 @@ import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
 import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
 import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
+import {GameLens} from "../src/lens/GameLens.sol";
 
 /// @title DeployAether
 /// @notice Full deployment & authorization wiring script for Project Aether.
-///         Deploys authentic DrandQuicknetBeacon, Poseidon2CoordHasher, and UltraHonk MoveVerifier.
+///         Deploys authentic DrandQuicknetBeacon, Poseidon2CoordHasher, UltraHonk MoveVerifier,
+///         all core/world/combat contracts, Genesis Main Planet #1, and read-only GameLens.
 contract DeployAether is Script {
     DrandQuicknetBeacon public beacon;
     Poseidon2CoordHasher public coordHasher;
@@ -71,6 +73,7 @@ contract DeployAether is Script {
     GravityWaveRadar public radar;
     SnapshotCombat public combat;
     SessionKeyAccount public sessionAccount;
+    GameLens public gameLens;
 
     function run(address rewardPool) external {
         vm.startBroadcast();
@@ -107,11 +110,10 @@ contract DeployAether is Script {
         );
         shipModuleManager = new ShipModuleManager(
             address(fsm),
-            address(shipHullRegistry),
             address(ledger),
+            address(shipHullRegistry),
             address(fuel),
-            address(coordHasher),
-            address(planets)
+            address(tokens)
         );
         shipyard = new Shipyard(
             address(fsm),
@@ -141,6 +143,7 @@ contract DeployAether is Script {
         combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
         sessionAccount = new SessionKeyAccount();
 
+        // FSM & Radar & Modules
         fsm.setAuthorizedModule(address(exploration), true);
         fsm.setAuthorizedModule(address(docking), true);
         fsm.setAuthorizedModule(address(extractor), true);
@@ -150,13 +153,19 @@ contract DeployAether is Script {
         fsm.setAuthorizedModule(address(recipeEngine), true);
         fsm.setRadar(address(radar));
         radar.setShipModuleManager(address(shipModuleManager));
-        shipModuleManager.setGameConfig(address(gameConfig));
-        shipModuleManager.setPlanetDocking(address(docking));
+
+        shipModuleManager.setFleetRoster(address(roster));
+        shipModuleManager.setCoordHasher(address(coordHasher));
+        shipModuleManager.setPlanets(address(planets));
         ledger.setAuthorizedModule(address(shipModuleManager), true);
+        tokens.setOperator(address(shipModuleManager), true);
+        fuel.setMinter(address(shipModuleManager), true);
+
         ledger.setAuthorizedModule(address(recipeEngine), true);
         fuel.setMinter(address(recipeEngine), true);
         tokens.setOperator(address(recipeEngine), true);
 
+        // Docking, Infra, Facilities, Yield
         docking.setPlanets(address(planets));
         docking.setCargoLedger(address(ledger));
         docking.setGameConfig(address(gameConfig));
@@ -166,33 +175,40 @@ contract DeployAether is Script {
         docking.setFacilityRegistry(address(facilityRegistry));
         docking.setOuterStakingLimitsEnabled(true);
         tokens.setOperator(address(docking), true);
+        fuel.setMinter(address(docking), true);
         ledger.setAuthorizedModule(address(docking), true);
         facilityRegistry.setAuthorizedVeinConsumer(address(docking), true);
         yieldRegistry.setFacilityRegistry(address(facilityRegistry));
 
+        // Main Pool
         fsm.setAuthorizedModule(address(mainPool), true);
         fuel.setMinter(address(mainPool), true);
         ledger.setAuthorizedModule(address(mainPool), true);
         mainPool.setBoundOutputEnabled(true);
         mainPool.setTriSplitBoundEnabled(true);
 
+        // Extractor & FacilityRegistry
         extractor.setGameConfig(address(gameConfig));
         extractor.setResourceTokens(address(tokens));
         tokens.setOperator(address(extractor), true);
         tokens.setOperator(address(facilityRegistry), true);
+        fuel.setMinter(address(facilityRegistry), true);
         facilityRegistry.setGameConfig(address(gameConfig));
         facilityRegistry.setCargoLedger(address(ledger));
         ledger.setAuthorizedModule(address(facilityRegistry), true);
         facilityRegistry.setAuthorizedVeinConsumer(address(extractor), true);
         extractor.setFacilityRegistry(address(facilityRegistry));
 
+        // FSM & PioneerShip
         fsm.setFuelToken(address(fuel));
         fsm.setDirectionTokens(address(tokens));
         fsm.setGameConfig(address(gameConfig));
         fsm.setMoveVerifier(address(moveVerifier));
         fsm.setAuthorizedModule(address(pioneerShip), true);
+        fuel.setMinter(address(fsm), true);
         fuel.setMinter(address(pioneerShip), true);
 
+        // Roster, Shipyard, ShipRepair, Vault/RepairBay, Combat, Trade, Salvage
         roster.setAuthorizedModule(address(combat), true);
         roster.setAuthorizedModule(address(shipyard), true);
         roster.setGameConfig(address(gameConfig));
@@ -216,11 +232,14 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(combat), true);
         fsm.setAuthorizedModule(address(deepSpaceTrade), true);
         ledger.setAuthorizedModule(address(deepSpaceTrade), true);
+        fuel.setMinter(address(deepSpaceTrade), true);
         fsm.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setAuthorizedModule(address(derelictSalvage), true);
+        fuel.setMinter(address(derelictSalvage), true);
         derelictSalvage.setDecayEnabled(true);
         derelictSalvage.setShipHullRegistry(address(shipHullRegistry));
 
+        // CargoLedger, Exploration, Market, Planets, Infra
         ledger.setGameConfig(address(gameConfig));
         ledger.setResourceRegistry(address(resourceRegistry));
         ledger.setShipHullRegistry(address(shipHullRegistry));
@@ -233,6 +252,7 @@ contract DeployAether is Script {
         market.setCargoLedger(address(ledger));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
+        fuel.setMinter(address(ledger), true);
         fsm.setAuthorizedModule(address(ledger), true);
 
         tokens.setOperator(address(fsm), true);
@@ -247,6 +267,29 @@ contract DeployAether is Script {
         infra.setResourceRegistry(address(resourceRegistry));
         infra.setFacilityRegistry(address(facilityRegistry));
         infra.setAuthorizedMarket(address(market), true);
+
+        // Genesis Main Planet #1 (origin hub): Infra Lv.3 + Public so docking, refining, and main shipyard work immediately
+        uint256 mainPlanetId = planets.mintPlanet(planets.owner(), 0, 1, 129_600, 3);
+        infra.setInfraLevel(mainPlanetId, 3);
+        docking.setPublicPlanet(mainPlanetId, true);
+
+        // S-07 Read-only GameLens
+        gameLens = new GameLens(
+            GameLens.LensConfig({
+                fleetState: address(fsm),
+                fleetRoster: address(roster),
+                cargoLedger: address(ledger),
+                shipModuleManager: address(shipModuleManager),
+                planets: address(planets),
+                planetInfra: address(infra),
+                planetDocking: address(docking),
+                facilityRegistry: address(facilityRegistry),
+                planetVaultAndRepairBay: address(planetVaultAndRepairBay),
+                market: address(market),
+                fuel: address(fuel),
+                resourceTokens: address(tokens)
+            })
+        );
 
         vm.stopBroadcast();
     }
