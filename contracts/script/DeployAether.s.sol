@@ -12,6 +12,7 @@ import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
 import {ShipModuleManager} from "../src/core/ShipModuleManager.sol";
 import {RecipeEngine} from "../src/core/RecipeEngine.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
+import {ShipRepair} from "../src/core/ShipRepair.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -26,6 +27,7 @@ import {Extractor} from "../src/world/Extractor.sol";
 import {PlanetInfra} from "../src/world/PlanetInfra.sol";
 import {FacilityRegistry} from "../src/world/FacilityRegistry.sol";
 import {YieldRegistry} from "../src/world/YieldRegistry.sol";
+import {PlanetVaultAndRepairBay} from "../src/world/PlanetVaultAndRepairBay.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
@@ -46,6 +48,7 @@ contract DeployAether is Script {
     ShipModuleManager public shipModuleManager;
     RecipeEngine public recipeEngine;
     Shipyard public shipyard;
+    ShipRepair public shipRepair;
     FleetStateMachine public fsm;
     PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
@@ -61,6 +64,7 @@ contract DeployAether is Script {
     PlanetInfra public infra;
     FacilityRegistry public facilityRegistry;
     YieldRegistry public yieldRegistry;
+    PlanetVaultAndRepairBay public planetVaultAndRepairBay;
     OrderbookMarket public market;
     DeepSpaceTrade public deepSpaceTrade;
     DerelictSalvage public derelictSalvage;
@@ -94,6 +98,13 @@ contract DeployAether is Script {
         infra = new PlanetInfra(address(planets));
         facilityRegistry = new FacilityRegistry(address(planets), address(infra), address(fuel), address(tokens));
         yieldRegistry = new YieldRegistry();
+        planetVaultAndRepairBay = new PlanetVaultAndRepairBay(
+            address(planets),
+            address(infra),
+            address(fsm),
+            address(ledger),
+            address(tokens)
+        );
         shipModuleManager = new ShipModuleManager(
             address(fsm),
             address(shipHullRegistry),
@@ -108,6 +119,13 @@ contract DeployAether is Script {
             address(roster),
             address(ledger),
             address(gameConfig)
+        );
+        shipRepair = new ShipRepair(
+            address(fsm),
+            address(roster),
+            address(ledger),
+            address(fuel),
+            address(planets)
         );
         recipeEngine = new RecipeEngine(
             address(fsm),
@@ -184,6 +202,16 @@ contract DeployAether is Script {
         ledger.setFleetRoster(address(roster));
         ledger.setAuthorizedModule(address(shipyard), true);
         fsm.setAuthorizedModule(address(shipyard), true);
+        fsm.setAuthorizedModule(address(shipRepair), true);
+        fsm.setAuthorizedModule(address(planetVaultAndRepairBay), true);
+        roster.setAuthorizedModule(address(shipRepair), true);
+        ledger.setAuthorizedModule(address(shipRepair), true);
+        ledger.setAuthorizedModule(address(planetVaultAndRepairBay), true);
+        tokens.setOperator(address(planetVaultAndRepairBay), true);
+        planetVaultAndRepairBay.setShipModuleManager(address(shipModuleManager));
+        shipyard.setRepairBayProvider(address(planetVaultAndRepairBay));
+        shipRepair.setRepairBayProvider(address(planetVaultAndRepairBay));
+        combat.setPlanetDocking(address(docking));
         ledger.setAuthorizedModule(address(extractor), true);
         ledger.setAuthorizedModule(address(combat), true);
         fsm.setAuthorizedModule(address(deepSpaceTrade), true);

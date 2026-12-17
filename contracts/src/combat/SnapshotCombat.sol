@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {IFleetRoster} from "../interfaces/IFleetRoster.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {CombatMath} from "../libraries/CombatMath.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 
+interface ICombatRosterExtended {
+    function hasCrippledShip(uint256 fleetId) external view returns (bool);
+    function writeBackCombatHp(uint256 fleetId, uint256[] calldata newHps) external;
+}
+
+interface IOuterMinerStatusReader {
+    function harvestSessions(uint256 fleetId)
+        external
+        view
+        returns (uint256 planetId, uint64 startedAt, uint64 lastClaimAt, bool active);
+}
+
 /// @title SnapshotCombat
-/// @notice Two-phase snapshot & LootLocked combat contract (T-302).
-///         - Locks both attacker & defender rosters in IFleetRoster at initiateCombatLock (no mid-battle mutation)
-///         - Supports unequal fleet sizes (min(attLen, defLen) paired duels; unopposed attacker ships survive intact)
-contract SnapshotCombat {
+/// @notice Two-phase snapshot & LootLocked combat contract (T-302, S-06).
+///         - Reads authentic `FleetRoster` `ShipUnit[]` (hull/HP/Shield/Atk & shipClass 1.4x RPS counter).
+///         - Writes back post-battle residual HP & crippled state (HP <= 20%) to both attacker & defender rosters.
+///         - Blocks fleets containing any crippled ship (HP <= 20%) or actively dispatched outer-planet miners from engaging.
+///         - Strictly excludes account-bound assets (`boundBalance`) from defeated loot snapshots.
+contract SnapshotCombat is Ownable {
     uint64 public constant REVEAL_WINDOW_BLOCKS = 100;
     uint64 public constant CLAIM_DELAY_BLOCKS = 2;
     uint64 public constant CLAIM_DEADLINE_BLOCKS = 200;
@@ -20,6 +35,8 @@ contract SnapshotCombat {
     IFleetRoster public immutable fleetRoster;
     ICargoLedger public immutable cargoLedger;
     FuelToken public immutable fuel;
+
+    IOuterMinerStatusReader public planetDocking;
 
     struct Battle {
         uint256 attackerFleetId;
@@ -46,17 +63,24 @@ contract SnapshotCombat {
     error AlreadyRevealedOrSettled();
     error UnauthorizedBattleCaller();
     error FleetInTransitImmune(uint256 fleetId);
+    error CrippledShipCannotEngage(uint256 fleetId);
+    error DispatchedMinerCannotEngage(uint256 fleetId);
 
     event BattleLocked(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event BattleRevealed(uint256 indexed battleId, uint256 lootRatioBps, uint256 snapshotSlots);
+    event CombatHpWrittenBack(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event LootClaimed(uint256 indexed battleId, address indexed claimer);
     event CargoUnlockedOnTimeout(uint256 indexed battleId);
 
-    constructor(address _fleetState, address _fleetRoster, address _cargoLedger, address _fuel) {
+    constructor(address _fleetState, address _fleetRoster, address _cargoLedger, address _fuel) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
         fleetRoster = IFleetRoster(_fleetRoster);
         cargoLedger = ICargoLedger(_cargoLedger);
         fuel = FuelToken(_fuel);
+    }
+
+    function setPlanetDocking(address _planetDocking) external onlyOwner {
+        planetDocking = IOuterMinerStatusReader(_planetDocking);
     }
 
     function initiateCombatLock(
@@ -70,9 +94,16 @@ contract SnapshotCombat {
         if (att.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(attackerFleetId);
         if (def.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(defenderFleetId);
 
-        // Ensure both fleets have valid non-empty rosters and freeze them for combat duration
+        // S-06: Block actively dispatched outer-planet miners from engaging in combat
+        if (_isDispatchedMiner(attackerFleetId)) revert DispatchedMinerCannotEngage(attackerFleetId);
+
+        // Ensure both fleets have valid non-empty rosters and attacker has zero crippled ships (HP <= 20%)
         fleetRoster.getFleetRoster(attackerFleetId);
         fleetRoster.getFleetRoster(defenderFleetId);
+        if (ICombatRosterExtended(address(fleetRoster)).hasCrippledShip(attackerFleetId)) {
+            revert CrippledShipCannotEngage(attackerFleetId);
+        }
+
         fleetRoster.setCombatLock(attackerFleetId, true);
         fleetRoster.setCombatLock(defenderFleetId, true);
 
@@ -92,7 +123,8 @@ contract SnapshotCombat {
         emit BattleLocked(battleId, attackerFleetId, defenderFleetId);
     }
 
-    /// @notice 100-block revealOrder supporting unequal fleet sizes (attLen != defLen).
+    /// @notice 100-block revealOrder supporting unequal fleet sizes (attLen != defLen),
+    ///         authentic FleetRoster ShipUnit[] 1.4x RPS counter math, and post-battle residual HP writeback (S-06).
     function revealOrder(
         uint256 battleId,
         uint8[] calldata orderIndices,
@@ -114,30 +146,13 @@ contract SnapshotCombat {
             revert InvalidOrderPermutation();
         }
 
-        uint256 mask = 0;
-        for (uint256 i = 0; i < attLen; ++i) {
-            uint8 idx = orderIndices[i];
-            if (idx >= attLen) revert InvalidOrderPermutation();
-            uint256 bit = 1 << idx;
-            if ((mask & bit) != 0) revert InvalidOrderPermutation();
-            mask |= bit;
-        }
+        _validatePermutation(orderIndices, attLen);
 
         fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.InBattle);
         fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.InBattle);
 
-        CombatMath.ShipUnit[] memory attRemaining = new CombatMath.ShipUnit[](attLen);
-        uint256 pairs = attLen < defLen ? attLen : defLen;
-        for (uint256 i = 0; i < pairs; ++i) {
-            (CombatMath.ShipUnit memory aOut,) = CombatMath.resolveDuelPair(attackers[orderIndices[i]], defenders[i]);
-            attRemaining[i] = aOut;
-        }
-        // Unopposed extra attacker ships survive intact
-        for (uint256 i = pairs; i < attLen; ++i) {
-            attRemaining[i] = attackers[orderIndices[i]];
-        }
-
-        uint256 xBps = CombatMath.hpWeightedBps(attRemaining);
+        uint256 xBps = _resolveAndWriteBack(b.attackerFleetId, b.defenderFleetId, attackers, defenders, orderIndices);
+        emit CombatHpWrittenBack(battleId, b.attackerFleetId, b.defenderFleetId);
         b.lootRatioBps = xBps;
 
         (uint16[] memory rIds, uint256[] memory amts) = cargoLedger.getFleetCargoSnapshot(b.defenderFleetId);
@@ -183,21 +198,73 @@ contract SnapshotCombat {
         emit CargoUnlockedOnTimeout(battleId);
     }
 
-    function _unlockBattle(Battle storage b) internal {
-        cargoLedger.setLootLocked(b.defenderFleetId, false);
-        fleetRoster.setCombatLock(b.attackerFleetId, false);
-        fleetRoster.setCombatLock(b.defenderFleetId, false);
-        fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.IdleExposed);
-        fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.IdleExposed);
-    }
-
     function canEngageCombat(uint256 attackerFleetId, uint256 defenderFleetId) external view returns (bool) {
         IFleetState.FleetState attState = fleetState.getFleetState(attackerFleetId);
         IFleetState.FleetState defState = fleetState.getFleetState(defenderFleetId);
         if (attState == IFleetState.FleetState.InTransit || defState == IFleetState.FleetState.InTransit) {
             return false;
         }
+        if (_isDispatchedMiner(attackerFleetId)) return false;
+        if (ICombatRosterExtended(address(fleetRoster)).hasCrippledShip(attackerFleetId)) return false;
         return fleetState.isTransitionAllowed(attState, IFleetState.FleetState.CombatLocked)
             && fleetState.isTransitionAllowed(defState, IFleetState.FleetState.CombatLocked);
+    }
+
+    function _resolveAndWriteBack(
+        uint256 attackerFleetId,
+        uint256 defenderFleetId,
+        CombatMath.ShipUnit[] memory attackers,
+        CombatMath.ShipUnit[] memory defenders,
+        uint8[] calldata orderIndices
+    ) internal returns (uint256 xBps) {
+        CombatMath.ShipUnit[] memory attRemaining = new CombatMath.ShipUnit[](attackers.length);
+        uint256[] memory attNewHps = new uint256[](attackers.length);
+        uint256[] memory defNewHps = new uint256[](defenders.length);
+
+        uint256 pairs = attackers.length < defenders.length ? attackers.length : defenders.length;
+        for (uint256 i = 0; i < pairs; ++i) {
+            (CombatMath.ShipUnit memory aOut, CombatMath.ShipUnit memory dOut) =
+                CombatMath.resolveDuelPair(attackers[orderIndices[i]], defenders[i]);
+            attRemaining[i] = aOut;
+            attNewHps[orderIndices[i]] = aOut.hp;
+            defNewHps[i] = dOut.hp;
+        }
+        for (uint256 i = pairs; i < attackers.length; ++i) {
+            attRemaining[i] = attackers[orderIndices[i]];
+            attNewHps[orderIndices[i]] = attackers[orderIndices[i]].hp;
+        }
+        for (uint256 i = pairs; i < defenders.length; ++i) {
+            defNewHps[i] = defenders[i].hp;
+        }
+
+        ICombatRosterExtended(address(fleetRoster)).writeBackCombatHp(attackerFleetId, attNewHps);
+        ICombatRosterExtended(address(fleetRoster)).writeBackCombatHp(defenderFleetId, defNewHps);
+
+        xBps = CombatMath.hpWeightedBps(attRemaining);
+    }
+
+    function _validatePermutation(uint8[] calldata orderIndices, uint256 attLen) internal pure {
+        uint256 mask = 0;
+        for (uint256 i = 0; i < attLen; ++i) {
+            uint8 idx = orderIndices[i];
+            if (idx >= attLen) revert InvalidOrderPermutation();
+            uint256 bit = 1 << idx;
+            if ((mask & bit) != 0) revert InvalidOrderPermutation();
+            mask |= bit;
+        }
+    }
+
+    function _isDispatchedMiner(uint256 fleetId) internal view returns (bool) {
+        if (address(planetDocking) == address(0)) return false;
+        (,,, bool active) = planetDocking.harvestSessions(fleetId);
+        return active;
+    }
+
+    function _unlockBattle(Battle storage b) internal {
+        cargoLedger.setLootLocked(b.defenderFleetId, false);
+        fleetRoster.setCombatLock(b.attackerFleetId, false);
+        fleetRoster.setCombatLock(b.defenderFleetId, false);
+        fleetState.transitionState(b.attackerFleetId, IFleetState.FleetState.IdleExposed);
+        fleetState.transitionState(b.defenderFleetId, IFleetState.FleetState.IdleExposed);
     }
 }

@@ -196,6 +196,19 @@ contract PlanetInfra is Ownable {
         return commSlotCapForLevel(infraLevel[planetId]);
     }
 
+    /// @notice S-05a auxiliary facility slot cap by Infra Lv.0-3: [0, 1, 2, 3] (strictly isolated from comm/extract).
+    function auxSlotCapForLevel(uint8 level) public pure returns (uint8) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        if (level == 0) return 0;
+        if (level == 1) return 1;
+        if (level == 2) return 2;
+        return 3;
+    }
+
+    function getAuxSlotCap(uint256 planetId) external view returns (uint8) {
+        return auxSlotCapForLevel(infraLevel[planetId]);
+    }
+
     function getExtractSlotCap(uint256 planetId) external view returns (uint8) {
         return extractSlotCapForLevel(infraLevel[planetId]);
     }

@@ -188,6 +188,63 @@ contract FleetRoster is IFleetRoster, Ownable {
         return _rosters[fleetId].length;
     }
 
+    /// @notice R-07: Updates a single ship's HP (e.g. after repair) when fleet is not combat-locked.
+    function setShipHp(uint256 fleetId, uint256 shipIndex, uint256 newHp) external {
+        if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        uint256 maxHp = _rosters[fleetId][shipIndex].maxHp;
+        _rosters[fleetId][shipIndex].hp = newHp > maxHp ? maxHp : newHp;
+    }
+
+    /// @notice S-06: Writes back post-battle residual HP for all ships in `fleetId` (callable by authorized combat module).
+    function writeBackCombatHp(uint256 fleetId, uint256[] calldata newHps) external {
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[fleetId].length;
+        if (newHps.length != len) revert InvalidShipIndex(fleetId, newHps.length, len);
+        for (uint256 i = 0; i < len; ++i) {
+            uint256 maxHp = _rosters[fleetId][i].maxHp;
+            _rosters[fleetId][i].hp = newHps[i] > maxHp ? maxHp : newHps[i];
+        }
+    }
+
+    /// @notice S-06/R-07: Returns true if the ship at `shipIndex` is crippled (HP <= 20% of maxHp).
+    function isShipCrippled(uint256 fleetId, uint256 shipIndex) public view returns (bool) {
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        CombatMath.ShipUnit storage u = _rosters[fleetId][shipIndex];
+        if (u.maxHp == 0) return false;
+        return u.hp * 100 <= u.maxHp * 20;
+    }
+
+    /// @notice S-06: Returns true if ANY ship in `fleetId`'s roster is crippled (HP <= 20% of maxHp).
+    function hasCrippledShip(uint256 fleetId) external view returns (bool) {
+        uint256 len = _rosters[fleetId].length;
+        for (uint256 i = 0; i < len; ++i) {
+            CombatMath.ShipUnit storage u = _rosters[fleetId][i];
+            if (u.maxHp > 0 && u.hp * 100 <= u.maxHp * 20) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function getShipUnitAndHull(uint256 fleetId, uint256 shipIndex)
+        external
+        view
+        returns (CombatMath.ShipUnit memory unit, uint16 hullModelId)
+    {
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        unit = _rosters[fleetId][shipIndex];
+        hullModelId = _rosterHullModels[fleetId][shipIndex];
+    }
+
     function getFleetHullModels(uint256 fleetId) external view returns (uint16[] memory) {
         return _rosterHullModels[fleetId];
     }
