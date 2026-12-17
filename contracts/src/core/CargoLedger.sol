@@ -62,6 +62,11 @@ contract CargoLedger is ICargoLedger, Ownable {
     // Strictly excluded from fleetCargo loot snapshots, salvage pools, transfers, orders, fake trades, governance, and treasury.
     mapping(address => mapping(uint16 => uint256)) public boundBalance;
 
+    // S-11e: Parameterized storage decay switch (default OFF)
+    bool public storageDecayEnabled = false;
+    uint256 public storageDecayBpsPerDay = 100; // 1% / day when enabled
+    mapping(uint256 => mapping(uint16 => uint64)) public lastCargoDecayAt;
+
     event GameConfigUpdated(address indexed gameConfig);
     event FuelTokenUpdated(address indexed fuelToken);
     event CoordHasherUpdated(address indexed coordHasher);
@@ -75,6 +80,8 @@ contract CargoLedger is ICargoLedger, Ownable {
     event BoundAssetDebited(address indexed user, uint16 indexed assetId, uint256 amount);
     event BoundPriorityConsumed(address indexed user, uint16 indexed assetId, uint256 usedBound, uint256 usedUnbound);
     event FleetCargoTransferred(uint256 indexed fromFleetId, uint256 indexed toFleetId, uint32 indexed sectorId, uint16 resourceId, uint256 amount);
+    event StorageDecayParamsUpdated(bool enabled, uint256 bpsPerDay);
+    event StorageDecaySettled(uint256 indexed fleetId, uint16 indexed resourceId, uint256 decayedAmount);
     event BoundAssetTransferredAtMainPlanet(
         address indexed from,
         address indexed to,
@@ -571,6 +578,47 @@ contract CargoLedger is ICargoLedger, Ownable {
                 ids.pop();
                 break;
             }
+        }
+    }
+
+    /// @notice S-11e: Owner configures storage decay switch (default OFF) & daily decay rate in bps (<= 10_000).
+    function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
+        require(bpsPerDay <= 10_000, "invalid decay bps");
+        storageDecayEnabled = enabled;
+        storageDecayBpsPerDay = bpsPerDay;
+        emit StorageDecayParamsUpdated(enabled, bpsPerDay);
+    }
+
+    /// @notice S-11e: Stamps initial decay clock for a cargo slot (called when enabling or tracking storage decay).
+    function touchStorageDecayTimestamp(uint256 fleetId, uint16 resourceId) external onlyAuthorized {
+        lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+    }
+
+    /// @notice S-11e: Pure view of pending cargo decay; always 0 when `storageDecayEnabled == false`.
+    function pendingStorageDecay(uint256 fleetId, uint16 resourceId) public view returns (uint256) {
+        if (!storageDecayEnabled || storageDecayBpsPerDay == 0) return 0;
+        uint256 bal = _fleetCargo[fleetId][resourceId];
+        if (bal == 0) return 0;
+        uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];
+        if (lastTs == 0 || block.timestamp <= lastTs) return 0;
+        uint256 elapsed = block.timestamp - uint256(lastTs);
+        uint256 decayed = (bal * storageDecayBpsPerDay * elapsed) / (10_000 * 1 days);
+        return decayed > bal ? bal : decayed;
+    }
+
+    /// @notice S-11e: Settles accrued storage decay on a cargo slot (no-op when `storageDecayEnabled == false`).
+    function settleStorageDecay(uint256 fleetId, uint16 resourceId) external returns (uint256 decayed) {
+        if (!storageDecayEnabled) return 0;
+        uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];
+        if (lastTs == 0) {
+            lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+            return 0;
+        }
+        decayed = pendingStorageDecay(fleetId, resourceId);
+        lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+        if (decayed > 0) {
+            _debit(fleetId, resourceId, decayed);
+            emit StorageDecaySettled(fleetId, resourceId, decayed);
         }
     }
 }

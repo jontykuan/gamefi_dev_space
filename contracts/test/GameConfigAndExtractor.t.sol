@@ -35,7 +35,7 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(c.starterFuelGrant, 100e18);
         assertEq(c.pioneerMintCost, 20e18);
         assertEq(c.fleetBuildFuelCost, 150e18);
-        assertEq(c.halfLifeBlocks, 1_296_000);
+        assertEq(c.halfLifeBlocks, 604_800);
         assertEq(c.commRadius, 100);
         assertEq(c.dailyQuotas[0], 0);
         assertEq(c.dailyQuotas[1], 1_000);

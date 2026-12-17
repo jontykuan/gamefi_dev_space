@@ -36,7 +36,9 @@ contract FleetStateMachine is IFleetState, Ownable {
     /// @notice Linear FUEL cost per Euclidean distance unit (S-09a: 0.1 FUEL/unit).
     uint256 public constant FUEL_COST_PER_UNIT = 1e17;
     /// @notice Default hover FUEL burn per hour in deep space (S-09a: 1 FUEL/hour).
-    uint256 public constant DEFAULT_HOVER_FUEL_PER_HOUR = 1e18;
+    uint256 public constant DEFAULT_HOVER_FUEL_PER_HOUR = 3e18; // S-11e: 3x floor (3 FUEL/hr)
+    uint256 public constant SCALE_TIER1_MAX_SHIPS = 3; // 1-3 ships: 1.0x
+    uint256 public constant SCALE_TIER2_MAX_SHIPS = 7; // 4-7 ships: 1.5x; 8-10 ships: 2.5x
     uint256 public constant BPS_DENOMINATOR = 10_000;
     /// @notice Axis token burn per axis displacement unit (0.01 axis token/unit, PRD §2.2).
     uint256 public constant AXIS_COST_PER_UNIT = 1e16;
@@ -56,6 +58,8 @@ contract FleetStateMachine is IFleetState, Ownable {
     uint256 public moveFuelPerUnit = FUEL_COST_PER_UNIT;
     /// @notice S-09a: configurable hover fuel per hour (default 1 FUEL = 1e18).
     uint256 public hoverFuelPerHour = DEFAULT_HOVER_FUEL_PER_HOUR;
+    uint256 public fleetScaleMidBps = 15_000; // 4-7 ships: 1.5x
+    uint256 public fleetScaleHighBps = 25_000; // 8-10 ships: 2.5x
     address public fleetRoster;
     address public shipHullRegistry;
 
@@ -136,6 +140,25 @@ contract FleetStateMachine is IFleetState, Ownable {
     function setHoverFuelPerHour(uint256 newRate) external onlyOwner {
         hoverFuelPerHour = newRate;
         emit HoverFuelPerHourUpdated(newRate);
+    }
+
+    function setFleetScaleMaintenanceBps(uint256 midBps, uint256 highBps) external onlyOwner {
+        require(midBps >= BPS_DENOMINATOR && highBps >= midBps, "invalid scale bps");
+        fleetScaleMidBps = midBps;
+        fleetScaleHighBps = highBps;
+    }
+
+    function getFleetShipCount(uint256 fleetId) public view returns (uint256) {
+        if (fleetRoster == address(0)) return 1;
+        uint16[] memory hullModels = IFleetRosterFuelReader(fleetRoster).getFleetHullModels(fleetId);
+        return hullModels.length > 0 ? hullModels.length : 1;
+    }
+
+    function getFleetScaleMaintenanceBps(uint256 fleetId) public view returns (uint256) {
+        uint256 ships = getFleetShipCount(fleetId);
+        if (ships <= SCALE_TIER1_MAX_SHIPS) return BPS_DENOMINATOR;
+        if (ships <= SCALE_TIER2_MAX_SHIPS) return fleetScaleMidBps;
+        return fleetScaleHighBps;
     }
 
     function setFuelBurnProviders(address _fleetRoster, address _shipHullRegistry) external onlyOwner {
@@ -264,7 +287,8 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (lastTs == 0 || block.timestamp <= lastTs || hoverFuelPerHour == 0) return 0;
         uint256 elapsed = block.timestamp - uint256(lastTs);
         uint256 bps = getFleetFuelBurnBps(fleetId);
-        return Math.mulDiv(hoverFuelPerHour * elapsed, bps, 1 hours * BPS_DENOMINATOR);
+        uint256 baseHover = Math.mulDiv(hoverFuelPerHour * elapsed, bps, 1 hours * BPS_DENOMINATOR);
+        return Math.mulDiv(baseHover, getFleetScaleMaintenanceBps(fleetId), BPS_DENOMINATOR);
     }
 
     /// @notice S-09a: Lazily settles hover FUEL burn for `fleetId`.

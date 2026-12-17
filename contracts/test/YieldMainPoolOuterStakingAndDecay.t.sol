@@ -187,6 +187,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
     }
 
     function testFuzz_R06_MainPoolTriSplitNoOverflow(uint64 elapsedSeconds, uint32 ageBlocks) public {
+        mainPool.setHardAgeCutoffEnabled(false);
         elapsedSeconds = uint64(bound(elapsedSeconds, 1, 365 days * 10));
         ageBlocks = uint32(bound(ageBlocks, 0, 50_000_000));
 

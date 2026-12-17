@@ -73,7 +73,7 @@ contract S09aFuelBurnHoverTest is Test {
 
         // Hover 2 hours in deep space
         vm.warp(block.timestamp + 2 hours);
-        uint256 expected = (2e18 * 10_500) / 10_000; // 2.1 FUEL
+        uint256 expected = (6e18 * 10_500) / 10_000; // S-11e 3x hover: 6.3 FUEL
         assertEq(fsm.pendingHoverFuel(fleetId), expected);
 
         uint256 before = fuel.balanceOf(alice);
@@ -90,7 +90,7 @@ contract S09aFuelBurnHoverTest is Test {
         assertEq(fuel.balanceOf(alice), 5e17);
 
         vm.warp(block.timestamp + 5 hours);
-        uint256 owed = (5e18 * 10_500) / 10_000;
+        uint256 owed = (15e18 * 10_500) / 10_000;
         (burned, shortfall) = fsm.settleHoverFuel(fleetId);
         assertEq(burned, 5e17);
         assertEq(shortfall, owed - 5e17);
@@ -127,7 +127,7 @@ contract S09aFuelBurnHoverTest is Test {
 
         // After 1 hour idle in deep space post-arrival, burns exactly 1 FUEL
         vm.warp(block.timestamp + 1 hours);
-        assertEq(fsm.pendingHoverFuel(fleetId), 1e18);
+        assertEq(fsm.pendingHoverFuel(fleetId), 3e18);
     }
 
     function test_S09a_AdversarialNonOwnerCannotMutateBurnRates() public {

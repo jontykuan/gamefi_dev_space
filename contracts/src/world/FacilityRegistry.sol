@@ -49,6 +49,8 @@ contract FacilityRegistry is Ownable {
     uint64 public constant MAINT_PERIOD = 24 hours;
     uint256 public constant CLAIM_FEE_SILICON_BPS = 200; // ceil(2%) Silicon Iron on claim
     uint256 public constant CLAIM_FEE_FUEL_BPS = 50; // ceil(0.5%) FUEL on claim
+    /// @notice S-11e: Parameterized maintenance multiplier in bps (30_000 = 3.0x floor -> 15 Silicon + 30 FUEL / 24h).
+    uint256 public maintenanceMultiplierBps = 30_000;
 
     struct FacilityDef {
         uint8 facilityType;
@@ -268,12 +270,17 @@ contract FacilityRegistry is Ownable {
         active = inst.active;
         paidUntil = maintenancePaidUntil[instanceId];
         delinquent = active && paidUntil != 0 && block.timestamp > paidUntil;
-        dailySiliconCost = MAINT_SILICON_PER_DAY;
-        dailyFuelCost = MAINT_FUEL_PER_DAY;
+        dailySiliconCost = (MAINT_SILICON_PER_DAY * maintenanceMultiplierBps) / BPS_DENOMINATOR;
+        dailyFuelCost = (MAINT_FUEL_PER_DAY * maintenanceMultiplierBps) / BPS_DENOMINATOR;
     }
 
     /// @notice S-09f: Pays base maintenance (5 Silicon Iron + 10 FUEL per 24h) to extend or resume production.
     ///         Delinquent facilities pause production without being demolished; paying resumes from `block.timestamp`.
+    function setMaintenanceMultiplierBps(uint256 nextMultiplierBps) external onlyOwner {
+        require(nextMultiplierBps >= 30_000, "S-11e: maintenance multiplier floor is 3x (30_000 bps)");
+        maintenanceMultiplierBps = nextMultiplierBps;
+    }
+
     function payMaintenance(uint256 instanceId, uint256 numDays) external {
         if (numDays == 0) revert InvalidMaintenanceDays();
         ExtractorInstance storage inst = _instances[instanceId];
@@ -282,8 +289,8 @@ contract FacilityRegistry is Ownable {
             revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
         }
 
-        uint256 siliconCost = numDays * MAINT_SILICON_PER_DAY;
-        uint256 fuelCost = numDays * MAINT_FUEL_PER_DAY;
+        uint256 siliconCost = numDays * ((MAINT_SILICON_PER_DAY * maintenanceMultiplierBps) / BPS_DENOMINATOR);
+        uint256 fuelCost = numDays * ((MAINT_FUEL_PER_DAY * maintenanceMultiplierBps) / BPS_DENOMINATOR);
         _burnResourceBoundFirst(msg.sender, RES_SILICON, siliconCost);
         _burnFuelBoundFirst(msg.sender, fuelCost);
 

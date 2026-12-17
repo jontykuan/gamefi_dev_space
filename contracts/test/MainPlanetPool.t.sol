@@ -90,11 +90,11 @@ contract MainPlanetPoolTest is Test {
         assertEq(pool.getCurrentMainPoolRate(alice), 18e18);
 
         // Fast-forward 1 half-life (1,296,000 blocks) -> 18e18 * H / 2H = 9e18 / hr
-        vm.roll(block.number + 1_296_000);
+        vm.roll(block.number + 604_800);
         assertEq(pool.getCurrentMainPoolRate(alice), 9e18);
 
         // Fast-forward another half-life (total 2H) -> 18e18 * H / 3H = 6e18 / hr
-        vm.roll(block.number + 1_296_000);
+        vm.roll(block.number + 604_800);
         assertEq(pool.getCurrentMainPoolRate(alice), 6e18);
 
         // Claim after 10 hours at 6e18/hr -> 60e18 FUEL minted & deducted from pool
@@ -102,11 +102,11 @@ contract MainPlanetPoolTest is Test {
         uint256 reserveBefore = pool.currentPoolReserve();
         assertEq(reserveBefore, 10_000_000e18);
 
-        uint256 fuelBefore = fuel.balanceOf(alice);
+        uint256 boundBefore = ledger.getBoundBalance(alice, 0);
         vm.prank(alice);
         uint256 claimed = pool.claimMainPoolReward();
         assertEq(claimed, 60e18);
-        assertEq(fuel.balanceOf(alice) - fuelBefore, 60e18);
+        assertEq(ledger.getBoundBalance(alice, 0) - boundBefore, 60e18);
         assertEq(pool.poolReserve(), 10_000_000e18 - 60e18);
 
         // S-10a: 1 active miner * 18/hr * 0.5x (>80% water) = 9e18/hr -> +90e18 over 10h, capped at 10,000,000e18
@@ -132,7 +132,7 @@ contract MainPlanetPoolTest is Test {
         vm.stopPrank();
 
         // Advance 1 half-life & 5 hours so rate decays to 9e18/hr and unclaimed reward accrues
-        vm.roll(block.number + 1_296_000);
+        vm.roll(block.number + 604_800);
         vm.warp(block.timestamp + 5 hours);
         assertEq(pool.getCurrentMainPoolRate(alice), 9e18);
         assertEq(pool.pendingMainPoolReward(alice), 45e18);

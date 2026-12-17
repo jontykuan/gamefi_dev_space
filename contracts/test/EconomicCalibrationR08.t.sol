@@ -165,6 +165,8 @@ contract EconomicCalibrationR08Test is Test {
     /// @notice DoD: MainPlanetPool accrues ONLY while Pioneer fleet is docked at Main Planet;
     ///         outer-planet stay does NOT accrue, brief return cannot claim away time, and a 2nd ship at Main Planet cannot proxy-claim.
     function test_R08_MainPoolDockingCheckAndOuterPlanetNonAccrual() public {
+        vm.prank(mainPool.owner());
+        mainPool.setNewbieOrbitEnabled(false);
         vm.startPrank(alice);
         pioneerShip.claimStarterPack();
         (, uint256 fPioneer) = pioneerShip.mintPioneerShip(0, keccak256("alice_pioneer_r08"));

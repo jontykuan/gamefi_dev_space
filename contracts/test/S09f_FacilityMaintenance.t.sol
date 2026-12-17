@@ -51,8 +51,8 @@ contract S09f_FacilityMaintenanceTest is Test {
         assertTrue(active);
         assertFalse(delinquent);
         assertEq(paidUntil, uint64(block.timestamp + 24 hours));
-        assertEq(dailySil, 5);
-        assertEq(dailyFuel, 10e18);
+        assertEq(dailySil, 15);
+        assertEq(dailyFuel, 30e18);
 
         // Warp 24h -> produces 24 * 90 = 2160; warp another 48h (total 72h, delinquent for 48h)
         vm.warp(block.timestamp + 72 hours);
@@ -71,8 +71,8 @@ contract S09f_FacilityMaintenanceTest is Test {
         facilities.payMaintenance(instId, 1);
 
         // Owner pays 2 days maintenance: 10 Silicon Iron + 20 FUEL
-        tokens.mint(owner, 1, 10);
-        fuel.mint(owner, 20e18);
+        tokens.mint(owner, 1, 30);
+        fuel.mint(owner, 60e18);
         vm.prank(owner);
         facilities.payMaintenance(instId, 2);
 

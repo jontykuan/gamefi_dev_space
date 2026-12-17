@@ -66,6 +66,7 @@ contract S09c1MainPoolTradableAndCommTest is Test {
         vm.stopPrank();
         fsm.setDockedPlanet(fId, 1);
 
+        pool.setNewbieOrbitEnabled(false);
         vm.prank(alice);
         pool.startMining(fId);
 

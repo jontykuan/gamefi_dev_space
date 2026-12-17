@@ -46,7 +46,7 @@ contract GameConfig is Ownable {
             starterFuelGrant: 100e18,
             pioneerMintCost: 20e18,
             fleetBuildFuelCost: 150e18,
-            halfLifeBlocks: 1_296_000,
+            halfLifeBlocks: 604_800, // S-11a: compressed to 14 days (14-21d window at Base 2s/block)
             commRadius: 100,
             dailyQuotas: [uint256(0), 1_000, 5_000, 25_000],
             fakeTradeCost: 10e18,

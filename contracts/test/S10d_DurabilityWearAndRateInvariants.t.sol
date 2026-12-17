@@ -105,7 +105,7 @@ contract S10d_DurabilityWearAndRateInvariantsTest is Test {
     function test_S10d_MaintenanceAndHoverRatesUnchanged() public {
         FacilityRegistry fr = new FacilityRegistry(address(0), address(0), address(0), address(0));
         // Requirement 4: Maintenance & hover fuel rates remain strictly at their S-09 values
-        assertEq(fsm.hoverFuelPerHour(), 1e18);
+        assertEq(fsm.hoverFuelPerHour(), 3e18);
         assertEq(fsm.moveFuelPerUnit(), 1e17);
         assertEq(fr.MAINT_SILICON_PER_DAY(), 5);
         assertEq(fr.MAINT_FUEL_PER_DAY(), 10e18);

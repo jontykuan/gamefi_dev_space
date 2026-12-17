@@ -57,6 +57,13 @@ contract PlanetDocking is Ownable {
         bool pendingMerge;
     }
 
+    struct RollingDockWindow {
+        uint64 windowStartAt;
+        uint64 lastUndockAt;
+        uint256 accumulatedSeconds;
+        uint256 settledOvertimeSeconds;
+    }
+
     uint256 public constant IDLE_EVICTION_AGE = 7 days;
     uint256 public constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint64 public constant ORBITAL_SAFE_IMMUNITY = 24 hours;
@@ -114,6 +121,14 @@ contract PlanetDocking is Ownable {
     mapping(uint256 => uint256) public fleetMiningShips;
     // planetId => optional custom ship-count harvest slot cap (defaults to berthCapForPlanet when 0)
     mapping(uint256 => uint256) public planetHarvestShipSlotCap;
+
+    // S-11b: 14-day rolling window progressive docking fee (>7d triggers progressive FUEL fee; requires 24h undocked to reset)
+    bool public rollingDockFeeEnabled = true;
+    uint256 public rollingWindowDuration = 14 days;
+    uint256 public rollingFreeDuration = 7 days;
+    uint256 public rollingResetUndockDuration = 24 hours;
+    uint256 public rollingBaseFeePerHour = 1e18;
+    mapping(uint256 => RollingDockWindow) private _rollingWindows;
 
     error UnauthorizedFleetOwner();
     error AlreadyDocked(uint256 fleetId, uint256 planetId);
@@ -198,6 +213,11 @@ contract PlanetDocking is Ownable {
     event PlanetHarvestSlotCapUpdated(uint256 indexed planetId, uint256 newSlotCap);
     event OwnerPriorityYieldClaimed(
         uint256 indexed planetId, address indexed owner, uint16 resourceId, uint256 amount
+    );
+    event RollingDockFeeSettled(uint256 indexed fleetId, address indexed owner, uint256 overtimeSeconds, uint256 feePaid);
+    event RollingDockWindowReset(uint256 indexed fleetId, uint64 resetAt);
+    event RollingDockFeeParamsUpdated(
+        bool enabled, uint256 windowDuration, uint256 freeDuration, uint256 resetUndockDuration, uint256 baseFeePerHour
     );
 
     constructor(address _fleetState, uint256 _maxBerthsPerPlanet) Ownable(msg.sender) {
@@ -324,6 +344,84 @@ contract PlanetDocking is Ownable {
 
     function setMaxDispatchedMiners(uint8 maxMiners) external onlyOwner {
         maxDispatchedMiners = maxMiners;
+    }
+
+    function setRollingDockFeeParams(
+        bool enabled,
+        uint256 windowDuration,
+        uint256 freeDuration,
+        uint256 resetUndockDuration,
+        uint256 baseFeePerHour
+    ) external onlyOwner {
+        rollingDockFeeEnabled = enabled;
+        rollingWindowDuration = windowDuration;
+        rollingFreeDuration = freeDuration;
+        rollingResetUndockDuration = resetUndockDuration;
+        rollingBaseFeePerHour = baseFeePerHour;
+        emit RollingDockFeeParamsUpdated(enabled, windowDuration, freeDuration, resetUndockDuration, baseFeePerHour);
+    }
+
+    function quoteProgressiveOvertimeFee(uint256 fromOvertimeSec, uint256 toOvertimeSec)
+        public
+        view
+        returns (uint256 fee)
+    {
+        if (!rollingDockFeeEnabled || toOvertimeSec <= fromOvertimeSec || rollingBaseFeePerHour == 0) {
+            return 0;
+        }
+        uint256 tier1End = 72 hours;
+        uint256 tier2End = 120 hours;
+
+        if (fromOvertimeSec < tier1End) {
+            uint256 end1 = toOvertimeSec < tier1End ? toOvertimeSec : tier1End;
+            fee += ((end1 - fromOvertimeSec) * rollingBaseFeePerHour) / 1 hours;
+        }
+        if (toOvertimeSec > tier1End && fromOvertimeSec < tier2End) {
+            uint256 start2 = fromOvertimeSec > tier1End ? fromOvertimeSec : tier1End;
+            uint256 end2 = toOvertimeSec < tier2End ? toOvertimeSec : tier2End;
+            fee += ((end2 - start2) * rollingBaseFeePerHour * 2) / 1 hours;
+        }
+        if (toOvertimeSec > tier2End) {
+            uint256 start3 = fromOvertimeSec > tier2End ? fromOvertimeSec : tier2End;
+            fee += ((toOvertimeSec - start3) * rollingBaseFeePerHour * 4) / 1 hours;
+        }
+    }
+
+    function getRollingDockInfo(uint256 fleetId)
+        public
+        view
+        returns (
+            uint256 totalDockedSeconds,
+            uint256 overtimeSeconds,
+            uint256 pendingFeeFuel,
+            uint64 lastUndockAt,
+            bool canResetOnNextDock
+        )
+    {
+        RollingDockWindow memory w = _rollingWindows[fleetId];
+        DockingStatus memory st = _dockingStatus[fleetId];
+        lastUndockAt = w.lastUndockAt;
+        canResetOnNextDock = !st.isDocked && w.lastUndockAt > 0
+            && block.timestamp >= uint256(w.lastUndockAt) + rollingResetUndockDuration;
+
+        if (canResetOnNextDock) {
+            return (0, 0, 0, lastUndockAt, true);
+        }
+
+        totalDockedSeconds = w.accumulatedSeconds;
+        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
+            totalDockedSeconds += block.timestamp - uint256(st.dockedAt);
+        }
+        if (totalDockedSeconds > rollingFreeDuration) {
+            overtimeSeconds = totalDockedSeconds - rollingFreeDuration;
+            pendingFeeFuel = quoteProgressiveOvertimeFee(w.settledOvertimeSeconds, overtimeSeconds);
+        }
+    }
+
+    function settleRollingDockFee(uint256 fleetId) external returns (uint256 feePaid) {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender && msg.sender != owner()) revert UnauthorizedFleetOwner();
+        feePaid = _settleRollingDockInternal(fleetId, info.owner, false);
     }
 
     function setPublicPlanet(uint256 planetId, bool isPublic) external {
@@ -797,6 +895,17 @@ contract PlanetDocking is Ownable {
         fleetState.setDockedPlanet(fleetId, planetId);
         fleetState.touchAction(fleetId);
 
+        RollingDockWindow storage rw = _rollingWindows[fleetId];
+        if (rw.lastUndockAt > 0 && block.timestamp >= uint256(rw.lastUndockAt) + rollingResetUndockDuration) {
+            rw.windowStartAt = uint64(block.timestamp);
+            rw.accumulatedSeconds = 0;
+            rw.settledOvertimeSeconds = 0;
+            rw.lastUndockAt = 0;
+            emit RollingDockWindowReset(fleetId, uint64(block.timestamp));
+        } else if (rw.windowStartAt == 0) {
+            rw.windowStartAt = uint64(block.timestamp);
+        }
+
         _dockingStatus[fleetId] = DockingStatus({
             planetId: planetId,
             dockedAt: uint64(block.timestamp),
@@ -905,8 +1014,37 @@ contract PlanetDocking is Ownable {
         }
     }
 
+    function _settleRollingDockInternal(uint256 fleetId, address fleetOwner, bool isUndocking)
+        internal
+        returns (uint256 feePaid)
+    {
+        DockingStatus storage st = _dockingStatus[fleetId];
+        RollingDockWindow storage rw = _rollingWindows[fleetId];
+        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
+            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
+            st.dockedAt = uint64(block.timestamp);
+        }
+        if (rw.accumulatedSeconds > rollingFreeDuration) {
+            uint256 overtime = rw.accumulatedSeconds - rollingFreeDuration;
+            if (overtime > rw.settledOvertimeSeconds) {
+                uint256 feeDue = quoteProgressiveOvertimeFee(rw.settledOvertimeSeconds, overtime);
+                rw.settledOvertimeSeconds = overtime;
+                if (feeDue > 0 && (address(fuelToken) != address(0) || address(cargoLedger) != address(0))) {
+                    _burnFuelBoundFirst(fleetOwner, feeDue);
+                    feePaid = feeDue;
+                    emit RollingDockFeeSettled(fleetId, fleetOwner, overtime, feeDue);
+                }
+            }
+        }
+        if (isUndocking) {
+            rw.lastUndockAt = uint64(block.timestamp);
+        }
+    }
+
     function _undockInternal(uint256 fleetId, uint256 planetId) internal {
         if (planetId == 0) return;
+        address fleetOwner = fleetState.getFleetInfo(fleetId).owner;
+        _settleRollingDockInternal(fleetId, fleetOwner, true);
         _removeFromBerth(planetId, fleetId);
         fleetState.setDockedPlanet(fleetId, 0);
         DockingStatus storage st = _dockingStatus[fleetId];
