@@ -15,6 +15,24 @@ import {
   clearAetherSecretsFromStorage,
   restoreAetherSecretsToStorage,
 } from "../src/salt-vault.ts";
+import {
+  GAME_LENS_S09_ABI,
+  DEED_MARKET_ABI,
+  DEED_NFT_ABI,
+  PAYMENT_ESCROW_ABI,
+  FSM_HOVER_ABI,
+  parseIdList,
+  formatFuelWei,
+  formatDeedValuation,
+  formatPendingYieldEstimates,
+  formatFacilityMaintenanceViews,
+  formatFleetDurabilityOverviews,
+  formatEscrowStatus,
+  computeTutorialStepStates,
+  getSaltBackupStatus,
+  markSaltBackupCompleted,
+  buildSaltBackupFilename,
+} from "../src/s09-lens.ts";
 
 const RADAR_ABI = parseAbi([
   "function pings(uint256 pingId) external view returns (address pinger, uint32 sectorId, uint256 targetFleetId, uint64 deadline, bool resolved)",
@@ -113,6 +131,18 @@ const ERROR_TRANSLATIONS = [
   { sig: "ERC20InsufficientAllowance(address,uint256,uint256)", msg: "FUEL 授權額度不足，請先執行 approve。" },
   { sig: "ERC20InsufficientBalance(address,uint256,uint256)", msg: "FUEL 餘額不足。" },
   { sig: "ERC1155InsufficientBalance(address,uint256,uint256,uint256)", msg: "錢包資源代幣（DirectionTokens）餘額不足。" },
+  { sig: "ListingNotActive(uint256)", msg: "此 Deed 掛單已成交或已撤銷。" },
+  { sig: "NotListingSeller(address,address)", msg: "只有掛單賣方本人可撤銷此 Deed 掛單。" },
+  { sig: "InvalidPrice()", msg: "掛單售價必須大於 0 FUEL。" },
+  { sig: "EscrowNotPending(uint256)", msg: "此結算單已釋放或已退款，無法重複操作。" },
+  { sig: "PayeeNotDockedAtTargetPlanet(uint256,uint256,uint256)", msg: "收款方艦隊尚未停泊於結算單指定的目標星球，無法釋放款項。" },
+  { sig: "DeadlineNotReached(uint64,uint64)", msg: "尚未到達結算單逾期 deadline，付款方尚無法退款。" },
+  { sig: "OnlyPayerCanRefund(address,address)", msg: "只有結算單付款方可執行逾期退款。" },
+  { sig: "UnauthorizedPayeeFleet(address,address)", msg: "指定艦隊並非收款方所有，無法以此艦隊領取結算單。" },
+  { sig: "DeepSpaceTradeForbiddenInMainSector(uint32)", msg: "主星星域禁止深空點對點交易，請改用市場掛單。" },
+  { sig: "CargoTransferForbiddenInMainSector(uint32)", msg: "主星星域禁止艦隊間直接貨艙轉帳。" },
+  { sig: "CentrifugeFacilityRequired(uint256)", msg: "REC-04 原液轉 FUEL 限於建有中子離心廠的星球執行。" },
+  { sig: "HarvestShipSlotsFull(uint256,uint256,uint256,uint256)", msg: "該星球艦數採集槽已滿，無法新增採集艦隊。" },
 ];
 
 export function translateContractError(err) {
@@ -379,6 +409,8 @@ el("btnConnect").onclick = async () => {
     }
     el("connLog").textContent = `已連線 | ChainId=${activeChainId} | Block=${parseInt(blockNum, 16)} | Account=${activeAccount ?? "(唯讀)"}`;
     hydrateLocalFleetFields();
+    refreshSaltBackupUi();
+    refreshTutorialProgress().catch(() => {});
     startSrsPreload();
   } catch (err) {
     el("connLog").textContent = "連線失敗: " + translateContractError(err);
@@ -881,14 +913,35 @@ async function refreshTutorialProgress() {
       step4Done = fleetStateNum === 1 || fleetMoveNonce >= 1n;
     }
 
-    setBadge("tutBadge1", step1Done ? "已完成" : "進行中", step1Done ? "done" : "active");
-    setBadge("tutBadge2", step2Done ? "已完成" : step1Done ? "進行中" : "待解鎖", step2Done ? "done" : step1Done ? "active" : "");
-    setBadge("tutBadge3", step3Done ? "已完成" : step2Done ? "進行中" : "待解鎖", step3Done ? "done" : step2Done ? "active" : "");
-    setBadge("tutBadge4", step4Done ? "已完成" : step2Done ? "進行中" : "待解鎖", step4Done ? "done" : step2Done ? "active" : "");
+    const tut = computeTutorialStepStates({
+      starterClaimed: step1Done,
+      pioneerFleetId,
+      firstExploreDone: step3Done,
+      stealthOrResponded: step4Done,
+    });
+    const labelOf = (st) => (st === "done" ? "已完成" : st === "active" ? "進行中" : "待解鎖");
+    const clsOf = (st) => (st === "done" ? "done" : st === "active" ? "active" : "");
+
+    setBadge("tutBadge1", labelOf(tut.steps.step1), clsOf(tut.steps.step1));
+    setBadge("tutBadge2", labelOf(tut.steps.step2), clsOf(tut.steps.step2));
+    setBadge("tutBadge3", labelOf(tut.steps.step3), clsOf(tut.steps.step3));
+    setBadge("tutBadge4", labelOf(tut.steps.step4), clsOf(tut.steps.step4));
+
+    if (el("tutProgressText")) {
+      el("tutProgressText").textContent = `教學進度：${tut.completedCount} / ${tut.totalSteps}（${tut.percent}%）`;
+    }
+    if (el("tutProgressBar")) {
+      el("tutProgressBar").style.width = `${tut.percent}%`;
+    }
 
     el("btnClaimStarter").disabled = step1Done;
     el("btnMintPioneer").disabled = !step1Done || step2Done;
+    if (el("btnTutGoExplore")) el("btnTutGoExplore").disabled = !step2Done;
     el("btnEnterStealth").disabled = !step2Done;
+    if (step2Done && el("lensFleetIds") && !el("lensFleetIds").value.trim()) {
+      el("lensFleetIds").value = pioneerFleetId.toString();
+    }
+    refreshSaltBackupUi();
 
     log.textContent = JSON.stringify(
       {
@@ -1071,6 +1124,483 @@ if (el("btnImportSalt")) {
       log.textContent = `已成功解密並還原 ${restored} 筆艦隊座標/salt 至 localStorage。`;
     } catch (err) {
       log.textContent = "匯入失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+
+// --- S-09 UX: Salt Backup Status, File Download / Import & Tutorial Step 3 Link ---
+function refreshSaltBackupUi() {
+  const st = getSaltBackupStatus(localStorage);
+  const badge = el("saltStatusBadge");
+  const tutBadge = el("tutSaltBadge");
+  const tutWarn = el("tutSaltWarn");
+
+  if (st.secretCount === 0) {
+    if (badge) { badge.textContent = "尚無本地 Salt"; badge.className = "badge"; }
+    if (tutBadge) { tutBadge.textContent = "Salt：尚無紀錄"; tutBadge.className = "badge"; }
+    if (tutWarn) tutWarn.style.display = "none";
+  } else if (st.needsBackup) {
+    if (badge) { badge.textContent = `尚未備份（${st.secretCount} 筆）`; badge.className = "badge warn-badge"; }
+    if (tutBadge) { tutBadge.textContent = `Salt 未備份（${st.secretCount}）`; tutBadge.className = "badge warn-badge"; }
+    if (tutWarn) tutWarn.style.display = "block";
+  } else {
+    if (badge) { badge.textContent = `已備份（${st.secretCount} 筆）`; badge.className = "badge done"; }
+    if (tutBadge) { tutBadge.textContent = `Salt 已備份（${st.secretCount}）`; tutBadge.className = "badge done"; }
+    if (tutWarn) tutWarn.style.display = "none";
+  }
+}
+
+function triggerJsonDownload(filename, content) {
+  const blob = new Blob([content], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+if (el("btnJumpSaltBackup")) {
+  el("btnJumpSaltBackup").onclick = () => {
+    el("cardSaltVault")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    el("saltPassphrase")?.focus();
+  };
+}
+
+if (el("btnTutGoExplore")) {
+  el("btnTutGoExplore").onclick = () => {
+    hydrateLocalFleetFields();
+    el("cardExplore")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    el("exploreLog").textContent = "已自動帶入首支開拓者號艦隊 ID、座標與 salt，請點擊上方「探索並自動等待 drand 結算」完成 Step 3。";
+  };
+}
+
+// Override Salt Export to also download .json file and mark backed-up status
+if (el("btnExportSalt")) {
+  el("btnExportSalt").onclick = async () => {
+    const log = el("saltVaultLog");
+    try {
+      const pass = el("saltPassphrase").value;
+      const entries = collectAetherSecretsFromStorage(localStorage);
+      const count = Object.keys(entries).length;
+      if (count === 0) {
+        log.textContent = "目前本地沒有可匯出的艦隊 salt 資料。";
+        return;
+      }
+      const backup = await exportEncryptedSaltVault(entries, pass);
+      el("saltBackupJson").value = backup;
+      const filename = buildSaltBackupFilename(activeChainId);
+      triggerJsonDownload(filename, backup);
+      markSaltBackupCompleted(localStorage, count);
+      refreshSaltBackupUi();
+      log.textContent = `已加密匯出 ${count} 筆艦隊座標/salt 並下載 ${filename}（PBKDF2-SHA256 + AES-256-GCM）。`;
+    } catch (err) {
+      log.textContent = "匯出失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+if (el("btnCopySalt")) {
+  el("btnCopySalt").onclick = async () => {
+    const text = el("saltBackupJson")?.value?.trim();
+    if (!text) {
+      el("saltVaultLog").textContent = "尚未產生備份 JSON，請先點擊「匯出並下載備份檔」。";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      el("saltVaultLog").textContent = "已複製加密 Salt 備份 JSON 至剪貼簿。";
+    } catch {
+      el("saltVaultLog").textContent = "瀏覽器限制剪貼簿存取，請手動全選下方 JSON 複製。";
+    }
+  };
+}
+
+if (el("btnImportSaltFile") && el("saltFileInput")) {
+  el("btnImportSaltFile").onclick = () => el("saltFileInput").click();
+  el("saltFileInput").onchange = async (e) => {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      el("saltBackupJson").value = text;
+      el("saltVaultLog").textContent = `已載入備份檔 ${file.name}，請輸入加密密碼後點擊「從下方 JSON 還原」。`;
+    } catch (err) {
+      el("saltVaultLog").textContent = "讀取備份檔失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+if (el("btnClearSaltCache")) {
+  const prevClear = el("btnClearSaltCache").onclick;
+  el("btnClearSaltCache").onclick = () => {
+    prevClear?.();
+    markSaltBackupCompleted(localStorage, 0);
+    refreshSaltBackupUi();
+  };
+}
+
+if (el("btnImportSalt")) {
+  el("btnImportSalt").onclick = async () => {
+    const log = el("saltVaultLog");
+    try {
+      const pass = el("saltPassphrase").value;
+      const backup = el("saltBackupJson").value.trim();
+      const entries = await importEncryptedSaltVault(backup, pass);
+      const restored = restoreAetherSecretsToStorage(localStorage, entries);
+      hydrateLocalFleetFields();
+      markSaltBackupCompleted(localStorage, restored);
+      refreshSaltBackupUi();
+      log.textContent = `已成功解密並還原 ${restored} 筆艦隊座標/salt 至 localStorage。`;
+    } catch (err) {
+      log.textContent = "匯入失敗: " + (err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+refreshSaltBackupUi();
+
+// --- 5. GameLens S-09 Batch Queries (DeedValuation / PendingYield & Hover / Maintenance / Durability) ---
+async function queryLensDeedValuation() {
+  const log = el("lensDeedValLog");
+  try {
+    const lensAddr = el("lensContract").value.trim();
+    if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
+    const raw = await ethCall(
+      lensAddr,
+      encodeFunctionData({ abi: GAME_LENS_S09_ABI, functionName: "getDeedValuation" })
+    );
+    const dv = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getDeedValuation", data: raw });
+    log.textContent = formatDeedValuation(dv);
+  } catch (err) {
+    log.textContent = "查詢 Deed 估值失敗: " + translateContractError(err);
+  }
+}
+
+async function queryLensPendingYields() {
+  const log = el("lensYieldLog");
+  try {
+    const lensAddr = el("lensContract").value.trim();
+    if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
+    const fleetIds = parseIdList(el("lensFleetIds").value);
+    const raw = await ethCall(
+      lensAddr,
+      encodeFunctionData({ abi: GAME_LENS_S09_ABI, functionName: "getPendingYieldEstimates", args: [fleetIds] })
+    );
+    const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getPendingYieldEstimates", data: raw });
+    log.textContent = formatPendingYieldEstimates(items);
+  } catch (err) {
+    log.textContent = "查詢待領產出與懸停油耗失敗: " + translateContractError(err);
+  }
+}
+
+async function queryLensMaintenance() {
+  const log = el("lensMaintLog");
+  try {
+    const lensAddr = el("lensContract").value.trim();
+    if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
+    const instanceIds = parseIdList(el("lensInstanceIds").value);
+    const raw = await ethCall(
+      lensAddr,
+      encodeFunctionData({ abi: GAME_LENS_S09_ABI, functionName: "getFacilityMaintenanceViews", args: [instanceIds] })
+    );
+    const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getFacilityMaintenanceViews", data: raw });
+    log.textContent = formatFacilityMaintenanceViews(items);
+  } catch (err) {
+    log.textContent = "查詢設施維護狀態失敗: " + translateContractError(err);
+  }
+}
+
+async function queryLensDurability() {
+  const log = el("lensDurabilityLog");
+  try {
+    const lensAddr = el("lensContract").value.trim();
+    if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
+    const fleetIds = parseIdList(el("lensFleetIds").value);
+    const raw = await ethCall(
+      lensAddr,
+      encodeFunctionData({ abi: GAME_LENS_S09_ABI, functionName: "getFleetDurabilityOverviews", args: [fleetIds] })
+    );
+    const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getFleetDurabilityOverviews", data: raw });
+    log.textContent = formatFleetDurabilityOverviews(items);
+  } catch (err) {
+    log.textContent = "查詢艦隊耐久失敗: " + translateContractError(err);
+  }
+}
+
+if (el("btnLensDeedVal")) el("btnLensDeedVal").onclick = queryLensDeedValuation;
+if (el("btnLensYield")) el("btnLensYield").onclick = queryLensPendingYields;
+if (el("btnLensMaint")) el("btnLensMaint").onclick = queryLensMaintenance;
+if (el("btnLensDurability")) el("btnLensDurability").onclick = queryLensDurability;
+
+if (el("btnSyncGameLens")) {
+  el("btnSyncGameLens").onclick = async () => {
+    await Promise.all([
+      queryLensDeedValuation(),
+      queryLensPendingYields(),
+      queryLensMaintenance(),
+      queryLensDurability(),
+    ]);
+  };
+}
+
+if (el("btnSettleHover")) {
+  el("btnSettleHover").onclick = async () => {
+    const log = el("lensYieldLog");
+    try {
+      const fsmAddr = el("fsmContract").value.trim();
+      const fleetIds = parseIdList(el("lensFleetIds").value);
+      if (!fsmAddr || fleetIds.length === 0) throw new Error("請填入 FleetStateMachine 地址與至少一個 Fleet ID");
+      const targetFleet = fleetIds[0];
+      const data = encodeFunctionData({
+        abi: FSM_HOVER_ABI,
+        functionName: "settleHoverFuel",
+        args: [targetFleet],
+      });
+      const txHash = await sendTx(fsmAddr, data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `艦隊 #${targetFleet} 懸停油耗結算已上鏈 (tx=${txHash}, status=${receipt.status})，正在重新同步...`;
+      await queryLensPendingYields();
+    } catch (err) {
+      log.textContent = "結算懸停油耗失敗: " + translateContractError(err);
+    }
+  };
+}
+
+// --- 6. PlanetDeedMarket (S-09d: listDeed / buyDeed / cancelListing / getListing) ---
+if (el("btnListDeed")) {
+  el("btnListDeed").onclick = async () => {
+    const log = el("deedMarketLog");
+    try {
+      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const deedNftAddr = el("deedNftContract").value.trim();
+      const deedTokenId = BigInt(el("deedTokenId").value.trim());
+      const priceFuel = BigInt(el("deedPriceWei").value.trim());
+      if (!deedMarketAddr || !deedNftAddr) throw new Error("請先填入 PlanetDeedMarket 與 PlanetDeedNFT 合約地址");
+
+      log.textContent = `正在核准 PlanetDeedNFT #${deedTokenId} 給二級市場...`;
+      const approveData = encodeFunctionData({
+        abi: DEED_NFT_ABI,
+        functionName: "approve",
+        args: [deedMarketAddr, deedTokenId],
+      });
+      const appTx = await sendTx(deedNftAddr, approveData, "0x30d40");
+      const appRec = await waitForReceipt(appTx);
+      if (appRec.status !== "0x1") throw new Error("Deed NFT approve 失敗");
+
+      log.textContent = `正在送出 listDeed (deedTokenId=${deedTokenId}, price=${formatFuelWei(priceFuel)})...`;
+      const listData = encodeFunctionData({
+        abi: DEED_MARKET_ABI,
+        functionName: "listDeed",
+        args: [deedTokenId, priceFuel],
+      });
+      const txHash = await sendTx(deedMarketAddr, listData, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `Deed #${deedTokenId} 掛單已確認 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      log.textContent = "Deed 掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnGetDeedListing")) {
+  el("btnGetDeedListing").onclick = async () => {
+    const log = el("deedMarketLog");
+    try {
+      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const listingId = BigInt(el("deedListingId").value.trim());
+      if (!deedMarketAddr) throw new Error("請先填入 PlanetDeedMarket 合約地址");
+      const raw = await ethCall(
+        deedMarketAddr,
+        encodeFunctionData({ abi: DEED_MARKET_ABI, functionName: "getListing", args: [listingId] })
+      );
+      const l = decodeFunctionResult({ abi: DEED_MARKET_ABI, functionName: "getListing", data: raw });
+      log.textContent = JSON.stringify(
+        {
+          listingId: l.listingId.toString(),
+          deedTokenId: l.deedTokenId.toString(),
+          seller: l.seller,
+          priceFuel: formatFuelWei(l.priceFuel),
+          priceWei: l.priceFuel.toString(),
+          listedAt: l.listedAt.toString(),
+          active: l.active,
+        },
+        null,
+        2
+      );
+    } catch (err) {
+      log.textContent = "查詢 Deed 掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnBuyDeed")) {
+  el("btnBuyDeed").onclick = async () => {
+    const log = el("deedMarketLog");
+    try {
+      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const fuelAddr = el("fuelContract").value.trim();
+      const listingId = BigInt(el("deedListingId").value.trim());
+      if (!deedMarketAddr || !fuelAddr) throw new Error("請先填入 PlanetDeedMarket 與 FuelToken 合約地址");
+      if (!activeAccount) {
+        const accs = await rpc("eth_accounts");
+        activeAccount = accs[0];
+      }
+
+      const raw = await ethCall(
+        deedMarketAddr,
+        encodeFunctionData({ abi: DEED_MARKET_ABI, functionName: "getListing", args: [listingId] })
+      );
+      const l = decodeFunctionResult({ abi: DEED_MARKET_ABI, functionName: "getListing", data: raw });
+      if (!l.active) throw new Error(`掛單 #${listingId} 非有效狀態`);
+
+      log.textContent = `正在核准 ${formatFuelWei(l.priceFuel)} 並執行 buyDeed #${listingId}（內含 2% FUEL 燃燒）...`;
+      await ensureFuelAllowance(fuelAddr, activeAccount, deedMarketAddr, l.priceFuel);
+      const buyData = encodeFunctionData({
+        abi: DEED_MARKET_ABI,
+        functionName: "buyDeed",
+        args: [listingId],
+      });
+      const txHash = await sendTx(deedMarketAddr, buyData, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `吃單買入 Deed #${l.deedTokenId} 已確認 (tx=${txHash}, status=${receipt.status})`;
+      queryLensDeedValuation().catch(() => {});
+    } catch (err) {
+      log.textContent = "Deed 吃單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnCancelDeed")) {
+  el("btnCancelDeed").onclick = async () => {
+    const log = el("deedMarketLog");
+    try {
+      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const listingId = BigInt(el("deedListingId").value.trim());
+      if (!deedMarketAddr) throw new Error("請先填入 PlanetDeedMarket 合約地址");
+      const data = encodeFunctionData({
+        abi: DEED_MARKET_ABI,
+        functionName: "cancelListing",
+        args: [listingId],
+      });
+      const txHash = await sendTx(deedMarketAddr, data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `撤銷掛單 #${listingId} 已確認 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      log.textContent = "撤銷 Deed 掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+// --- 7. PaymentEscrow (S-09h: createEscrow / releaseEscrow / refundEscrow / getEscrow) ---
+if (el("btnCreateEscrow")) {
+  el("btnCreateEscrow").onclick = async () => {
+    const log = el("escrowLog");
+    try {
+      const escrowAddr = el("escrowContract").value.trim();
+      const fuelAddr = el("fuelContract").value.trim();
+      const payee = el("escrowPayee").value.trim();
+      const targetPlanetId = BigInt(el("escrowTargetPlanet").value.trim());
+      const amountFuel = BigInt(el("escrowAmountWei").value.trim());
+      const deadlineOffsetSec = BigInt(el("escrowDeadlineSec").value.trim());
+      if (!escrowAddr || !fuelAddr || !payee) throw new Error("請填入 PaymentEscrow、FuelToken 與收款方地址");
+      if (!activeAccount) {
+        const accs = await rpc("eth_accounts");
+        activeAccount = accs[0];
+      }
+
+      const latest = await getLatestBlock();
+      const deadline = latest.timestamp + deadlineOffsetSec;
+
+      log.textContent = `正在核准 ${formatFuelWei(amountFuel)} 並建立結算單（目標星球 #${targetPlanetId}）...`;
+      await ensureFuelAllowance(fuelAddr, activeAccount, escrowAddr, amountFuel);
+      const data = encodeFunctionData({
+        abi: PAYMENT_ESCROW_ABI,
+        functionName: "createEscrow",
+        args: [payee, targetPlanetId, amountFuel, deadline],
+      });
+      const txHash = await sendTx(escrowAddr, data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `結算單已建立 (tx=${txHash}, status=${receipt.status}, deadline=${deadline})`;
+    } catch (err) {
+      log.textContent = "建立結算單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnGetEscrow")) {
+  el("btnGetEscrow").onclick = async () => {
+    const log = el("escrowLog");
+    try {
+      const escrowAddr = el("escrowContract").value.trim();
+      const escrowId = BigInt(el("escrowIdInput").value.trim());
+      if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
+      const raw = await ethCall(
+        escrowAddr,
+        encodeFunctionData({ abi: PAYMENT_ESCROW_ABI, functionName: "getEscrow", args: [escrowId] })
+      );
+      const o = decodeFunctionResult({ abi: PAYMENT_ESCROW_ABI, functionName: "getEscrow", data: raw });
+      log.textContent = JSON.stringify(
+        {
+          escrowId: o.escrowId.toString(),
+          payer: o.payer,
+          payee: o.payee,
+          targetPlanetId: o.targetPlanetId.toString(),
+          amountFuel: formatFuelWei(o.amountFuel),
+          deadline: o.deadline.toString(),
+          status: formatEscrowStatus(Number(o.status)),
+        },
+        null,
+        2
+      );
+    } catch (err) {
+      log.textContent = "查詢結算單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnReleaseEscrow")) {
+  el("btnReleaseEscrow").onclick = async () => {
+    const log = el("escrowLog");
+    try {
+      const escrowAddr = el("escrowContract").value.trim();
+      const escrowId = BigInt(el("escrowIdInput").value.trim());
+      const payeeFleetId = BigInt(el("escrowPayeeFleetId").value.trim());
+      if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
+      const data = encodeFunctionData({
+        abi: PAYMENT_ESCROW_ABI,
+        functionName: "releaseEscrow",
+        args: [escrowId, payeeFleetId],
+      });
+      const txHash = await sendTx(escrowAddr, data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `結算單 #${escrowId} 已依停泊目標星釋放款項 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      log.textContent = "釋放結算單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnRefundEscrow")) {
+  el("btnRefundEscrow").onclick = async () => {
+    const log = el("escrowLog");
+    try {
+      const escrowAddr = el("escrowContract").value.trim();
+      const escrowId = BigInt(el("escrowIdInput").value.trim());
+      if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
+      const data = encodeFunctionData({
+        abi: PAYMENT_ESCROW_ABI,
+        functionName: "refundEscrow",
+        args: [escrowId],
+      });
+      const txHash = await sendTx(escrowAddr, data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      log.textContent = `結算單 #${escrowId} 逾期退款已確認 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      log.textContent = "逾期退款失敗: " + translateContractError(err);
     }
   };
 }

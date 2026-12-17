@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Project Aether｜封測極簡控制台</title>
+  <title>Project Aether｜封測極簡控制台（S-09 ABI）</title>
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
     h1 { font-size: 1.2rem; color: #38bdf8; }
     h3 { margin-top: 0; font-size: 1rem; color: #7dd3fc; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-top: 16px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
     label { display: block; font-size: 0.82rem; margin-top: 8px; color: #94a3b8; }
     input, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 4px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
@@ -17,19 +17,27 @@
     button:disabled { background: #334155; border-color: #475569; color: #94a3b8; cursor: not-allowed; }
     .btn-warn { background: #d97706; border-color: #d97706; }
     .btn-warn:hover:not(:disabled) { background: #b45309; }
-    .row { display: flex; gap: 6px; }
+    .btn-ok { background: #059669; border-color: #059669; }
+    .btn-ok:hover:not(:disabled) { background: #047857; }
+    .row { display: flex; gap: 6px; align-items: flex-end; }
     .warn { font-size: 0.78rem; color: #fbbf24; margin-top: 6px; padding: 6px 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 4px; }
+    .ok-banner { font-size: 0.78rem; color: #6ee7b7; margin-top: 6px; padding: 6px 8px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 4px; }
     .step-box { border: 1px solid #334155; border-radius: 6px; padding: 10px; margin-top: 8px; background: #0f172a; }
     .step-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; font-weight: bold; }
     .badge { font-size: 0.72rem; padding: 2px 6px; border-radius: 4px; background: #334155; color: #cbd5e1; }
     .badge.done { background: #065f46; color: #a7f3d0; }
     .badge.active { background: #075985; color: #bae6fd; }
+    .badge.warn-badge { background: #92400e; color: #fde68a; }
+    .progress-track { width: 100%; height: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 999px; overflow: hidden; margin-top: 6px; }
+    .progress-fill { height: 100%; background: #38bdf8; width: 0%; transition: width 0.25s ease; }
     .story-slot { font-size: 0.76rem; color: #94a3b8; font-style: italic; margin-top: 4px; }
-    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; white-space: pre-wrap; }
+    .sub-panel { border: 1px solid #334155; border-radius: 6px; padding: 8px; margin-top: 8px; background: #0f172a; }
+    .sub-panel-title { font-size: 0.82rem; font-weight: bold; color: #bae6fd; display: flex; justify-content: space-between; align-items: center; }
+    pre { background: #020617; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; white-space: pre-wrap; margin: 6px 0 0 0; }
   </style>
 </head>
 <body>
-  <h1>Project Aether｜封測極簡控制台（開拓者號教學 + Noir UltraHonk + drand Quicknet + 市場基建引導）</h1>
+  <h1>Project Aether｜封測控制台（S-09 封板 ABI + GameLens + Deed 市場 + PaymentEscrow + 懸停油耗 + 耐久系統）</h1>
 
   <div class="card">
     <div class="row">
@@ -54,22 +62,38 @@
         <button id="btnConnect" type="button">連線錢包 / RPC</button>
       </div>
     </div>
-    <div style="display:grid; grid-template-columns: repeat(7, 1fr); gap:8px; margin-top:6px;">
+    <div style="display:grid; grid-template-columns: repeat(6, 1fr); gap:8px; margin-top:6px;">
       <div><label>PioneerShipNFT</label><input id="pioneerContract" value="" placeholder="0x... (部署後填入)" /></div>
       <div><label>CoordHasher</label><input id="hasherContract" value="0x608fC878F19Cd281509339DF37aA607036E4d4b8" /></div>
       <div><label>Exploration</label><input id="explorationContract" value="0x8F8058cFae2FA14b16620e3d130445390C1CF1c1" /></div>
       <div><label>FuelToken</label><input id="fuelContract" value="0x47B1CA340C2c932E20091BD382e80989501091e2" /></div>
       <div><label>PlanetInfra</label><input id="infraContract" value="0xbc9337c815525C89EbB5b7990E7422ba17EB40f2" /></div>
       <div><label>OrderbookMarket</label><input id="marketContract" value="0x8Fc705522756cFD4e1e72A83C770b31bc9EDb497" /></div>
+    </div>
+    <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:8px; margin-top:6px;">
       <div><label>PlanetNFT</label><input id="planetsContract" value="0xe0B6600F5FBb44c7f4E1Ef3FbE32e88A233f9Df3" /></div>
+      <div><label>GameLens (S-09)</label><input id="lensContract" value="" placeholder="0x... (DeployAether 產出)" /></div>
+      <div><label>PlanetDeedMarket (S-09d)</label><input id="deedMarketContract" value="" placeholder="0x..." /></div>
+      <div><label>PlanetDeedNFT</label><input id="deedNftContract" value="" placeholder="0x..." /></div>
+      <div><label>PaymentEscrow (S-09h)</label><input id="escrowContract" value="" placeholder="0x..." /></div>
     </div>
     <pre id="connLog">尚未連線</pre>
     <pre id="srsStatus">SRS 狀態：尚未初始化（請先連線錢包/RPC 觸發預載）</pre>
   </div>
 
   <div class="grid">
-    <div class="card">
-      <h3>0. 新手教學骨架（開拓者號引導）</h3>
+    <!-- 0. 教學四步串接 -->
+    <div class="card" id="cardTutorial">
+      <h3>0. 新手教學四步串接（開拓者號引導）</h3>
+      <div class="step-head">
+        <span id="tutProgressText">教學進度：0 / 4（0%）</span>
+        <span id="tutSaltBadge" class="badge">Salt 狀態：未檢查</span>
+      </div>
+      <div class="progress-track"><div id="tutProgressBar" class="progress-fill"></div></div>
+      <div id="tutSaltWarn" class="warn" style="display:none;">
+        偵測到尚未備份的艦隊私有座標與 Salt！建議立即前往「4. Salt 加密備份」匯出備份檔，避免更換裝置或清除快取後遺失座標證明能力。
+        <button id="btnJumpSaltBackup" type="button" class="btn-warn" style="margin-top:6px;">立即前往 Salt 加密備份</button>
+      </div>
       <button id="btnRefreshTutorial" type="button">同步新手教學進度</button>
 
       <div class="step-box">
@@ -93,7 +117,7 @@
       <div class="step-box">
         <div class="step-head"><span>Step 3｜第一次星域探索（消耗 55 FUEL）</span><span id="tutBadge3" class="badge">待解鎖</span></div>
         <div class="story-slot" data-story-slot="step3">[STORY_PLACEHOLDER_STEP_3：首次深空探索與星球掃描劇情文案待補]</div>
-        <div style="font-size:0.78rem; color:#cbd5e1; margin-top:4px;">完成右側「2. 星域探索」並通過 drand 結算後自動標記完成。</div>
+        <button id="btnTutGoExplore" type="button" disabled>帶入首支艦隊座標並前往 Step 3 星域探索</button>
       </div>
 
       <div class="step-box">
@@ -105,6 +129,96 @@
       <pre id="tutorialLog">連線錢包後點擊「同步新手教學進度」</pre>
     </div>
 
+    <!-- 5. GameLens S-09 總覽：估值 / 待領與懸停油耗 / 設施維護 / 艦隊耐久 -->
+    <div class="card" id="cardGameLens">
+      <h3>5. GameLens（S-09 封板批次查詢：估值 / 懸停油耗 / 設施維護 / 耐久）</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Fleet IDs（逗號分隔）</label><input id="lensFleetIds" value="1" placeholder="1, 2" /></div>
+        <div style="flex:1;"><label>Facility Instance IDs（逗號分隔）</label><input id="lensInstanceIds" value="1" placeholder="1, 2" /></div>
+      </div>
+      <button id="btnSyncGameLens" type="button" class="btn-ok">一鍵同步 GameLens S-09 全部面板</button>
+
+      <div class="sub-panel">
+        <div class="sub-panel-title">
+          <span>Deed 市場估值（getDeedValuation）</span>
+          <button id="btnLensDeedVal" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button>
+        </div>
+        <pre id="lensDeedValLog">待查詢...</pre>
+      </div>
+
+      <div class="sub-panel">
+        <div class="sub-panel-title">
+          <span>待領產出與懸停油耗（getPendingYieldEstimates）</span>
+          <div class="row" style="gap:4px;">
+            <button id="btnLensYield" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button>
+            <button id="btnSettleHover" type="button" class="btn-warn" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">結算懸停油耗</button>
+          </div>
+        </div>
+        <pre id="lensYieldLog">待查詢...</pre>
+      </div>
+
+      <div class="sub-panel">
+        <div class="sub-panel-title">
+          <span>設施維護與欠費停產（getFacilityMaintenanceViews）</span>
+          <button id="btnLensMaint" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button>
+        </div>
+        <pre id="lensMaintLog">待查詢...</pre>
+      </div>
+
+      <div class="sub-panel">
+        <div class="sub-panel-title">
+          <span>艦隊耐久總覽（getFleetDurabilityOverviews｜全面改名耐久）</span>
+          <button id="btnLensDurability" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button>
+        </div>
+        <pre id="lensDurabilityLog">待查詢...</pre>
+      </div>
+    </div>
+
+    <!-- 6. Deed 二級市場 -->
+    <div class="card" id="cardDeedMarket">
+      <h3>6. PlanetDeed 二級市場（S-09d 掛單 / 吃單 / 撤單，2% FUEL 燃燒）</h3>
+      <div class="row">
+        <div style="flex:1;"><label>Deed Token ID（掛單用）</label><input id="deedTokenId" type="number" value="1" /></div>
+        <div style="flex:1;"><label>掛單售價（FUEL wei）</label><input id="deedPriceWei" value="1000000000000000000000" /></div>
+      </div>
+      <button id="btnListDeed" type="button">核准並掛單 Deed（approve → listDeed）</button>
+
+      <div class="row">
+        <div style="flex:1;"><label>Listing ID（查詢 / 吃單 / 撤單）</label><input id="deedListingId" type="number" value="1" /></div>
+      </div>
+      <div class="row">
+        <button id="btnGetDeedListing" type="button">查詢掛單</button>
+        <button id="btnBuyDeed" type="button" class="btn-ok">吃單買入（buyDeed）</button>
+        <button id="btnCancelDeed" type="button" class="btn-warn">撤銷掛單（cancelListing）</button>
+      </div>
+      <pre id="deedMarketLog">Deed 二級市場待命（成交原子過戶 Deed NFT，並銷毀 2% FUEL 成交稅）。</pre>
+    </div>
+
+    <!-- 7. PaymentEscrow 結算單 -->
+    <div class="card" id="cardEscrow">
+      <h3>7. PaymentEscrow 獨立結算單（S-09h 停泊釋放 / 逾期退款）</h3>
+      <label>收款方地址（Payee）</label>
+      <input id="escrowPayee" placeholder="0x..." />
+      <div class="row">
+        <div style="flex:1;"><label>目標星球 ID</label><input id="escrowTargetPlanet" type="number" value="1" /></div>
+        <div style="flex:1;"><label>託管 FUEL（wei）</label><input id="escrowAmountWei" value="100000000000000000000" /></div>
+        <div style="flex:1;"><label>期限（秒數）</label><input id="escrowDeadlineSec" type="number" value="3600" /></div>
+      </div>
+      <button id="btnCreateEscrow" type="button">核准 FUEL 並建立結算單（createEscrow）</button>
+
+      <div class="row">
+        <div style="flex:1;"><label>Escrow ID</label><input id="escrowIdInput" type="number" value="1" /></div>
+        <div style="flex:1;"><label>收款方停泊艦隊 ID（釋放用）</label><input id="escrowPayeeFleetId" type="number" value="1" /></div>
+      </div>
+      <div class="row">
+        <button id="btnGetEscrow" type="button">查詢結算單</button>
+        <button id="btnReleaseEscrow" type="button" class="btn-ok">停泊目標星釋放（releaseEscrow）</button>
+        <button id="btnRefundEscrow" type="button" class="btn-warn">逾期退款（refundEscrow）</button>
+      </div>
+      <pre id="escrowLog">PaymentEscrow 待命（停泊於目標星球即可釋放，不驗證履約；逾 deadline 由付款方退款）。</pre>
+    </div>
+
+    <!-- 1. 雷達回應 MoveCircuit -->
     <div class="card">
       <h3>1. 雷達回應 MoveCircuit（真實 UltraHonk）</h3>
       <div class="row">
@@ -134,7 +248,8 @@
       <pre id="proveLog">待命...</pre>
     </div>
 
-    <div class="card">
+    <!-- 2. 星域探索 -->
+    <div class="card" id="cardExplore">
       <h3>2. 星域探索（drand Quicknet 即時結算）</h3>
       <div class="row">
         <div style="flex:1;"><label>Fleet ID</label><input id="exploreFleetId" type="number" value="1" /></div>
@@ -152,11 +267,12 @@
       <pre id="exploreLog">待命...</pre>
     </div>
 
+    <!-- 3. 市場掛單與星球基建引導 -->
     <div class="card">
-      <h3>3. 市場掛單與星球基建引導（Lv.0 防呆）</h3>
+      <h3>3. 資源市場掛單與星球基建引導（Lv.0 防呆）</h3>
       <div class="row">
         <div style="flex:1;"><label>Planet ID</label><input id="marketPlanetId" type="number" value="1" /></div>
-        <div style="flex:1;"><label>Resource ID (1–16)</label><input id="orderResourceId" type="number" value="1" /></div>
+        <div style="flex:1;"><label>Resource ID (1–8)</label><input id="orderResourceId" type="number" value="1" /></div>
       </div>
       <button id="btnCheckInfra" type="button">檢查星球基建等級與今日配額</button>
       <div id="infraGuide" class="warn" style="display:none;"></div>
@@ -172,8 +288,9 @@
       <pre id="marketLog">請先點擊「檢查星球基建等級與今日配額」</pre>
     </div>
 
-    <div class="card">
-      <h3>4. 三軸航行計算器 &amp; Salt 加密備份（G-07b）</h3>
+    <!-- 4. 三軸航行計算器 & Salt 加密備份 UX -->
+    <div class="card" id="cardSaltVault">
+      <h3>4. 三軸航行計算器 &amp; Salt 加密備份 UX</h3>
       <label>起點座標 (fromX, fromY, fromZ)</label>
       <div class="row">
         <input id="calcFx" type="number" value="0" placeholder="fromX" />
@@ -189,16 +306,27 @@
       <button id="btnCalcMove" type="button">計算三軸代幣銷毀與預估航行時間</button>
       <pre id="calcLog">點擊計算（100 單位 = 600 秒 / 5.00 FUEL / 1.00 軸代幣）</pre>
 
-      <label>Salt 備份加密密碼（PBKDF2 + AES-256-GCM，至少 4 字元）</label>
-      <input id="saltPassphrase" type="password" placeholder="輸入加密密碼" />
-      <div class="row">
-        <button id="btnExportSalt" type="button">匯出加密 Salt 備份</button>
-        <button id="btnImportSalt" type="button">匯入並還原 Salt</button>
+      <div class="sub-panel">
+        <div class="sub-panel-title">
+          <span>Salt 加密備份管理（PBKDF2 + AES-256-GCM）</span>
+          <span id="saltStatusBadge" class="badge">未檢查</span>
+        </div>
+        <label>加密密碼（至少 4 字元；匯出與還原須一致）</label>
+        <input id="saltPassphrase" type="password" placeholder="輸入加密密碼" />
+        <div class="row">
+          <button id="btnExportSalt" type="button" class="btn-ok">匯出並下載備份檔</button>
+          <button id="btnCopySalt" type="button">複製備份 JSON</button>
+        </div>
+        <div class="row">
+          <button id="btnImportSalt" type="button">從下方 JSON 還原</button>
+          <button id="btnImportSaltFile" type="button">從備份檔 (.json) 匯入</button>
+        </div>
+        <input id="saltFileInput" type="file" accept=".json,application/json" style="display:none;" />
+        <button id="btnClearSaltCache" type="button" class="btn-warn">清除本地 Salt 快取（測試還原用）</button>
+        <label>加密備份 JSON（匯出結果或貼上欲匯入的 JSON）</label>
+        <textarea id="saltBackupJson" rows="4" style="width:100%;box-sizing:border-box;margin-top:4px;padding:8px;border-radius:4px;border:1px solid #475569;background:#0f172a;color:#a7f3d0;font-family:inherit;font-size:0.75rem;"></textarea>
+        <pre id="saltVaultLog">Salt 加密備份待命...</pre>
       </div>
-      <button id="btnClearSaltCache" type="button" class="btn-warn">清除本地 Salt 快取（測試還原用）</button>
-      <label>加密備份 JSON（匯出結果或貼上欲匯入的 JSON）</label>
-      <textarea id="saltBackupJson" rows="4" style="width:100%;box-sizing:border-box;margin-top:4px;padding:8px;border-radius:4px;border:1px solid #475569;background:#0f172a;color:#a7f3d0;font-family:inherit;font-size:0.75rem;"></textarea>
-      <pre id="saltVaultLog">Salt 加密備份待命...</pre>
     </div>
   </div>
 
