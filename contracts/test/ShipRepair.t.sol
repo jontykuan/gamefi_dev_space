@@ -127,14 +127,14 @@ contract ShipRepairTest is Test {
         assertEq(qPioneer.bayFeeBps, 0);
         assertEq(qPioneer.bayFeeFuel, 0);
         assertEq(qPioneer.materialCostBps, 10_000);
-        assertEq(qPioneer.siliconCost, 40);
-        assertEq(qPioneer.hexSteelCost, 20);
+        assertEq(qPioneer.fuelBurn, 450e18); // 90 missing * 5 FUEL
+        assertEq(qPioneer.siliconCost, 180); // 90 missing * 2 Silicon
+        assertEq(qPioneer.hexSteelCost, 0);
         assertEq(qPioneer.aetheriumCost, 0);
 
-        // Fund Alice with bound FUEL + Silicon + Hex Steel (zero Aetherium!)
-        ledger.creditBound(alice, 0, 60e18);
-        ledger.creditBound(alice, 1, 40);
-        tokens.mint(alice, 4, 20);
+        // Fund Alice with bound FUEL + Silicon (zero Aetherium!)
+        ledger.creditBound(alice, 0, 450e18);
+        ledger.creditBound(alice, 1, 180);
 
         vm.prank(alice);
         repair.repairShip(fAlice, 0);
@@ -152,11 +152,12 @@ contract ShipRepairTest is Test {
         ShipRepair.RepairQuote memory qLv2 = repair.quoteRepair(fAlice, 1);
         assertEq(qLv2.bayLevel, 2);
         assertEq(qLv2.bayFeeBps, 1_000); // 10%
-        assertEq(qLv2.bayFeeFuel, 6e18); // 10% of 60e18
-        assertEq(qLv2.materialCostBps, 8_500); // 85%
-        assertEq(qLv2.siliconCost, 34); // 40 * 85% = 34
-        assertEq(qLv2.hexSteelCost, 17); // 20 * 85% = 17
-        assertEq(qLv2.aetheriumCost, 4); // ceil(4 * 85% = 3.4) = 4
+        assertEq(qLv2.fuelBurn, 400e18); // 100 missing * 5 FUEL * 80%
+        assertEq(qLv2.bayFeeFuel, 40e18); // 10% of 400e18
+        assertEq(qLv2.materialCostBps, 8_000); // 80% (8折)
+        assertEq(qLv2.siliconCost, 160); // 100 missing * 2 Silicon * 80%
+        assertEq(qLv2.hexSteelCost, 0);
+        assertEq(qLv2.aetheriumCost, 0);
 
         vm.startPrank(alice);
         docking.undock(fAlice);
@@ -166,16 +167,15 @@ contract ShipRepairTest is Test {
         ShipRepair.RepairQuote memory qLv3 = repair.quoteRepair(fAlice, 1);
         assertEq(qLv3.bayLevel, 3);
         assertEq(qLv3.bayFeeBps, 1_500); // 15%
-        assertEq(qLv3.bayFeeFuel, 9e18); // 15% of 60e18
-        assertEq(qLv3.materialCostBps, 7_500); // 75%
-        assertEq(qLv3.siliconCost, 30); // 40 * 75% = 30
-        assertEq(qLv3.hexSteelCost, 15); // 20 * 75% = 15
-        assertEq(qLv3.aetheriumCost, 3); // 4 * 75% = 3
+        assertEq(qLv3.fuelBurn, 400e18);
+        assertEq(qLv3.bayFeeFuel, 60e18); // 15% of 400e18
+        assertEq(qLv3.materialCostBps, 8_000); // 80% (8折)
+        assertEq(qLv3.siliconCost, 160);
+        assertEq(qLv3.hexSteelCost, 0);
+        assertEq(qLv3.aetheriumCost, 0);
 
-        fuel.mint(alice, 100e18);
-        tokens.mint(alice, 1, 30);
-        tokens.mint(alice, 4, 15);
-        tokens.mint(alice, 6, 3);
+        fuel.mint(alice, 500e18);
+        tokens.mint(alice, 1, 160);
 
         uint256 ownerFuelBefore = fuel.balanceOf(planetOwner);
         vm.startPrank(alice);
@@ -184,7 +184,7 @@ contract ShipRepairTest is Test {
         repair.repairShip(fAlice, 1);
         vm.stopPrank();
 
-        assertEq(fuel.balanceOf(planetOwner) - ownerFuelBefore, 9e18);
+        assertEq(fuel.balanceOf(planetOwner) - ownerFuelBefore, 60e18);
         (CombatMath.ShipUnit memory aAfter,) = roster.getShipUnitAndHull(fAlice, 1);
         assertEq(aAfter.hp, 120);
     }
@@ -224,15 +224,14 @@ contract ShipRepairTest is Test {
         ShipRepair.RepairQuote memory qLight = repair.quoteRepair(fAlice, 0);
         assertFalse(qLight.isCrippled);
         assertEq(qLight.bayFeeBps, 500); // 5%
-        assertEq(qLight.fuelBurn, 15e18); // 50% of 30e18
-        assertEq(qLight.bayFeeFuel, 75e16); // 5% of 15e18 = 0.75 FUEL
-        assertEq(qLight.siliconCost, 10);
-        assertEq(qLight.hexSteelCost, 5);
+        assertEq(qLight.fuelBurn, 200e18); // 50 missing * 5 FUEL * 80%
+        assertEq(qLight.bayFeeFuel, 10e18); // 5% of 200e18
+        assertEq(qLight.siliconCost, 80); // 50 missing * 2 Silicon * 80%
+        assertEq(qLight.hexSteelCost, 0);
         assertEq(qLight.aetheriumCost, 0);
 
-        fuel.mint(alice, 20e18);
-        tokens.mint(alice, 1, 10);
-        tokens.mint(alice, 4, 5);
+        fuel.mint(alice, 250e18);
+        tokens.mint(alice, 1, 80);
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
         fuel.approve(address(repair), type(uint256).max);

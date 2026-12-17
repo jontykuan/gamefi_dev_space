@@ -144,7 +144,7 @@ contract PlanetVaultAndRepairBayTest is Test {
         ShipRepair.RepairQuote memory q = repair.quoteRepair(fAlice, 0);
         assertEq(q.bayLevel, 3);
         assertEq(q.bayFeeBps, 1_500);
-        assertEq(q.materialCostBps, 7_500);
+        assertEq(q.materialCostBps, 8_000);
     }
 
     function testS05a_PlanetVaultInfraLv2BoundGuardLootSnapshotExclusionAndAdversarialBlacklistLocks() public {

@@ -53,7 +53,7 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(cfg.defaultCargoCapacity(), 1_000);
         assertEq(cfg.towCostFuel(), 50e18);
         assertEq(cfg.mainPoolBaseRatePerHour(), 18e18);
-        assertEq(cfg.mainPoolTotalCapacity(), 129_600e18);
+        assertEq(cfg.mainPoolTotalCapacity(), 10_000_000e18);
         assertEq(cfg.mainPoolRegenBps(), 1_000);
     }
 

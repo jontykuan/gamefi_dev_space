@@ -58,7 +58,7 @@ contract GameConfig is Ownable {
         defaultCargoCapacity = 1_000;
         towCostFuel = 50e18;
         mainPoolBaseRatePerHour = 18e18; // ~18 FUEL mixed value / hr
-        mainPoolTotalCapacity = 129_600e18; // 10 players * 18/hr * 24h * 30d
+        mainPoolTotalCapacity = 10_000_000e18; // S-10a: 10,000,000 main pool total capacity
         mainPoolRegenBps = 1_000; // 10% of base rate
         maxDockingFeePerHour = 10e18; // S-02 protocol cap: 10 FUEL / hr
         maxRosterSize = MAX_ROSTER_SIZE; // S-04a fleet roster cap: 10 ships

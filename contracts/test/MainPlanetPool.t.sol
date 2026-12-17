@@ -100,18 +100,18 @@ contract MainPlanetPoolTest is Test {
         // Claim after 10 hours at 6e18/hr -> 60e18 FUEL minted & deducted from pool
         vm.warp(block.timestamp + 10 hours);
         uint256 reserveBefore = pool.currentPoolReserve();
-        assertEq(reserveBefore, 129_600e18);
+        assertEq(reserveBefore, 10_000_000e18);
 
         uint256 fuelBefore = fuel.balanceOf(alice);
         vm.prank(alice);
         uint256 claimed = pool.claimMainPoolReward();
         assertEq(claimed, 60e18);
         assertEq(fuel.balanceOf(alice) - fuelBefore, 60e18);
-        assertEq(pool.poolReserve(), 129_600e18 - 60e18);
+        assertEq(pool.poolReserve(), 10_000_000e18 - 60e18);
 
-        // 10% of baseRate (1.8e18 / hr) regenerates over 10 hours -> +18e18
+        // S-10a: 1 active miner * 18/hr * 0.5x (>80% water) = 9e18/hr -> +90e18 over 10h, capped at 10,000,000e18
         vm.warp(block.timestamp + 10 hours);
-        assertEq(pool.currentPoolReserve(), 129_600e18 - 60e18 + 18e18);
+        assertEq(pool.currentPoolReserve(), 10_000_000e18);
     }
 
     /// @notice Abandon-reset reverts if any Active/InTransit fleet exists; once all fleets abandoned,

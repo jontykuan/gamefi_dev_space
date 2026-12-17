@@ -20,6 +20,9 @@ interface IMainPoolDockHook {
 
 interface IFleetRosterFuelReader {
     function getFleetHullModels(uint256 fleetId) external view returns (uint16[] memory);
+    function applyTransitDurabilityWear(uint256 fleetId, uint256 distance)
+        external
+        returns (uint256 points, uint256 shipsAffected);
 }
 
 
@@ -396,6 +399,10 @@ contract FleetStateMachine is IFleetState, Ownable {
         f.lastActionAt = uint64(block.timestamp);
         lastHoverSettleAt[fleetId] = uint64(block.timestamp);
         f.state = FleetState.IdleExposed;
+
+        if (fleetRoster != address(0) && t.distSq > 0) {
+            IFleetRosterFuelReader(fleetRoster).applyTransitDurabilityWear(fleetId, Math.sqrt(t.distSq));
+        }
 
         emit FleetStateChanged(fleetId, FleetState.InTransit, FleetState.IdleExposed);
         emit FleetCoordUpdated(fleetId, f.sectorId, f.coordHash, f.moveNonce);

@@ -7,6 +7,8 @@ import {FleetStateMachine} from "./FleetStateMachine.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 import {CargoLedger} from "./CargoLedger.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {GameConfig} from "./GameConfig.sol";
 
 /// @title PioneerShipNFT
 /// @notice Onboarding Pioneer Ship ("開拓者號") Soulbound NFT & starter resource grant.
@@ -28,6 +30,13 @@ contract PioneerShipNFT is ERC721, Ownable {
     FuelToken public immutable fuel;
     ShipHullRegistry public shipHullRegistry;
     CargoLedger public cargoLedger;
+    GameConfig public gameConfig;
+
+    // S-10b: Starter pack price-index switch (default ON), anchored to 20 FUEL mint cost, clamped [50, 300] FUEL
+    bool public starterPriceIndexEnabled = true;
+    uint256 public currentAnchorMintCost = PIONEER_MINT_COST;
+    uint256 public starterGrantMin = 50e18;
+    uint256 public starterGrantMax = 300e18;
 
     uint256 public nextTokenId = 1;
     mapping(address => bool) public starterClaimed;
@@ -38,9 +47,11 @@ contract PioneerShipNFT is ERC721, Ownable {
     error StarterPackNotClaimed(address player);
     error PioneerAlreadyMinted(address player, uint256 existingTokenId);
     error PioneerNonTransferable();
+    error InvalidStarterGrantBounds(uint256 minGrant, uint256 maxGrant);
 
     event ShipHullRegistryUpdated(address indexed shipHullRegistry);
     event StarterPackClaimed(address indexed player, uint256 fuelAmount);
+    event StarterPriceIndexUpdated(bool enabled, uint256 anchorMintCost, uint256 minGrant, uint256 maxGrant);
     event PioneerShipMinted(
         address indexed player,
         uint256 indexed tokenId,
@@ -63,16 +74,64 @@ contract PioneerShipNFT is ERC721, Ownable {
         cargoLedger = CargoLedger(_cargoLedger);
     }
 
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
+    }
+
+    function setStarterPriceIndexEnabled(bool enabled) external onlyOwner {
+        starterPriceIndexEnabled = enabled;
+        emit StarterPriceIndexUpdated(enabled, currentAnchorMintCost, starterGrantMin, starterGrantMax);
+    }
+
+    function setCurrentAnchorMintCost(uint256 nextMintCost) external onlyOwner {
+        currentAnchorMintCost = nextMintCost;
+        emit StarterPriceIndexUpdated(starterPriceIndexEnabled, nextMintCost, starterGrantMin, starterGrantMax);
+    }
+
+    function setStarterGrantBounds(uint256 minGrant, uint256 maxGrant) external onlyOwner {
+        if (minGrant > maxGrant) revert InvalidStarterGrantBounds(minGrant, maxGrant);
+        starterGrantMin = minGrant;
+        starterGrantMax = maxGrant;
+        emit StarterPriceIndexUpdated(starterPriceIndexEnabled, currentAnchorMintCost, minGrant, maxGrant);
+    }
+
+    /// @notice Effective Pioneer mint cost used for price-index anchoring (default 20 FUEL).
+    function effectivePioneerMintCost() public view returns (uint256) {
+        if (address(gameConfig) != address(0)) {
+            return gameConfig.getConfig().pioneerMintCost;
+        }
+        return currentAnchorMintCost;
+    }
+
+    /// @notice Price index in bps relative to the 20 FUEL base anchor (10_000 = 1.0x).
+    function currentPriceIndexBps() public view returns (uint256) {
+        return Math.mulDiv(effectivePioneerMintCost(), 10_000, PIONEER_MINT_COST);
+    }
+
+    /// @notice S-10b: Returns starter FUEL grant.
+    ///         When `starterPriceIndexEnabled` is true: clamp(100 FUEL * (mintCost / 20 FUEL), 50 FUEL, 300 FUEL).
+    ///         When disabled: fixed 100 FUEL (`STARTER_FUEL_GRANT`).
+    function currentStarterFuelGrant() public view returns (uint256) {
+        if (!starterPriceIndexEnabled) {
+            return STARTER_FUEL_GRANT;
+        }
+        uint256 raw = Math.mulDiv(STARTER_FUEL_GRANT, effectivePioneerMintCost(), PIONEER_MINT_COST);
+        if (raw < starterGrantMin) return starterGrantMin;
+        if (raw > starterGrantMax) return starterGrantMax;
+        return raw;
+    }
+
     /// @notice Tutorial Step 1: claim one-time starter FUEL pack per address.
     function claimStarterPack() external {
         if (starterClaimed[msg.sender]) revert StarterPackAlreadyClaimed(msg.sender);
         starterClaimed[msg.sender] = true;
+        uint256 grant = currentStarterFuelGrant();
         if (address(cargoLedger) != address(0)) {
-            cargoLedger.creditBound(msg.sender, 0, STARTER_FUEL_GRANT);
+            cargoLedger.creditBound(msg.sender, 0, grant);
         } else {
-            fuel.mint(msg.sender, STARTER_FUEL_GRANT);
+            fuel.mint(msg.sender, grant);
         }
-        emit StarterPackClaimed(msg.sender, STARTER_FUEL_GRANT);
+        emit StarterPackClaimed(msg.sender, grant);
     }
 
     /// @notice Tutorial Step 2: burn starter FUEL to mint one lifetime Pioneer Ship NFT and create the first fleet.
@@ -84,10 +143,11 @@ contract PioneerShipNFT is ERC721, Ownable {
         uint256 existing = pioneerTokenOf[msg.sender];
         if (existing != 0) revert PioneerAlreadyMinted(msg.sender, existing);
 
+        uint256 mintCost = effectivePioneerMintCost();
         if (address(cargoLedger) != address(0)) {
-            cargoLedger.consumeAssetBoundFirst(msg.sender, 0, PIONEER_MINT_COST);
+            cargoLedger.consumeAssetBoundFirst(msg.sender, 0, mintCost);
         } else {
-            fuel.burnFrom(msg.sender, PIONEER_MINT_COST);
+            fuel.burnFrom(msg.sender, mintCost);
         }
 
         tokenId = nextTokenId++;

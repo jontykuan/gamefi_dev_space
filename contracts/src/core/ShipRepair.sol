@@ -61,14 +61,21 @@ contract ShipRepair is Ownable {
     IRepairBayProvider public repairBayProvider;
     uint256 public mainPlanetId = 1;
 
+    // S-10c: Parameterized per-durability-point repair pricing (2 Silicon + 5 FUEL / point; 80% / 8折 at outer repair bay)
+    uint256 public repairSiliconPerDurability = 2;
+    uint256 public repairFuelPerDurability = 5e18;
+    uint16 public repairBayDiscountBps = 8_000; // 80% (8折)
+
     error UnauthorizedFleetOwner(uint256 fleetId);
     error FleetInTransitCannotRepair(uint256 fleetId);
     error FleetMustBeDocked(uint256 fleetId);
     error NoRepairBayOnPlanet(uint256 planetId);
     error ShipAlreadyFullHp(uint256 fleetId, uint256 shipIndex);
     error InvalidRepairBayLevel(uint8 level);
+    error InvalidRepairDiscountBps(uint16 discountBps);
 
     event RepairBayProviderUpdated(address indexed provider);
+    event RepairUnitCostsUpdated(uint256 siliconPerDurability, uint256 fuelPerDurability, uint16 bayDiscountBps);
     event ShipRepaired(
         uint256 indexed fleetId,
         uint256 indexed shipIndex,
@@ -105,6 +112,20 @@ contract ShipRepair is Ownable {
         mainPlanetId = _mainPlanetId;
     }
 
+    function setRepairUnitCosts(
+        uint256 siliconPerDurability,
+        uint256 fuelPerDurability,
+        uint16 bayDiscountBps
+    ) external onlyOwner {
+        if (bayDiscountBps == 0 || bayDiscountBps > BPS_DENOMINATOR) {
+            revert InvalidRepairDiscountBps(bayDiscountBps);
+        }
+        repairSiliconPerDurability = siliconPerDurability;
+        repairFuelPerDurability = fuelPerDurability;
+        repairBayDiscountBps = bayDiscountBps;
+        emit RepairUnitCostsUpdated(siliconPerDurability, fuelPerDurability, bayDiscountBps);
+    }
+
     /// @notice Protocol-fixed repair bay fee & material cost multiplier by level (no planet owner override).
     function getTierParams(uint8 bayLevel) public pure returns (uint16 feeBps, uint16 materialCostBps) {
         if (bayLevel == 1) return (500, 10_000); // 5% fee, 100% materials
@@ -123,28 +144,22 @@ contract ShipRepair is Ownable {
         (uint8 bayLevel, bool isMainFree) = _effectiveBayLevel(planetId);
         if (bayLevel == 0) revert NoRepairBayOnPlanet(planetId);
 
-        (CombatMath.ShipUnit memory unit, uint16 hullModelId) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
+        (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
         if (unit.hp >= unit.maxHp) revert ShipAlreadyFullHp(fleetId, shipIndex);
 
-        (uint16 tierFeeBps, uint16 matBps) = getTierParams(bayLevel);
+        (uint16 tierFeeBps,) = getTierParams(bayLevel);
+        uint16 effCostBps = isMainFree ? uint16(BPS_DENOMINATOR) : repairBayDiscountBps;
         q.bayLevel = bayLevel;
-        q.materialCostBps = matBps;
+        q.materialCostBps = effCostBps;
         q.isCrippled = unit.hp * 100 <= unit.maxHp * 20;
 
-        if (q.isCrippled) {
-            q.fuelBurn = CRIPPLED_BASE_FUEL;
-            q.siliconCost = _ceilDiv(CRIPPLED_BASE_SILICON * matBps, BPS_DENOMINATOR);
-            q.hexSteelCost = _ceilDiv(CRIPPLED_BASE_HEX_STEEL * matBps, BPS_DENOMINATOR);
-            q.aetheriumCost = hullModelId == HULL_PIONEER ? 0 : _ceilDiv(CRIPPLED_BASE_AETHERIUM * matBps, BPS_DENOMINATOR);
-        } else {
-            uint256 dmgBps = ((unit.maxHp - unit.hp) * BPS_DENOMINATOR) / unit.maxHp;
-            q.fuelBurn = _ceilDiv(LIGHT_BASE_FUEL * dmgBps, BPS_DENOMINATOR);
-            uint256 rawSil = _ceilDiv(LIGHT_BASE_SILICON * dmgBps, BPS_DENOMINATOR);
-            uint256 rawHex = _ceilDiv(LIGHT_BASE_HEX_STEEL * dmgBps, BPS_DENOMINATOR);
-            q.siliconCost = rawSil == 0 ? 0 : _ceilDiv(rawSil * matBps, BPS_DENOMINATOR);
-            q.hexSteelCost = rawHex == 0 ? 0 : _ceilDiv(rawHex * matBps, BPS_DENOMINATOR);
-            q.aetheriumCost = 0;
-        }
+        uint256 missingDurability = unit.maxHp - unit.hp;
+        uint256 rawFuel = missingDurability * repairFuelPerDurability;
+        uint256 rawSilicon = missingDurability * repairSiliconPerDurability;
+        q.fuelBurn = _ceilDiv(rawFuel * effCostBps, BPS_DENOMINATOR);
+        q.siliconCost = _ceilDiv(rawSilicon * effCostBps, BPS_DENOMINATOR);
+        q.hexSteelCost = 0;
+        q.aetheriumCost = 0;
 
         bool ownerOwnShip = !isMainFree && planets.ownerOf(planetId) == info.owner;
         q.bayFeeBps = (isMainFree || ownerOwnShip) ? 0 : tierFeeBps;

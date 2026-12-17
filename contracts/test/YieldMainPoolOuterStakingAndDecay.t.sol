@@ -160,11 +160,11 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         assertEq(ledger.getBoundBalance(alice, 0), starterBoundFuel + 6e18);
         assertEq(ledger.getBoundBalance(alice, 1), 8);
         assertEq(ledger.getBoundBalance(alice, 2), 4);
-        assertEq(mainPool.poolReserve(), 129_600e18 - 18e18);
+        assertEq(mainPool.poolReserve(), 10_000_000e18 - 18e18);
 
         // 7-day 10% regeneration restores pool up to total capacity 129,600e18
         vm.warp(block.timestamp + 7 days);
-        assertEq(mainPool.currentPoolReserve(), 129_600e18);
+        assertEq(mainPool.currentPoolReserve(), 10_000_000e18);
 
         // Fill Pioneer cargo hold to 990 / 1,000 weight (495 Silicon * w2 = 990) -> 10 weight left
         ledger.creditFleetCargo(fAlice, 1, 495);
@@ -202,10 +202,10 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         vm.warp(block.timestamp + uint256(elapsedSeconds));
 
         uint256 reserve = mainPool.currentPoolReserve();
-        assertLe(reserve, 129_600e18);
+        assertLe(reserve, 10_000_000e18);
 
         (uint256 fOut, uint256 sOut, uint256 cOut, uint256 poolUnits) = mainPool.pendingTriSplitReward(alice);
-        assertLe(poolUnits, 129_600e18);
+        assertLe(poolUnits, 10_000_000e18);
         assertLe(sOut * 2 + cOut, 1_000);
 
         vm.prank(alice);

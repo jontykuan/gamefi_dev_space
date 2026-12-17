@@ -51,6 +51,10 @@ contract FleetRoster is IFleetRoster, Ownable {
     mapping(uint256 => bool) private _lockedForCombat;
     mapping(address => bool) public authorizedModules;
 
+    // S-10d: Parameterized durability wear rates (Transit: 1 / 1,000 units; Mining: 1 / hour)
+    uint256 public transitWearUnitsPerPoint = 1_000;
+    uint256 public miningWearSecondsPerPoint = 1 hours;
+
     error CannotSplitSingleShipFleet(uint256 fleetId, uint256 currentLength);
     error InvalidShipIndex(uint256 fleetId, uint256 index, uint256 length);
     error CannotSplitChargedTowShip(uint256 fleetId);
@@ -63,6 +67,10 @@ contract FleetRoster is IFleetRoster, Ownable {
     );
     event DurabilityDeducted(
         uint256 indexed fleetId, WearSource indexed source, uint256 wearBps, uint256 shipsAffected
+    );
+    event DurabilityWearRatesUpdated(uint256 transitUnitsPerPoint, uint256 miningSecondsPerPoint);
+    event DurabilityPointsDeducted(
+        uint256 indexed fleetId, WearSource indexed source, uint256 points, uint256 shipsAffected
     );
 
     constructor(address _fleetState) Ownable(msg.sender) {
@@ -289,6 +297,72 @@ contract FleetRoster is IFleetRoster, Ownable {
             shipsAffected += 1;
         }
         emit DurabilityDeducted(fleetId, source, wearBps, shipsAffected);
+    }
+
+    /// @notice S-10d: Owner updates parameterized transit & mining durability wear rates (0 disables wear).
+    function setDurabilityWearRates(uint256 _transitUnitsPerPoint, uint256 _miningSecondsPerPoint) external onlyOwner {
+        transitWearUnitsPerPoint = _transitUnitsPerPoint;
+        miningWearSecondsPerPoint = _miningSecondsPerPoint;
+        emit DurabilityWearRatesUpdated(_transitUnitsPerPoint, _miningSecondsPerPoint);
+    }
+
+    function computeTransitWearPoints(uint256 distance) public view returns (uint256) {
+        if (transitWearUnitsPerPoint == 0) return 0;
+        return distance / transitWearUnitsPerPoint;
+    }
+
+    function computeMiningWearPoints(uint256 elapsedSeconds) public view returns (uint256) {
+        if (miningWearSecondsPerPoint == 0) return 0;
+        return elapsedSeconds / miningWearSecondsPerPoint;
+    }
+
+    /// @notice S-10d: Deducts flat durability points from every non-Pioneer ship in `fleetId`.
+    function deductDurabilityPoints(uint256 fleetId, uint256 points, WearSource source)
+        public
+        returns (uint256 shipsAffected)
+    {
+        if (msg.sender != owner() && msg.sender != address(fleetState) && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        if (points == 0) return 0;
+
+        uint256 len = _rosters[fleetId].length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (_rosterHullModels[fleetId][i] == HULL_PIONEER) {
+                continue;
+            }
+            CombatMath.ShipUnit storage u = _rosters[fleetId][i];
+            if (u.maxHp == 0) continue;
+            u.hp = u.hp > points ? u.hp - points : 0;
+            shipsAffected += 1;
+        }
+        emit DurabilityPointsDeducted(fleetId, source, points, shipsAffected);
+    }
+
+    function applyTransitDurabilityWear(uint256 fleetId, uint256 distance)
+        external
+        returns (uint256 points, uint256 shipsAffected)
+    {
+        if (msg.sender != owner() && msg.sender != address(fleetState) && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        points = computeTransitWearPoints(distance);
+        if (points > 0) {
+            shipsAffected = deductDurabilityPoints(fleetId, points, WearSource.Transit);
+        }
+    }
+
+    function applyMiningDurabilityWear(uint256 fleetId, uint256 elapsedSeconds)
+        external
+        returns (uint256 points, uint256 shipsAffected)
+    {
+        if (msg.sender != owner() && msg.sender != address(fleetState) && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        points = computeMiningWearPoints(elapsedSeconds);
+        if (points > 0) {
+            shipsAffected = deductDurabilityPoints(fleetId, points, WearSource.Mining);
+        }
     }
 
     /// @notice S-09g: Returns true if ship at `shipIndex` is crippled by durability (<=20%); Pioneer is exempt.

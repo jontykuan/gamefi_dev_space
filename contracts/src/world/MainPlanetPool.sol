@@ -56,6 +56,16 @@ contract MainPlanetPool is Ownable {
     /// @notice S-09c: MainPlanetPool yields tradable FUEL (wallet) + tradable minerals (fleet cargo) by default.
     bool public tradableOutputEnabled = true;
 
+    // S-10a: Parameterized equilibrium regen: hourlyRegen = activeMinerCount * regenBasePerActiveMinerPerHour * factorBps / 10_000
+    uint256 public activeMinerCount;
+    bool public equilibriumRegenEnabled = true;
+    uint256 public regenBasePerActiveMinerPerHour = 18e18;
+    uint256 public lowWaterThresholdBps = 2_000; // < 20% -> 1.5x
+    uint256 public highWaterThresholdBps = 8_000; // > 80% -> 0.5x
+    uint256 public lowWaterFactorBps = 15_000; // 1.5x
+    uint256 public midWaterFactorBps = 10_000; // 1.0x
+    uint256 public highWaterFactorBps = 5_000; // 0.5x
+
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
 
@@ -67,6 +77,7 @@ contract MainPlanetPool is Ownable {
     error ActiveFleetsRemaining(address player, uint256 activeCount);
     error FleetNotDockedAtMainPlanet(uint256 fleetId, uint256 dockedPlanetId, uint256 requiredMainPlanetId);
     error UnauthorizedDockHookCaller(address caller);
+    error InvalidWaterThresholds(uint256 lowBps, uint256 highBps);
 
     event MainPoolMiningStarted(address indexed player, uint256 indexed fleetId, uint256 createdBlock);
     event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId);
@@ -82,6 +93,14 @@ contract MainPlanetPool is Ownable {
         uint256 remainingPoolReserve
     );
     event AccountAbandonedAndReset(address indexed player, uint256 newCreatedBlock, uint256 forfeitedPendingReward);
+    event EquilibriumRegenParamsUpdated(
+        uint256 perMinerPerHour,
+        uint256 lowThreshBps,
+        uint256 highThreshBps,
+        uint256 lowFactorBps,
+        uint256 midFactorBps,
+        uint256 highFactorBps
+    );
 
     constructor(
         address _pioneerShip,
@@ -116,6 +135,64 @@ contract MainPlanetPool is Ownable {
         mainPlanetId = _mainPlanetId;
     }
 
+    function setEquilibriumRegenEnabled(bool enabled) external onlyOwner {
+        _syncPool();
+        equilibriumRegenEnabled = enabled;
+    }
+
+    function setEquilibriumRegenParams(
+        uint256 perMinerPerHour,
+        uint256 lowThreshBps,
+        uint256 highThreshBps,
+        uint256 lowFactorBps,
+        uint256 midFactorBps,
+        uint256 highFactorBps
+    ) external onlyOwner {
+        if (lowThreshBps > highThreshBps || highThreshBps > BPS_DENOMINATOR) {
+            revert InvalidWaterThresholds(lowThreshBps, highThreshBps);
+        }
+        _syncPool();
+        regenBasePerActiveMinerPerHour = perMinerPerHour;
+        lowWaterThresholdBps = lowThreshBps;
+        highWaterThresholdBps = highThreshBps;
+        lowWaterFactorBps = lowFactorBps;
+        midWaterFactorBps = midFactorBps;
+        highWaterFactorBps = highFactorBps;
+        emit EquilibriumRegenParamsUpdated(
+            perMinerPerHour, lowThreshBps, highThreshBps, lowFactorBps, midFactorBps, highFactorBps
+        );
+    }
+
+    /// @notice S-10a: Water-level factor in bps (<20% => 1.5x, >80% => 0.5x, otherwise 1.0x).
+    function getCurrentRegenFactorBps() public view returns (uint256) {
+        uint256 totalCap = gameConfig.mainPoolTotalCapacity();
+        if (totalCap == 0) return midWaterFactorBps;
+        uint256 reserve = Math.min(poolReserve, totalCap);
+        if (reserve * BPS_DENOMINATOR < totalCap * lowWaterThresholdBps) {
+            return lowWaterFactorBps;
+        }
+        if (reserve * BPS_DENOMINATOR > totalCap * highWaterThresholdBps) {
+            return highWaterFactorBps;
+        }
+        return midWaterFactorBps;
+    }
+
+    /// @notice S-10a: Hourly pool regeneration under the parameterized equilibrium formula.
+    function getCurrentRegenPerHour() public view returns (uint256) {
+        if (equilibriumRegenEnabled) {
+            if (activeMinerCount == 0 || regenBasePerActiveMinerPerHour == 0) return 0;
+            uint256 baseHourly = activeMinerCount * regenBasePerActiveMinerPerHour;
+            return Math.mulDiv(baseHourly, getCurrentRegenFactorBps(), BPS_DENOMINATOR);
+        }
+        uint256 regenBps = gameConfig.mainPoolRegenBps();
+        if (triSplitBoundEnabled) {
+            uint256 totalCap = gameConfig.mainPoolTotalCapacity();
+            uint256 regenPerPeriod = Math.mulDiv(totalCap, regenBps, BPS_DENOMINATOR);
+            return Math.mulDiv(regenPerPeriod, 1 hours, REGEN_PERIOD);
+        }
+        return Math.mulDiv(gameConfig.mainPoolBaseRatePerHour(), regenBps, BPS_DENOMINATOR);
+    }
+
     /// @notice R-08 docking hook invoked by `FleetStateMachine` whenever a fleet's `dockedPlanetId` changes.
     ///         Freezes accrual upon leaving `mainPlanetId` and resumes from `block.timestamp` upon returning,
     ///         so time spent docked at outer planets or in space never accrues main-pool rewards.
@@ -144,25 +221,35 @@ contract MainPlanetPool is Ownable {
             return Math.min(poolReserve, totalCap);
         }
         uint256 elapsed = block.timestamp - uint256(lastPoolUpdateAt);
-        uint256 regenBps = gameConfig.mainPoolRegenBps();
         uint256 regenerated;
-        if (triSplitBoundEnabled) {
-            uint256 regenPerPeriod = Math.mulDiv(totalCap, regenBps, BPS_DENOMINATOR);
-            if (elapsed >= REGEN_PERIOD && regenPerPeriod >= totalCap) {
-                return totalCap;
-            }
-            // Cap elapsed contribution safely without overflow even under extreme fuzz timestamps
+        if (equilibriumRegenEnabled) {
+            uint256 regenPerHour = getCurrentRegenPerHour();
             uint256 maxNeeded = totalCap > poolReserve ? totalCap - poolReserve : 0;
-            if (maxNeeded == 0 || regenPerPeriod == 0) {
+            if (maxNeeded == 0 || regenPerHour == 0) {
                 return Math.min(poolReserve, totalCap);
             }
-            uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, REGEN_PERIOD, regenPerPeriod) + REGEN_PERIOD;
+            uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, 1 hours, regenPerHour) + 1 hours;
             uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
-            regenerated = Math.mulDiv(regenPerPeriod, boundedElapsed, REGEN_PERIOD);
+            regenerated = Math.mulDiv(regenPerHour, boundedElapsed, 1 hours);
         } else {
-            uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
-            uint256 regenPerHour = Math.mulDiv(baseRate, regenBps, BPS_DENOMINATOR);
-            regenerated = Math.mulDiv(regenPerHour, elapsed, 1 hours);
+            uint256 regenBps = gameConfig.mainPoolRegenBps();
+            if (triSplitBoundEnabled) {
+                uint256 regenPerPeriod = Math.mulDiv(totalCap, regenBps, BPS_DENOMINATOR);
+                if (elapsed >= REGEN_PERIOD && regenPerPeriod >= totalCap) {
+                    return totalCap;
+                }
+                uint256 maxNeeded = totalCap > poolReserve ? totalCap - poolReserve : 0;
+                if (maxNeeded == 0 || regenPerPeriod == 0) {
+                    return Math.min(poolReserve, totalCap);
+                }
+                uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, REGEN_PERIOD, regenPerPeriod) + REGEN_PERIOD;
+                uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
+                regenerated = Math.mulDiv(regenPerPeriod, boundedElapsed, REGEN_PERIOD);
+            } else {
+                uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
+                uint256 regenPerHour = Math.mulDiv(baseRate, regenBps, BPS_DENOMINATOR);
+                regenerated = Math.mulDiv(regenPerHour, elapsed, 1 hours);
+            }
         }
         if (regenerated >= totalCap || poolReserve >= totalCap - regenerated) {
             return totalCap;
@@ -261,6 +348,7 @@ contract MainPlanetPool is Ownable {
             accruedReward: 0,
             active: true
         });
+        activeMinerCount += 1;
 
         fleetState.touchAction(fleetId);
         emit MainPoolMiningStarted(msg.sender, fleetId, accountCreatedBlock[msg.sender]);
@@ -280,8 +368,10 @@ contract MainPlanetPool is Ownable {
     function stopMining() external {
         MinerSession storage s = miners[msg.sender];
         if (!s.active) revert NotMiningInMainPool(msg.sender);
+        _syncPool();
         uint256 fid = s.fleetId;
         delete miners[msg.sender];
+        if (activeMinerCount > 0) activeMinerCount -= 1;
         emit MainPoolMiningStopped(msg.sender, fid);
     }
 
@@ -300,7 +390,9 @@ contract MainPlanetPool is Ownable {
 
         uint256 forfeited = pendingMainPoolReward(msg.sender);
         if (miners[msg.sender].active) {
+            _syncPool();
             delete miners[msg.sender];
+            if (activeMinerCount > 0) activeMinerCount -= 1;
         }
 
         accountCreatedBlock[msg.sender] = block.number;

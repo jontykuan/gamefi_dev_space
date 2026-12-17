@@ -39,6 +39,8 @@ contract SnapshotCombat is Ownable {
     FuelToken public immutable fuel;
 
     IOuterMinerStatusReader public planetDocking;
+    /// @notice S-10c: Minimum 1-unit loot floor when defender has >0 stock and lootRatioBps > 0 (toggleable).
+    bool public lootMinOneEnabled = true;
 
     struct Battle {
         uint256 attackerFleetId;
@@ -73,6 +75,7 @@ contract SnapshotCombat is Ownable {
     event CombatHpWrittenBack(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event LootClaimed(uint256 indexed battleId, address indexed claimer);
     event CargoUnlockedOnTimeout(uint256 indexed battleId);
+    event LootMinOneUpdated(bool enabled);
 
     constructor(address _fleetState, address _fleetRoster, address _cargoLedger, address _fuel) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -83,6 +86,21 @@ contract SnapshotCombat is Ownable {
 
     function setPlanetDocking(address _planetDocking) external onlyOwner {
         planetDocking = IOuterMinerStatusReader(_planetDocking);
+    }
+
+    function setLootMinOneEnabled(bool enabled) external onlyOwner {
+        lootMinOneEnabled = enabled;
+        emit LootMinOneUpdated(enabled);
+    }
+
+    /// @notice S-10c: Computes loot amount for a single resource stack, applying min(1) floor when enabled.
+    function computeLootAmount(uint256 snapAmount, uint256 lootRatioBps) public view returns (uint256) {
+        if (snapAmount == 0 || lootRatioBps == 0) return 0;
+        uint256 raw = (snapAmount * lootRatioBps) / CombatMath.BPS_DENOM;
+        if (lootMinOneEnabled && raw == 0) {
+            return 1;
+        }
+        return raw;
     }
 
     function initiateCombatLock(
@@ -174,7 +192,7 @@ contract SnapshotCombat is Ownable {
 
         b.settled = true;
         for (uint256 i = 0; i < b.snapResourceIds.length; ++i) {
-            uint256 lootAmt = (b.snapAmounts[i] * b.lootRatioBps) / CombatMath.BPS_DENOM;
+            uint256 lootAmt = computeLootAmount(b.snapAmounts[i], b.lootRatioBps);
             if (lootAmt > 0) {
                 cargoLedger.debitFleetCargoForCombat(b.defenderFleetId, b.snapResourceIds[i], lootAmt);
                 cargoLedger.creditFleetCargo(b.attackerFleetId, b.snapResourceIds[i], lootAmt);
