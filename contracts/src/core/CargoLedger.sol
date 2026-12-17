@@ -11,6 +11,10 @@ import {GameConfig} from "./GameConfig.sol";
 import {ResourceRegistry} from "./ResourceRegistry.sol";
 import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 
+interface IRosterCapacityReader {
+    function getTotalCargoCapacity(uint256 fleetId) external view returns (uint256);
+}
+
 /// @title CargoLedger
 /// @notice Separates internal deep-space `fleetCargo` ledger from external ERC-1155/ERC-20 wallet balances (T-103 / G-03d).
 ///         - Dual cargo caps: max 16 distinct lootable resource types + total hull capacity (default 1,000 via GameConfig).
@@ -30,6 +34,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     ICoordHasher public coordHasher;
     ResourceRegistry public resourceRegistry;
     ShipHullRegistry public shipHullRegistry;
+    IRosterCapacityReader public fleetRoster;
 
     uint256 public defaultHomePlanetId = 1;
     uint32 public defaultHomeSectorId = 0;
@@ -63,6 +68,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     event ResourceRegistryUpdated(address indexed resourceRegistry);
     event DefaultHomePlanetUpdated(uint256 indexed planetId, uint32 sectorId, bytes32 coordHash);
     event ShipHullRegistryUpdated(address indexed shipHullRegistry);
+    event FleetRosterUpdated(address indexed fleetRoster);
     event FleetHullModelUpdated(uint256 indexed fleetId, uint16 indexed hullModelId);
     event FleetCapacityUpdated(uint256 indexed fleetId, uint256 maxCapacity);
     event BoundAssetCredited(address indexed user, uint16 indexed assetId, uint256 amount);
@@ -112,6 +118,11 @@ contract CargoLedger is ICargoLedger, Ownable {
     function setShipHullRegistry(address _shipHullRegistry) external onlyOwner {
         shipHullRegistry = ShipHullRegistry(_shipHullRegistry);
         emit ShipHullRegistryUpdated(_shipHullRegistry);
+    }
+
+    function setFleetRoster(address _fleetRoster) external onlyOwner {
+        fleetRoster = IRosterCapacityReader(_fleetRoster);
+        emit FleetRosterUpdated(_fleetRoster);
     }
 
     function setFleetHullModel(uint256 fleetId, uint16 hullModelId) external onlyAuthorized {
@@ -404,6 +415,10 @@ contract CargoLedger is ICargoLedger, Ownable {
     function _maxCapacityFor(uint256 fleetId) internal view returns (uint256) {
         uint256 overrideCap = _fleetCapacityOverride[fleetId];
         if (overrideCap != 0) return overrideCap;
+        if (address(fleetRoster) != address(0)) {
+            uint256 rosterCap = fleetRoster.getTotalCargoCapacity(fleetId);
+            if (rosterCap > 0) return rosterCap;
+        }
         if (address(shipHullRegistry) != address(0) && hasFleetHullModel[fleetId]) {
             return shipHullRegistry.getCargoCapacity(fleetHullModel[fleetId]);
         }

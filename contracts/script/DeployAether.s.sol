@@ -11,6 +11,7 @@ import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
 import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
 import {ShipModuleManager} from "../src/core/ShipModuleManager.sol";
 import {RecipeEngine} from "../src/core/RecipeEngine.sol";
+import {Shipyard} from "../src/core/Shipyard.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -44,6 +45,7 @@ contract DeployAether is Script {
     ShipHullRegistry public shipHullRegistry;
     ShipModuleManager public shipModuleManager;
     RecipeEngine public recipeEngine;
+    Shipyard public shipyard;
     FleetStateMachine public fsm;
     PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
@@ -99,6 +101,13 @@ contract DeployAether is Script {
             address(fuel),
             address(coordHasher),
             address(planets)
+        );
+        shipyard = new Shipyard(
+            address(fsm),
+            address(shipHullRegistry),
+            address(roster),
+            address(ledger),
+            address(gameConfig)
         );
         recipeEngine = new RecipeEngine(
             address(fsm),
@@ -167,6 +176,14 @@ contract DeployAether is Script {
         fuel.setMinter(address(pioneerShip), true);
 
         roster.setAuthorizedModule(address(combat), true);
+        roster.setAuthorizedModule(address(shipyard), true);
+        roster.setGameConfig(address(gameConfig));
+        roster.setShipHullRegistry(address(shipHullRegistry));
+        roster.setCargoLedger(address(ledger));
+        roster.setShipModuleManager(address(shipModuleManager));
+        ledger.setFleetRoster(address(roster));
+        ledger.setAuthorizedModule(address(shipyard), true);
+        fsm.setAuthorizedModule(address(shipyard), true);
         ledger.setAuthorizedModule(address(extractor), true);
         ledger.setAuthorizedModule(address(combat), true);
         fsm.setAuthorizedModule(address(deepSpaceTrade), true);

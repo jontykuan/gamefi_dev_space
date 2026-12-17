@@ -7,6 +7,8 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 /// @notice Centralized configurable storage for Project Aether economic and gameplay parameters.
 ///         Defaults reflect the 2026-12-17 finalized owner rulings; only owner can update.
 contract GameConfig is Ownable {
+    uint256 public constant MAX_ROSTER_SIZE = 10;
+
     struct Config {
         uint256 starterFuelGrant;
         uint256 pioneerMintCost;
@@ -30,6 +32,7 @@ contract GameConfig is Ownable {
     uint256 public mainPoolTotalCapacity;
     uint256 public mainPoolRegenBps;
     uint256 public maxDockingFeePerHour;
+    uint256 public maxRosterSize;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -53,6 +56,7 @@ contract GameConfig is Ownable {
         mainPoolTotalCapacity = 129_600e18; // 10 players * 18/hr * 24h * 30d
         mainPoolRegenBps = 1_000; // 10% of base rate
         maxDockingFeePerHour = 10e18; // S-02 protocol cap: 10 FUEL / hr
+        maxRosterSize = MAX_ROSTER_SIZE; // S-04a fleet roster cap: 10 ships
     }
 
     function getConfig() external view returns (Config memory) {
@@ -102,6 +106,12 @@ contract GameConfig is Ownable {
 
     function setMaxDockingFeePerHour(uint256 nextMaxFee) external onlyOwner {
         maxDockingFeePerHour = nextMaxFee;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMaxRosterSize(uint256 nextMax) external onlyOwner {
+        require(nextMax > 0 && nextMax <= 16, "invalid max roster size");
+        maxRosterSize = nextMax;
         emit GameConfigUpdated(msg.sender);
     }
 
