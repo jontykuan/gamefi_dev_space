@@ -21,6 +21,7 @@ contract PlanetInfra is Ownable {
     mapping(uint16 => uint256) public resourceUnitWeight;
     mapping(uint256 => uint8) public infraLevel; // 0..3
     mapping(uint256 => uint16) public planetTaxBps;
+    mapping(uint256 => uint256) public planetDockingFeePerHour;
 
     // planetId => epoch => user => blacklisted
     mapping(uint256 => mapping(uint256 => mapping(address => bool))) private _blacklist;
@@ -33,12 +34,14 @@ contract PlanetInfra is Ownable {
     error BlacklistRequiresLevel3(uint256 planetId);
     error DailyCargoQuotaExceeded(uint256 planetId, address user, uint256 used, uint256 limit);
     error TaxTooHigh(uint16 bps);
+    error DockingFeeTooHigh(uint256 feePerHour, uint256 maxAllowed);
     error InsufficientCommForResourceTransfer(uint256 planetId, uint16 resourceId, uint8 currentComm, uint8 requiredComm);
 
     event GameConfigUpdated(address indexed gameConfig);
     event ResourceRegistryUpdated(address indexed resourceRegistry);
     event InfraUpgraded(uint256 indexed planetId, uint8 level);
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
+    event PlanetDockingFeeUpdated(uint256 indexed planetId, uint256 feePerHour);
     event BlacklistUpdated(uint256 indexed planetId, uint256 indexed epoch, address indexed user, bool blocked);
 
     constructor(address _planets) Ownable(msg.sender) {
@@ -165,6 +168,18 @@ contract PlanetInfra is Ownable {
         if (taxBps > 5_000) revert TaxTooHigh(taxBps);
         planetTaxBps[planetId] = taxBps;
         emit PlanetTaxUpdated(planetId, taxBps);
+    }
+
+    function maxDockingFeePerHour() public view returns (uint256) {
+        return address(gameConfig) != address(0) ? gameConfig.maxDockingFeePerHour() : 10e18;
+    }
+
+    function setPlanetDockingFeePerHour(uint256 planetId, uint256 feePerHour) external {
+        if (planets.ownerOf(planetId) != msg.sender) revert UnauthorizedPlanetOwner();
+        uint256 maxAllowed = maxDockingFeePerHour();
+        if (feePerHour > maxAllowed) revert DockingFeeTooHigh(feePerHour, maxAllowed);
+        planetDockingFeePerHour[planetId] = feePerHour;
+        emit PlanetDockingFeeUpdated(planetId, feePerHour);
     }
 
     function setBlacklisted(uint256 planetId, address user, bool blocked) external {

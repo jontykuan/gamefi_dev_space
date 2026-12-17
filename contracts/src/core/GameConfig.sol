@@ -29,6 +29,7 @@ contract GameConfig is Ownable {
     uint256 public mainPoolBaseRatePerHour;
     uint256 public mainPoolTotalCapacity;
     uint256 public mainPoolRegenBps;
+    uint256 public maxDockingFeePerHour;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -51,6 +52,7 @@ contract GameConfig is Ownable {
         mainPoolBaseRatePerHour = 18e18; // ~18 FUEL mixed value / hr
         mainPoolTotalCapacity = 129_600e18; // 10 players * 18/hr * 24h * 30d
         mainPoolRegenBps = 1_000; // 10% of base rate
+        maxDockingFeePerHour = 10e18; // S-02 protocol cap: 10 FUEL / hr
     }
 
     function getConfig() external view returns (Config memory) {
@@ -95,6 +97,11 @@ contract GameConfig is Ownable {
         mainPoolBaseRatePerHour = baseRatePerHour;
         mainPoolTotalCapacity = totalCapacity;
         mainPoolRegenBps = regenBps;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMaxDockingFeePerHour(uint256 nextMaxFee) external onlyOwner {
+        maxDockingFeePerHour = nextMaxFee;
         emit GameConfigUpdated(msg.sender);
     }
 

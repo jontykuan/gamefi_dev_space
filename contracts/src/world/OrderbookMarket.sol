@@ -108,6 +108,7 @@ contract OrderbookMarket {
     function fillOrder(uint256 orderId, uint256 fillAmount, uint16 maxBuyerTaxBps) external {
         Order storage o = orders[orderId];
         if (!o.active || block.number > o.expiryBlock) revert OrderInactiveOrExpired(orderId);
+        if (infra.isBlacklisted(o.planetId, msg.sender)) revert BlacklistedByPlanet(o.planetId, msg.sender);
         if (fillAmount == 0 || fillAmount > o.remainingAmount) {
             revert InsufficientOrderAmount(o.remainingAmount, fillAmount);
         }

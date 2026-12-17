@@ -102,6 +102,9 @@ contract DeployAether is Script {
         docking.setCargoLedger(address(ledger));
         docking.setGameConfig(address(gameConfig));
         docking.setPlanetInfra(address(infra));
+        docking.setFuelToken(address(fuel));
+        docking.setResourceTokens(address(tokens));
+        tokens.setOperator(address(docking), true);
         ledger.setAuthorizedModule(address(docking), true);
         fsm.setAuthorizedModule(address(mainPool), true);
         fuel.setMinter(address(mainPool), true);
