@@ -181,8 +181,8 @@ contract FacilityRegistryTest is Test {
     }
 
     function testThreeStackedExtractorsLowVeinInterleavedClaimAndDemolishZeroOvermint() public {
-        // Planet at Infra Lv.2 (extractCap = 3), maxScale = 2, Silicon Iron vein with only 500 remaining
-        uint256 initialVein = 500;
+        // Planet at Infra Lv.2 (extractCap = 3), maxScale = 2, Silicon Iron vein with only 50 remaining (R-08 10x rate)
+        uint256 initialVein = 50;
         uint256 p1 = planets.mintPlanet(alice, 1, 1, initialVein, 2);
 
         vm.startPrank(alice);
@@ -210,12 +210,12 @@ contract FacilityRegistryTest is Test {
         uint256 fuelBefore = fuel.balanceOf(alice);
 
         uint256 y3 = facilities.claimExtractorOutput(inst3);
-        assertEq(y3, 200);
-        assertEq(facilities.getVeinRemaining(p1, 1), 300);
+        assertEq(y3, 20);
+        assertEq(facilities.getVeinRemaining(p1, 1), 30);
 
-        // Demolish inst2 settles unclaimed yield FIRST (capped at 300) and burns 20 FUEL
+        // Demolish inst2 settles unclaimed yield FIRST (capped at 30) and burns 20 FUEL
         uint256 y2 = facilities.demolishExtractor(inst2);
-        assertEq(y2, 300);
+        assertEq(y2, 30);
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
 
         // Claim inst1 when vein is depleted => actualYield == 0
@@ -263,8 +263,8 @@ contract FacilityRegistryTest is Test {
         uint256 fuelBefore = fuel.balanceOf(alice);
         vm.prank(alice);
         uint256 settled = facilities.demolishExtractor(inst1);
-        assertEq(settled, 600);
-        assertEq(tokens.balanceOf(alice, 1), 600);
+        assertEq(settled, 60);
+        assertEq(tokens.balanceOf(alice, 1), 60);
         assertEq(fuelBefore - fuel.balanceOf(alice), facilities.DEMOLISH_FUEL_COST());
         assertFalse(facilities.getExtractorInstance(inst1).active);
     }

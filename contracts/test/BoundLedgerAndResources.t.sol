@@ -94,6 +94,9 @@ contract BoundLedgerAndResourcesTest is Test {
         infra.setResourceRegistry(address(registry));
         infra.setAuthorizedMarket(address(market), true);
         market.setCargoLedger(address(ledger));
+        market.setGameConfig(address(config));
+        ledger.setAuthorizedModule(address(market), true);
+        fuel.setMinter(address(market), true);
         tokens.setOperator(address(market), true);
         tokens.setOperator(address(ledger), true);
     }
@@ -131,6 +134,9 @@ contract BoundLedgerAndResourcesTest is Test {
         // 2. Mint Pioneer Ship consumes 20 FUEL from bound -> 80e18 bound left
         (, uint256 fPioneer) = pioneer.mintPioneerShip(0, keccak256("alice_pioneer"));
         assertEq(ledger.getBoundBalance(alice, 0), 80e18);
+        vm.stopPrank();
+        fsm.setDockedPlanet(fPioneer, 1);
+        vm.startPrank(alice);
 
         // 3. MainPlanetPool output credits boundBalance (not unbound FUEL)
         mainPool.startMining(fPioneer);
@@ -182,16 +188,20 @@ contract BoundLedgerAndResourcesTest is Test {
         // 3. Governance threshold excludes bound FUEL
         assertEq(ledger.getGovernanceEligibleBalance(alice), 0);
 
-        // 4. Orderbook placeOrder with bound FUEL reverts BoundAssetForbiddenForOrder
+        // 4. Orderbook placeOrder (R-08): listing fee can use bound FUEL; bound resource order reverts on outer planet
+        //    or at main planet when mainPlanetTradeEnabled is turned off
         uint256 p1 = planets.mintPlanet(bob, 1, 1, 10_000, 2);
-        vm.prank(bob);
+        uint256 pOuter = planets.mintPlanet(bob, 2, 1, 10_000, 2);
+        vm.startPrank(bob);
         infra.setInfraLevel(p1, 2);
+        infra.setInfraLevel(pOuter, 2);
+        vm.stopPrank();
 
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.BoundAssetForbiddenForOrder.selector, alice, 0));
-        market.placeOrder(p1, 1, 10, 1e18, uint64(block.number + 100));
+        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.BoundAssetForbiddenForOrder.selector, alice, 1));
+        market.placeOrder(pOuter, 1, 10, 1e18, uint64(block.number + 100));
 
-        // Even with unbound FUEL for listing fee, placing an order using bound Silicon Iron reverts!
+        config.setMainPlanetTradeEnabled(false);
         fuel.mint(alice, 20e18);
         vm.startPrank(alice);
         fuel.approve(address(market), type(uint256).max);

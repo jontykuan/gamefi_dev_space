@@ -84,12 +84,14 @@ contract SupercondCommAndBoundFuelTest is Test {
         facilities.setCargoLedger(address(ledger));
 
         market.setCargoLedger(address(ledger));
+        ledger.setAuthorizedModule(address(market), true);
 
         tokens.setOperator(address(ledger), true);
         tokens.setOperator(address(docking), true);
         tokens.setOperator(address(facilities), true);
         tokens.setOperator(address(market), true);
         fuel.setMinter(address(market), true);
+        fuel.setMinter(address(ledger), true);
     }
 
     function testS03_ExtSupercondBuildCostRates5_9_12SharedVeinAndNoVeinRevert() public {

@@ -23,7 +23,7 @@ contract Extractor is Ownable {
         uint64 lastClaimAt;
     }
 
-    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 100;
+    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 10;
 
     PlanetNFT public immutable planets;
     IFleetState public immutable fleetState;

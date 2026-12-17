@@ -23,6 +23,7 @@ contract MainPlanetPool is Ownable {
         uint256 fleetId;
         uint64 startedAt;
         uint64 lastClaimAt;
+        uint256 accruedReward;
         bool active;
     }
 
@@ -49,6 +50,7 @@ contract MainPlanetPool is Ownable {
 
     uint256 public poolReserve;
     uint64 public lastPoolUpdateAt;
+    uint256 public mainPlanetId = 1;
     bool public boundOutputEnabled;
     bool public triSplitBoundEnabled;
 
@@ -61,6 +63,8 @@ contract MainPlanetPool is Ownable {
     error NotMiningInMainPool(address player);
     error FleetNotEligibleToMine(uint256 fleetId, IFleetState.FleetState currentState);
     error ActiveFleetsRemaining(address player, uint256 activeCount);
+    error FleetNotDockedAtMainPlanet(uint256 fleetId, uint256 dockedPlanetId, uint256 requiredMainPlanetId);
+    error UnauthorizedDockHookCaller(address caller);
 
     event MainPoolMiningStarted(address indexed player, uint256 indexed fleetId, uint256 createdBlock);
     event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId);
@@ -100,6 +104,28 @@ contract MainPlanetPool is Ownable {
 
     function setTriSplitBoundEnabled(bool enabled) external onlyOwner {
         triSplitBoundEnabled = enabled;
+    }
+
+    function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
+        mainPlanetId = _mainPlanetId;
+    }
+
+    /// @notice R-08 docking hook invoked by `FleetStateMachine` whenever a fleet's `dockedPlanetId` changes.
+    ///         Freezes accrual upon leaving `mainPlanetId` and resumes from `block.timestamp` upon returning,
+    ///         so time spent docked at outer planets or in space never accrues main-pool rewards.
+    function onFleetDockedPlanetChanged(uint256 fleetId, uint256 prevPlanetId, uint256 newPlanetId) external {
+        if (msg.sender != address(fleetState)) revert UnauthorizedDockHookCaller(msg.sender);
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        MinerSession storage s = miners[info.owner];
+        if (!s.active || s.fleetId != fleetId) return;
+
+        if (prevPlanetId == mainPlanetId && newPlanetId != mainPlanetId) {
+            uint256 delta = _computeElapsedReward(info.owner, s.lastClaimAt, currentPoolReserve());
+            s.accruedReward += delta;
+            s.lastClaimAt = uint64(block.timestamp);
+        } else if (prevPlanetId != mainPlanetId && newPlanetId == mainPlanetId) {
+            s.lastClaimAt = uint64(block.timestamp);
+        }
     }
 
     /// @notice Pure lazy view of current main-pool reserve.
@@ -151,17 +177,28 @@ contract MainPlanetPool is Ownable {
     }
 
     /// @notice Pure lazy view of pending main-pool reward for `player`, capped by live pool reserve.
+    ///         R-08: only accrues live time while the Pioneer fleet is docked at `mainPlanetId`.
     function pendingMainPoolReward(address player) public view returns (uint256) {
         MinerSession memory s = miners[player];
-        if (!s.active || block.timestamp <= s.lastClaimAt) return 0;
-        uint256 elapsed = block.timestamp - uint256(s.lastClaimAt);
-        uint256 rate = getCurrentMainPoolRate(player);
+        if (!s.active) return 0;
         uint256 liveReserve = currentPoolReserve();
-        if (rate == 0 || liveReserve == 0) return 0;
-        uint256 maxUsefulElapsed = Math.mulDiv(liveReserve, 1 hours, rate) + 1 hours;
+        uint256 total = s.accruedReward;
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
+        if (info.dockedPlanetId == mainPlanetId && block.timestamp > s.lastClaimAt) {
+            total += _computeElapsedReward(player, s.lastClaimAt, liveReserve);
+        }
+        return Math.min(total, liveReserve);
+    }
+
+    function _computeElapsedReward(address player, uint64 fromTs, uint256 reserveCap) internal view returns (uint256) {
+        if (block.timestamp <= fromTs || reserveCap == 0) return 0;
+        uint256 elapsed = block.timestamp - uint256(fromTs);
+        uint256 rate = getCurrentMainPoolRate(player);
+        if (rate == 0) return 0;
+        uint256 maxUsefulElapsed = Math.mulDiv(reserveCap, 1 hours, rate) + 1 hours;
         uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
         uint256 rawReward = Math.mulDiv(rate, boundedElapsed, 1 hours);
-        return Math.min(rawReward, liveReserve);
+        return Math.min(rawReward, reserveCap);
     }
 
     /// @notice Pure lazy view of R-06 v5.8 3-way bound split (6 FUEL + 8 Silicon + 4 Crystal / hr)
@@ -195,6 +232,9 @@ contract MainPlanetPool is Ownable {
             revert OnlyPioneerFleetAllowed(fleetId);
         }
 
+        if (info.dockedPlanetId != mainPlanetId) {
+            revert FleetNotDockedAtMainPlanet(fleetId, info.dockedPlanetId, mainPlanetId);
+        }
         if (info.state == IFleetState.FleetState.Stealth) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
         } else if (info.state != IFleetState.FleetState.IdleExposed) {
@@ -212,6 +252,7 @@ contract MainPlanetPool is Ownable {
             fleetId: fleetId,
             startedAt: nowTs,
             lastClaimAt: nowTs,
+            accruedReward: 0,
             active: true
         });
 
@@ -268,20 +309,19 @@ contract MainPlanetPool is Ownable {
         if (!s.active) revert NotMiningInMainPool(player);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
+        if (info.dockedPlanetId != mainPlanetId) {
+            revert FleetNotDockedAtMainPlanet(s.fleetId, info.dockedPlanetId, mainPlanetId);
+        }
         if (info.state != IFleetState.FleetState.IdleExposed) {
             revert FleetNotEligibleToMine(s.fleetId, info.state);
         }
 
         _syncPool();
-        uint256 elapsed = block.timestamp > s.lastClaimAt ? block.timestamp - uint256(s.lastClaimAt) : 0;
-        uint256 rate = getCurrentMainPoolRate(player);
-        if (rate > 0 && poolReserve > 0 && elapsed > 0) {
-            uint256 maxUsefulElapsed = Math.mulDiv(poolReserve, 1 hours, rate) + 1 hours;
-            uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
-            uint256 rawReward = Math.mulDiv(rate, boundedElapsed, 1 hours);
-            reward = Math.min(rawReward, poolReserve);
-        }
+        uint256 elapsedReward = _computeElapsedReward(player, s.lastClaimAt, poolReserve);
+        uint256 totalReward = s.accruedReward + elapsedReward;
+        reward = Math.min(totalReward, poolReserve);
 
+        s.accruedReward = 0;
         s.lastClaimAt = uint64(block.timestamp);
         if (reward > 0) {
             poolReserve -= reward;

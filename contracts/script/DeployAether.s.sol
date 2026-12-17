@@ -182,6 +182,7 @@ contract DeployAether is Script {
 
         // Main Pool
         fsm.setAuthorizedModule(address(mainPool), true);
+        fsm.setMainPlanetPool(address(mainPool));
         fuel.setMinter(address(mainPool), true);
         ledger.setAuthorizedModule(address(mainPool), true);
         mainPool.setBoundOutputEnabled(true);
@@ -250,6 +251,11 @@ contract DeployAether is Script {
         exploration.setCargoLedger(address(ledger));
         fuel.setMinter(address(exploration), true);
         market.setCargoLedger(address(ledger));
+        market.setGameConfig(address(gameConfig));
+        market.setPlanetDocking(address(docking));
+        market.setPioneerShip(address(pioneerShip));
+        ledger.setAuthorizedModule(address(market), true);
+        fuel.setMinter(address(market), true);
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
         fuel.setMinter(address(ledger), true);

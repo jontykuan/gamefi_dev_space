@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 import {PlanetInfra} from "./PlanetInfra.sol";
 import {DirectionTokens} from "../core/DirectionTokens.sol";
@@ -37,7 +38,10 @@ contract FacilityRegistry is Ownable {
 
     uint256 public constant DEMOLISH_FUEL_COST = 20e18;
     uint256 public constant DEFAULT_BUILD_COOLDOWN = 1 hours;
-    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 100;
+    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 10;
+    uint256 public constant BLOCKS_PER_HOUR = 1_800; // 2s/block
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant DEFAULT_VEIN_REGEN_BPS = 1_500; // 15% of extraction rate
 
     struct FacilityDef {
         uint8 facilityType;
@@ -99,8 +103,10 @@ contract FacilityRegistry is Ownable {
     // Per-planet build cooldown timestamp
     mapping(uint256 => uint64) public lastBuildAt;
 
-    // Shared vein reserve: planetId => resourceId => remaining
+    // Shared vein reserve: planetId => resourceId => remaining / cap / lastUpdateBlock (R-08 lazy block-delta regen)
     mapping(uint256 => mapping(uint16 => uint256)) public veinRemaining;
+    mapping(uint256 => mapping(uint16 => uint256)) public veinCap;
+    mapping(uint256 => mapping(uint16 => uint256)) public veinLastUpdateBlock;
     mapping(uint256 => mapping(uint16 => bool)) public veinInitialized;
 
     // Authorized external modules (e.g. legacy Extractor) allowed to deduct shared vein reserve
@@ -206,6 +212,8 @@ contract FacilityRegistry is Ownable {
     /// @notice Explicitly registers or updates a planet's shared vein reserve (useful for multi-vein planets).
     function setPlanetVein(uint256 planetId, uint16 resourceId, uint256 reserves) external onlyOwner {
         veinRemaining[planetId][resourceId] = reserves;
+        veinCap[planetId][resourceId] = reserves;
+        veinLastUpdateBlock[planetId][resourceId] = block.number;
         veinInitialized[planetId][resourceId] = true;
         emit PlanetVeinSet(planetId, resourceId, reserves);
     }
@@ -298,9 +306,77 @@ contract FacilityRegistry is Ownable {
         revert InvalidExtractorLevel(level);
     }
 
+    /// @notice Pure overflow-safe block-delta vein regeneration helper (R-08):
+    ///         `min(cap, stored + floor(deltaBlocks * ratePerHour * regenBps / (BLOCKS_PER_HOUR * 10_000)))`.
+    function computeRegeneratedVein(
+        uint256 stored,
+        uint256 cap,
+        uint256 deltaBlocks,
+        uint256 ratePerHour,
+        uint256 regenBps
+    ) public pure returns (uint256) {
+        if (cap == 0) return 0;
+        if (stored >= cap) return cap;
+        if (deltaBlocks == 0 || ratePerHour == 0 || regenBps == 0) return stored;
+
+        uint256 needed = cap - stored;
+        uint256 denom = BLOCKS_PER_HOUR * BPS_DENOMINATOR; // 18_000_000
+
+        if (ratePerHour <= type(uint256).max / regenBps) {
+            uint256 numPerBlock = ratePerHour * regenBps;
+            uint256 q = deltaBlocks / denom;
+            uint256 r = deltaBlocks % denom;
+            if (q > 0 && numPerBlock > needed / q) {
+                return cap;
+            }
+            uint256 part1 = q * numPerBlock;
+            uint256 part2 = Math.mulDiv(r, numPerBlock, denom);
+            if (part2 >= needed - part1) {
+                return cap;
+            }
+            return stored + part1 + part2;
+        } else {
+            uint256 qR = ratePerHour / denom;
+            uint256 rR = ratePerHour % denom;
+            if (qR > 0 && regenBps > needed / qR) {
+                return cap;
+            }
+            uint256 perBlock = qR * regenBps;
+            uint256 fracPerBlock = Math.mulDiv(rR, regenBps, denom);
+            if (fracPerBlock >= needed - perBlock) {
+                return cap;
+            }
+            perBlock += fracPerBlock;
+            if (perBlock > 0 && deltaBlocks > needed / perBlock) {
+                return cap;
+            }
+            uint256 regen = perBlock * deltaBlocks;
+            return regen >= needed ? cap : stored + regen;
+        }
+    }
+
+    function currentVeinRegenBps() public view returns (uint256) {
+        return address(gameConfig) != address(0) ? gameConfig.veinRegenBps() : DEFAULT_VEIN_REGEN_BPS;
+    }
+
+    function veinRegenReferenceRate(uint256 planetId, uint16 resourceId) public view returns (uint256) {
+        uint256 baseRate = resourceId == RES_SUPERCOND
+            ? 5
+            : (address(gameConfig) != address(0) ? gameConfig.getConfig().extractorBaseRatePerHour : DEFAULT_BASE_RATE_PER_HOUR);
+        (,,, uint8 maxScale) = planets.planetData(planetId);
+        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        return baseRate * scale;
+    }
+
     function getVeinRemaining(uint256 planetId, uint16 resourceId) public view returns (uint256) {
         if (veinInitialized[planetId][resourceId]) {
-            return veinRemaining[planetId][resourceId];
+            uint256 stored = veinRemaining[planetId][resourceId];
+            uint256 cap = veinCap[planetId][resourceId];
+            uint256 lastBlk = veinLastUpdateBlock[planetId][resourceId];
+            uint256 deltaBlocks = block.number > lastBlk ? block.number - lastBlk : 0;
+            return computeRegeneratedVein(
+                stored, cap, deltaBlocks, veinRegenReferenceRate(planetId, resourceId), currentVeinRegenBps()
+            );
         }
         (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
         if (pResId == resourceId) {
@@ -485,7 +561,7 @@ contract FacilityRegistry is Ownable {
         if (computedYield == 0) return 0;
         if (!_ensureVein(planetId, resourceId)) return 0;
 
-        uint256 rem = veinRemaining[planetId][resourceId];
+        uint256 rem = _syncVein(planetId, resourceId);
         actualYield = computedYield <= rem ? computedYield : rem;
         if (actualYield > 0) {
             veinRemaining[planetId][resourceId] = rem - actualYield;
@@ -497,7 +573,7 @@ contract FacilityRegistry is Ownable {
         inst.lastClaimAt = uint64(block.timestamp);
 
         _ensureVein(inst.planetId, inst.resourceId);
-        uint256 rem = veinRemaining[inst.planetId][inst.resourceId];
+        uint256 rem = _syncVein(inst.planetId, inst.resourceId);
         actualYield = computed <= rem ? computed : rem;
 
         if (actualYield > 0) {
@@ -518,6 +594,12 @@ contract FacilityRegistry is Ownable {
         );
     }
 
+    function _syncVein(uint256 planetId, uint16 resourceId) internal returns (uint256 live) {
+        live = getVeinRemaining(planetId, resourceId);
+        veinRemaining[planetId][resourceId] = live;
+        veinLastUpdateBlock[planetId][resourceId] = block.number;
+    }
+
     function _ensureVein(uint256 planetId, uint16 resourceId) internal returns (bool) {
         if (veinInitialized[planetId][resourceId]) {
             return true;
@@ -525,6 +607,8 @@ contract FacilityRegistry is Ownable {
         (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
         if (pResId == resourceId && totalReserves > 0) {
             veinRemaining[planetId][resourceId] = totalReserves;
+            veinCap[planetId][resourceId] = totalReserves;
+            veinLastUpdateBlock[planetId][resourceId] = block.number;
             veinInitialized[planetId][resourceId] = true;
             emit PlanetVeinSet(planetId, resourceId, totalReserves);
             return true;

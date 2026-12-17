@@ -52,6 +52,7 @@ contract MainPlanetPoolTest is Test {
         fuel.approve(address(pioneer), 20e18);
         (, pioneerFleetId) = pioneer.mintPioneerShip(0, keccak256(abi.encodePacked(player, "pioneer")));
         vm.stopPrank();
+        fsm.setDockedPlanet(pioneerFleetId, 1);
     }
 
     /// @notice Only Pioneer Ship can mine; a second fleet or duplicate mine reverts.

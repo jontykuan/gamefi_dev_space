@@ -6,12 +6,17 @@ import {DirectionTokens} from "../core/DirectionTokens.sol";
 import {PlanetInfra} from "./PlanetInfra.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 import {CargoLedger} from "../core/CargoLedger.sol";
+import {GameConfig} from "../core/GameConfig.sol";
+import {PlanetDocking} from "./PlanetDocking.sol";
+import {PioneerShipNFT} from "../core/PioneerShipNFT.sol";
 
 /// @title OrderbookMarket
 /// @notice Anti-frontrunning escrowed orderbook with dual-track tax engine & unit-weighted daily quota (T-204, T-205).
 contract OrderbookMarket {
     uint256 public constant LISTING_FEE_BURN = 5e18;
     uint256 public constant BPS_DENOM = 10_000;
+    uint256 public constant DEFAULT_BASE_TAX_BPS = 200; // R-08: 2% burned
+    uint256 public constant DEFAULT_MAIN_PLANET_TAX_BPS = 7_000; // R-08: 70% burned
 
     FuelToken public immutable fuel;
     DirectionTokens public immutable resourceTokens;
@@ -19,6 +24,10 @@ contract OrderbookMarket {
     PlanetNFT public immutable planets;
     address public immutable admin;
     CargoLedger public cargoLedger;
+    GameConfig public gameConfig;
+    PlanetDocking public planetDocking;
+    PioneerShipNFT public pioneerShip;
+    uint256 public mainPlanetId = 1;
 
     struct Order {
         address seller;
@@ -31,6 +40,7 @@ contract OrderbookMarket {
         uint256 placedDay;
         uint256 unitWeight;
         bool active;
+        bool isBoundOrder;
     }
 
     uint256 public nextOrderId = 1;
@@ -43,10 +53,28 @@ contract OrderbookMarket {
     error UnauthorizedOrderCancel();
     error InvalidOrderParams();
     error BoundAssetForbiddenForOrder(address user, uint16 assetId);
+    error BoundAssetForbiddenForPayment(address buyer, uint16 assetId);
+    error MainPlanetTradeDisabled();
+    error PartyNotDockedAtMainPlanet(address party, uint256 mainPlanetId);
 
     event OrderPlaced(uint256 indexed orderId, address indexed seller, uint256 indexed planetId, uint16 resourceId, uint256 amount, uint256 pricePerUnit);
     event OrderFilled(uint256 indexed orderId, address indexed buyer, uint256 fillAmount, uint256 totalFuel, uint256 taxPaid);
     event OrderCancelled(uint256 indexed orderId);
+    event OrderTaxBurned(uint256 indexed orderId, uint256 fuelBurned, uint256 resourceBurned, bool isBoundOrder);
+    event OrderSettledTaxes(
+        uint256 indexed orderId,
+        address indexed seller,
+        address indexed buyer,
+        uint256 planetId,
+        uint16 resourceId,
+        uint256 grossAmount,
+        uint256 netDeliveredAmount,
+        uint256 grossFuel,
+        uint256 baseTaxBurn,
+        uint256 planetTax,
+        uint256 mainPlanetHighTaxBurn,
+        bool isBoundOrder
+    );
 
     constructor(address _fuel, address _resourceTokens, address _infra, address _planets) {
         fuel = FuelToken(_fuel);
@@ -59,6 +87,26 @@ contract OrderbookMarket {
     function setCargoLedger(address _cargoLedger) external {
         require(msg.sender == admin, "only admin");
         cargoLedger = CargoLedger(_cargoLedger);
+    }
+
+    function setGameConfig(address _gameConfig) external {
+        require(msg.sender == admin, "only admin");
+        gameConfig = GameConfig(_gameConfig);
+    }
+
+    function setMainPlanetId(uint256 _mainPlanetId) external {
+        require(msg.sender == admin, "only admin");
+        mainPlanetId = _mainPlanetId;
+    }
+
+    function setPlanetDocking(address _planetDocking) external {
+        require(msg.sender == admin, "only admin");
+        planetDocking = PlanetDocking(_planetDocking);
+    }
+
+    function setPioneerShip(address _pioneerShip) external {
+        require(msg.sender == admin, "only admin");
+        pioneerShip = PioneerShipNFT(_pioneerShip);
     }
 
     function placeOrder(
@@ -74,19 +122,29 @@ contract OrderbookMarket {
         uint256 unitW = infra.getUnitWeight(resourceId);
         (, uint256 placedDay) = infra.consumeDailyQuota(planetId, msg.sender, resourceId, amount);
 
+        // R-08 Req 6: Listing fee can be paid with bound FUEL (bound-first).
         if (address(cargoLedger) != address(0)) {
-            if (fuel.balanceOf(msg.sender) < LISTING_FEE_BURN && cargoLedger.getBoundBalance(msg.sender, 0) > 0) {
-                revert BoundAssetForbiddenForOrder(msg.sender, 0);
-            }
-            if (
-                resourceTokens.balanceOf(msg.sender, uint256(resourceId)) < amount
-                    && cargoLedger.getBoundBalance(msg.sender, resourceId) > 0
-            ) {
+            cargoLedger.consumeAssetBoundFirst(msg.sender, 0, LISTING_FEE_BURN);
+        } else {
+            fuel.burnFrom(msg.sender, LISTING_FEE_BURN);
+        }
+
+        // S-08 #5: Bound assets may be listed ONLY at main planet when mainPlanetTradeEnabled is true
+        //          AND seller's staked/active fleet is physically docked at main planet in PlanetDocking.
+        bool isBoundOrder;
+        if (resourceTokens.balanceOf(msg.sender, uint256(resourceId)) >= amount) {
+            resourceTokens.burn(msg.sender, uint256(resourceId), amount);
+        } else if (address(cargoLedger) != address(0) && cargoLedger.getBoundBalance(msg.sender, resourceId) > 0) {
+            if (planetId == mainPlanetId && _isMainPlanetTradeEnabled()) {
+                _requireDockedAtMainPlanet(msg.sender);
+                (uint256 usedBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, resourceId, amount);
+                isBoundOrder = usedBound > 0;
+            } else {
                 revert BoundAssetForbiddenForOrder(msg.sender, resourceId);
             }
+        } else {
+            resourceTokens.burn(msg.sender, uint256(resourceId), amount);
         }
-        fuel.burnFrom(msg.sender, LISTING_FEE_BURN);
-        resourceTokens.burn(msg.sender, uint256(resourceId), amount);
 
         orderId = nextOrderId++;
         orders[orderId] = Order({
@@ -99,7 +157,8 @@ contract OrderbookMarket {
             snapshotSellerTaxBps: infra.planetTaxBps(planetId),
             placedDay: placedDay,
             unitWeight: unitW,
-            active: true
+            active: true,
+            isBoundOrder: isBoundOrder
         });
 
         emit OrderPlaced(orderId, msg.sender, planetId, resourceId, amount, pricePerUnitFuel);
@@ -125,18 +184,85 @@ contract OrderbookMarket {
             o.active = false;
         }
 
-        uint256 grossFuel = fillAmount * o.pricePerUnitFuel;
-        uint256 sellerTax = (grossFuel * o.snapshotSellerTaxBps) / BPS_DENOM;
-        uint256 buyerTax = (grossFuel * currentTaxBps) / BPS_DENOM;
+        _settleFill(orderId, o, fillAmount, currentTaxBps);
+    }
 
-        address planetOwner = planets.ownerOf(o.planetId);
-        fuel.transferFrom(msg.sender, o.seller, grossFuel - sellerTax);
-        if (sellerTax + buyerTax > 0) {
-            fuel.transferFrom(msg.sender, planetOwner, sellerTax + buyerTax);
+    struct FillReceipt {
+        uint256 orderId;
+        uint256 fillAmount;
+        uint256 deliveredAmount;
+        uint256 grossFuel;
+        uint256 baseTaxBurn;
+        uint256 sellerTax;
+        uint256 buyerTax;
+        uint256 mainPlanetAssetTaxBurn;
+    }
+
+    function _settleFill(uint256 orderId, Order storage o, uint256 fillAmount, uint16 currentTaxBps) internal {
+        FillReceipt memory r;
+        r.orderId = orderId;
+        r.fillAmount = fillAmount;
+        r.deliveredAmount = fillAmount;
+
+        if (o.isBoundOrder) {
+            if (!_isMainPlanetTradeEnabled()) revert MainPlanetTradeDisabled();
+            _requireDockedAtMainPlanet(o.seller);
+            _requireDockedAtMainPlanet(msg.sender);
+
+            // S-08 #5: Single-side 70% high tax burned on GOODS quantity only (100 -> 30 delivered, 70 burned)
+            r.mainPlanetAssetTaxBurn = (fillAmount * _mainPlanetTradeTaxBps()) / BPS_DENOM;
+            r.deliveredAmount = fillAmount - r.mainPlanetAssetTaxBurn;
         }
 
-        resourceTokens.mint(msg.sender, uint256(o.resourceId), fillAmount);
-        emit OrderFilled(orderId, msg.sender, fillAmount, grossFuel, sellerTax + buyerTax);
+        // S-08 #4 & #5: Buyer pays `deliveredAmount * price` in TRADABLE FUEL only; base tax 2% burned first, then planet tax
+        r.grossFuel = r.deliveredAmount * o.pricePerUnitFuel;
+        r.baseTaxBurn = (r.grossFuel * _marketBaseTaxBps()) / BPS_DENOM;
+        r.sellerTax = (r.grossFuel * o.snapshotSellerTaxBps) / BPS_DENOM;
+        r.buyerTax = (r.grossFuel * currentTaxBps) / BPS_DENOM;
+
+        if (
+            fuel.balanceOf(msg.sender) < r.grossFuel + r.buyerTax && address(cargoLedger) != address(0)
+                && cargoLedger.getBoundBalance(msg.sender, 0) > 0
+        ) {
+            revert BoundAssetForbiddenForPayment(msg.sender, 0);
+        }
+
+        if (r.baseTaxBurn > 0) {
+            fuel.burnFrom(msg.sender, r.baseTaxBurn);
+        }
+        uint256 sellerNetFuel =
+            r.grossFuel > r.baseTaxBurn + r.sellerTax ? r.grossFuel - r.baseTaxBurn - r.sellerTax : 0;
+        if (sellerNetFuel > 0) {
+            fuel.transferFrom(msg.sender, o.seller, sellerNetFuel);
+        }
+        uint256 planetTax = r.sellerTax + r.buyerTax;
+        if (planetTax > 0) {
+            fuel.transferFrom(msg.sender, planets.ownerOf(o.planetId), planetTax);
+        }
+        if (r.deliveredAmount > 0) {
+            resourceTokens.mint(msg.sender, uint256(o.resourceId), r.deliveredAmount);
+        }
+
+        _emitFillEvents(o, r, planetTax);
+    }
+
+    function _emitFillEvents(Order storage o, FillReceipt memory r, uint256 planetTax) internal {
+        emit OrderTaxBurned(r.orderId, r.baseTaxBurn, r.mainPlanetAssetTaxBurn, o.isBoundOrder);
+        emit OrderSettledTaxes(
+            r.orderId,
+            o.seller,
+            msg.sender,
+            o.planetId,
+            o.resourceId,
+            r.fillAmount,
+            r.deliveredAmount,
+            r.grossFuel,
+            r.baseTaxBurn,
+            planetTax,
+            r.mainPlanetAssetTaxBurn,
+            o.isBoundOrder
+        );
+        emit OrderFilled(r.orderId, msg.sender, r.deliveredAmount, r.grossFuel, r.baseTaxBurn + planetTax);
     }
 
     /// @notice Unconditional cancellation: refunds escrowed cargo and same-day unused daily quota.
@@ -153,7 +279,41 @@ contract OrderbookMarket {
             infra.refundDailyQuota(o.planetId, msg.sender, o.placedDay, rem * o.unitWeight);
         }
 
-        resourceTokens.mint(msg.sender, uint256(o.resourceId), rem);
+        if (o.isBoundOrder && address(cargoLedger) != address(0)) {
+            cargoLedger.creditBound(msg.sender, o.resourceId, rem);
+        } else {
+            resourceTokens.mint(msg.sender, uint256(o.resourceId), rem);
+        }
         emit OrderCancelled(orderId);
+    }
+
+    function _marketBaseTaxBps() internal view returns (uint256) {
+        return address(gameConfig) != address(0) ? gameConfig.marketBaseTaxBps() : DEFAULT_BASE_TAX_BPS;
+    }
+
+    function _mainPlanetTradeTaxBps() internal view returns (uint256) {
+        return address(gameConfig) != address(0) ? gameConfig.mainPlanetTradeTaxBps() : DEFAULT_MAIN_PLANET_TAX_BPS;
+    }
+
+    function _isMainPlanetTradeEnabled() internal view returns (bool) {
+        return address(gameConfig) != address(0) ? gameConfig.mainPlanetTradeEnabled() : true;
+    }
+
+    function _requireDockedAtMainPlanet(address party) internal view {
+        if (address(planetDocking) == address(0)) {
+            revert PartyNotDockedAtMainPlanet(party, mainPlanetId);
+        }
+        if (address(pioneerShip) != address(0)) {
+            uint256 pioneerFleet = pioneerShip.pioneerFleetOf(party);
+            if (pioneerFleet != 0) {
+                if (!planetDocking.isDockedAt(pioneerFleet, mainPlanetId)) {
+                    revert PartyNotDockedAtMainPlanet(party, mainPlanetId);
+                }
+                return;
+            }
+        }
+        if (!planetDocking.hasDockedFleetAt(party, mainPlanetId)) {
+            revert PartyNotDockedAtMainPlanet(party, mainPlanetId);
+        }
     }
 }

@@ -13,6 +13,10 @@ interface IRadarStealthHook {
     function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external;
 }
 
+interface IMainPoolDockHook {
+    function onFleetDockedPlanetChanged(uint256 fleetId, uint256 prevPlanetId, uint256 newPlanetId) external;
+}
+
 /// @title FleetStateMachine
 /// @notice Enforces the strict FleetState transition matrix (T-101) and floating movement curve (G-03b).
 ///         Make Impossible States Impossible: illegal transitions revert deterministically.
@@ -29,6 +33,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     uint256 public nextFleetId = 1;
     address public radar;
+    address public mainPlanetPool;
     FuelToken public fuelToken;
     DirectionTokens public directionTokens;
     GameConfig public gameConfig;
@@ -42,6 +47,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     error FuelTokenNotConfigured();
     event RadarHookUpdated(address indexed radar);
+    event MainPlanetPoolHookUpdated(address indexed mainPlanetPool);
     event FuelTokenUpdated(address indexed fuelToken);
     event DirectionTokensUpdated(address indexed directionTokens);
     event GameConfigUpdated(address indexed gameConfig);
@@ -64,6 +70,11 @@ contract FleetStateMachine is IFleetState, Ownable {
     function setRadar(address _radar) external onlyOwner {
         radar = _radar;
         emit RadarHookUpdated(_radar);
+    }
+
+    function setMainPlanetPool(address _mainPlanetPool) external onlyOwner {
+        mainPlanetPool = _mainPlanetPool;
+        emit MainPlanetPoolHookUpdated(_mainPlanetPool);
     }
 
     function setFuelToken(address _fuelToken) external onlyOwner {
@@ -202,8 +213,12 @@ contract FleetStateMachine is IFleetState, Ownable {
     ) internal {
         FleetInfo storage f = _fleets[fleetId];
         if (f.dockedPlanetId != 0) {
+            uint256 prevPlanet = f.dockedPlanetId;
             f.dockedPlanetId = 0;
             emit FleetDockedPlanetChanged(fleetId, 0);
+            if (mainPlanetPool != address(0)) {
+                IMainPoolDockHook(mainPlanetPool).onFleetDockedPlanetChanged(fleetId, prevPlanet, 0);
+            }
         }
 
         FleetState from = f.state;
@@ -427,8 +442,12 @@ contract FleetStateMachine is IFleetState, Ownable {
     function setDockedPlanet(uint256 fleetId, uint256 planetId) external override onlyModuleOrOwner {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        uint256 prevPlanet = f.dockedPlanetId;
         f.dockedPlanetId = planetId;
         emit FleetDockedPlanetChanged(fleetId, planetId);
+        if (prevPlanet != planetId && mainPlanetPool != address(0)) {
+            IMainPoolDockHook(mainPlanetPool).onFleetDockedPlanetChanged(fleetId, prevPlanet, planetId);
+        }
     }
 
     function setImmunity(uint256 fleetId, uint64 immuneUntil) external override onlyModuleOrOwner {
@@ -463,8 +482,12 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
         f.state = FleetState.Derelict;
         if (f.dockedPlanetId != 0) {
+            uint256 prevPlanet = f.dockedPlanetId;
             f.dockedPlanetId = 0;
             emit FleetDockedPlanetChanged(fleetId, 0);
+            if (mainPlanetPool != address(0)) {
+                IMainPoolDockHook(mainPlanetPool).onFleetDockedPlanetChanged(fleetId, prevPlanet, 0);
+            }
         }
         if (_transits[fleetId].active) {
             delete _transits[fleetId];

@@ -209,7 +209,7 @@ contract RecipeEngine is Ownable {
         _registerRecipe(REC_AXIS_Y, "REC-02", axisIn, axisAmt, AXIS_Y, 100, true, false, 0);
         _registerRecipe(REC_AXIS_Z, "REC-03", axisIn, axisAmt, AXIS_Z, 100, true, false, 0);
 
-        // REC-04: Subspace Essence -> FUEL (1 Essence -> 10 FUEL)
+        // REC-04: Subspace Essence -> FUEL (1 Essence -> 10 FUEL; S-08 keeps REC-04 at 10 FUEL, only extraction rate is reduced 10x)
         uint16[] memory fuelIn = new uint16[](1);
         uint256[] memory fuelAmt = new uint256[](1);
         fuelIn[0] = RES_ESSENCE;

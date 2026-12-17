@@ -113,7 +113,7 @@ contract OrderbookAndCommQuotaTest is Test {
         // If Carol explicitly accepts 1500 bps, fill succeeds and seller still only pays snapshot 2% tax
         uint256 bobFuelBefore = fuel.balanceOf(bob);
         market.fillOrder(orderId, 100, 1_500);
-        assertEq(fuel.balanceOf(bob) - bobFuelBefore, 98e18); // 100 - 2% snapshot seller tax
+        assertEq(fuel.balanceOf(bob) - bobFuelBefore, 96e18); // 100 - 2% snapshot seller tax - 2% R-08 base burn
         vm.stopPrank();
     }
 

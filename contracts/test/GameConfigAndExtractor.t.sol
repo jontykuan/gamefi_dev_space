@@ -45,7 +45,7 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(c.timeFactor, 6);
         assertEq(c.derelictIdleDays, 7);
         assertEq(cfg.derelictIdleSeconds(), 7 days);
-        assertEq(c.extractorBaseRatePerHour, 100);
+        assertEq(c.extractorBaseRatePerHour, 10);
         assertEq(cfg.commRadiusForLevel(0), 50);
         assertEq(cfg.commRadiusForLevel(1), 100);
         assertEq(cfg.commRadiusForLevel(2), 500);
@@ -82,7 +82,7 @@ contract GameConfigAndExtractorTest is Test {
 
         (uint8 level, uint256 ratePerHour,,) = extractor.extractors(planetId);
         assertEq(level, 2);
-        // baseRate (100) * level (2) * maxScale (3) = 600
-        assertEq(ratePerHour, 600);
+        // baseRate (10) * level (2) * maxScale (3) = 60 (R-08)
+        assertEq(ratePerHour, 60);
     }
 }

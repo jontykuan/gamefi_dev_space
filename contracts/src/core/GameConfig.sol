@@ -33,6 +33,11 @@ contract GameConfig is Ownable {
     uint256 public mainPoolRegenBps;
     uint256 public maxDockingFeePerHour;
     uint256 public maxRosterSize;
+    // R-08 Economic Calibration parameters
+    uint256 public veinRegenBps;
+    uint256 public marketBaseTaxBps;
+    uint256 public mainPlanetTradeTaxBps;
+    bool public mainPlanetTradeEnabled;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -47,7 +52,7 @@ contract GameConfig is Ownable {
             fakeTradeCost: 10e18,
             timeFactor: 6, // 100 units * 6s = 600s (10 min)
             derelictIdleDays: 7, // Closed beta 7 days; mainnet 30 days via config update
-            extractorBaseRatePerHour: 100
+            extractorBaseRatePerHour: 10
         });
         _commRadii = [uint256(50), 100, 500, 1_200];
         defaultCargoCapacity = 1_000;
@@ -57,6 +62,10 @@ contract GameConfig is Ownable {
         mainPoolRegenBps = 1_000; // 10% of base rate
         maxDockingFeePerHour = 10e18; // S-02 protocol cap: 10 FUEL / hr
         maxRosterSize = MAX_ROSTER_SIZE; // S-04a fleet roster cap: 10 ships
+        veinRegenBps = 1_500; // R-08: 15% of extraction rate
+        marketBaseTaxBps = 200; // R-08: 2% base market trade tax burned
+        mainPlanetTradeTaxBps = 7_000; // R-08: 70% main-planet bound trade tax burned
+        mainPlanetTradeEnabled = true; // R-08: enabled initially for observation, toggleable off anytime
     }
 
     function getConfig() external view returns (Config memory) {
@@ -112,6 +121,29 @@ contract GameConfig is Ownable {
     function setMaxRosterSize(uint256 nextMax) external onlyOwner {
         require(nextMax > 0 && nextMax <= 16, "invalid max roster size");
         maxRosterSize = nextMax;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setVeinRegenBps(uint256 nextBps) external onlyOwner {
+        require(nextBps <= 10_000, "invalid bps");
+        veinRegenBps = nextBps;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMarketBaseTaxBps(uint256 nextBps) external onlyOwner {
+        require(nextBps <= 10_000, "invalid bps");
+        marketBaseTaxBps = nextBps;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMainPlanetTradeTaxBps(uint256 nextBps) external onlyOwner {
+        require(nextBps <= 10_000, "invalid bps");
+        mainPlanetTradeTaxBps = nextBps;
+        emit GameConfigUpdated(msg.sender);
+    }
+
+    function setMainPlanetTradeEnabled(bool enabled) external onlyOwner {
+        mainPlanetTradeEnabled = enabled;
         emit GameConfigUpdated(msg.sender);
     }
 

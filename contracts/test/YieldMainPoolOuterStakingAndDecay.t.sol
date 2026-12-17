@@ -144,6 +144,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         uint256 starterBoundFuel = ledger.getBoundBalance(alice, 0);
         assertEq(starterBoundFuel, 80e18);
 
+        fsm.setDockedPlanet(fAlice, 1);
         vm.prank(alice);
         mainPool.startMining(fAlice);
 
@@ -191,6 +192,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         pioneer.claimStarterPack();
         (, uint256 fAlice) = pioneer.mintPioneerShip(1, keccak256("fuzz_pioneer"));
         vm.stopPrank();
+        fsm.setDockedPlanet(fAlice, 1);
         vm.prank(alice);
         mainPool.startMining(fAlice);
 
@@ -254,24 +256,27 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         docking.startDockedHarvest(f4);
         vm.stopPrank();
 
-        // Advance 3.5 hours: extractor claims 350 from shared 500 vein (150 left)
+        // R-08 10x calibrated rate (10/hr): set shared vein to 50 to test exact cap/zero-over-extract
+        facilities.setPlanetVein(p1, 1, 50);
+
+        // Advance 3.5 hours: extractor claims 35 from shared 50 vein (15 left)
         vm.warp(block.timestamp + 3 hours + 30 minutes);
         vm.prank(planetOwner);
         uint256 extYield = facilities.claimExtractorOutput(extId);
-        assertEq(extYield, 350);
-        assertEq(facilities.getVeinRemaining(p1, 1), 150);
+        assertEq(extYield, 35);
+        assertEq(facilities.getVeinRemaining(p1, 1), 15);
 
-        // Advance 0.5 hour more (4h total -> staker computes 400, capped at 150 shared vein -> zero over-extraction)
+        // Advance 0.5 hour more (4h total -> staker computes 40, capped at 15 shared vein -> zero over-extraction)
         vm.warp(block.timestamp + 30 minutes);
         uint256 ownerBalBefore = tokens.balanceOf(planetOwner, 1);
 
         vm.prank(alice);
         uint256 netClaimed = docking.claimDockedHarvest(f1);
-        // gross = 150, 5% system tax = 7, 10% owner tax = 15, net = 128
+        // gross = 15, 5% system tax = 0, 10% owner tax = 1, net = 14
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
-        assertEq(tokens.balanceOf(planetOwner, 1) - ownerBalBefore, 15);
-        assertEq(netClaimed, 128);
-        assertEq(ledger.getFleetCargo(f1, 1), 128);
+        assertEq(tokens.balanceOf(planetOwner, 1) - ownerBalBefore, 1);
+        assertEq(netClaimed, 14);
+        assertEq(ledger.getFleetCargo(f1, 1), 14);
     }
 
     function test_R06_RemoteRecallPlan1PublicOnlyCostsTimeAndPendingMerge() public {

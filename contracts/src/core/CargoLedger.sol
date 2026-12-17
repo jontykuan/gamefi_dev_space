@@ -74,10 +74,20 @@ contract CargoLedger is ICargoLedger, Ownable {
     event BoundAssetCredited(address indexed user, uint16 indexed assetId, uint256 amount);
     event BoundAssetDebited(address indexed user, uint16 indexed assetId, uint256 amount);
     event BoundPriorityConsumed(address indexed user, uint16 indexed assetId, uint256 usedBound, uint256 usedUnbound);
+    event BoundAssetTransferredAtMainPlanet(
+        address indexed from,
+        address indexed to,
+        uint256 indexed fleetId,
+        uint16 assetId,
+        uint256 grossAmount,
+        uint256 netAmount,
+        uint256 taxBurned
+    );
 
     error InsufficientBoundBalance(address user, uint16 assetId, uint256 available, uint256 required);
     error BoundAssetNonTransferable(address user, uint16 assetId);
     error BoundAssetForbiddenForAction(address user, uint16 assetId, string action);
+    error InvalidTransferRecipient();
 
     constructor(address _fleetState, address _resourceTokens) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -375,9 +385,48 @@ contract CargoLedger is ICargoLedger, Ownable {
         emit BoundPriorityConsumed(user, assetId, usedBound, usedUnbound);
     }
 
-    /// @notice S-01 anti-laundering guard: bound assets can NEVER be transferred peer-to-peer.
+    /// @notice S-01 anti-laundering guard: generic peer-to-peer bound transfers are forbidden.
     function transferBound(address, uint16 assetId, uint256) external view {
         revert BoundAssetNonTransferable(msg.sender, assetId);
+    }
+
+    /// @notice R-08 Main-Planet high-tax peer-to-peer bound transfer (toggleable via `GameConfig.mainPlanetTradeEnabled`).
+    ///         Requires caller's fleet within main planet scope, burns `mainPlanetTradeTaxBps` (default 70%),
+    ///         and credits post-tax tradable asset to `to`.
+    function transferBoundAtMainPlanet(uint256 fleetId, address to, uint16 assetId, uint256 amount)
+        external
+        returns (uint256 netAmount, uint256 taxBurned)
+    {
+        if (amount == 0) revert ZeroAmount();
+        if (to == address(0)) revert InvalidTransferRecipient();
+        if (address(gameConfig) == address(0) || !gameConfig.mainPlanetTradeEnabled()) {
+            revert BoundAssetNonTransferable(msg.sender, assetId);
+        }
+
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender) revert UnauthorizedLedgerCaller(msg.sender);
+        if (info.dockedPlanetId != defaultHomePlanetId) {
+            revert OutOfPlanetCommRadius(fleetId, defaultHomePlanetId);
+        }
+
+        uint256 avail = boundBalance[msg.sender][assetId];
+        if (avail < amount) revert InsufficientBoundBalance(msg.sender, assetId, avail, amount);
+        boundBalance[msg.sender][assetId] = avail - amount;
+        emit BoundAssetDebited(msg.sender, assetId, amount);
+
+        uint256 taxBps = gameConfig.mainPlanetTradeTaxBps();
+        taxBurned = (amount * taxBps) / 10_000;
+        netAmount = amount - taxBurned;
+
+        if (netAmount > 0) {
+            if (assetId == ASSET_FUEL) {
+                if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+                fuelToken.mint(to, netAmount);
+            } else {
+                resourceTokens.mint(to, uint256(assetId), netAmount);
+            }
+        }
+        emit BoundAssetTransferredAtMainPlanet(msg.sender, to, fleetId, assetId, amount, netAmount, taxBurned);
     }
 
     /// @notice S-01 anti-laundering guard: bound assets can NEVER be deposited into any treasury.

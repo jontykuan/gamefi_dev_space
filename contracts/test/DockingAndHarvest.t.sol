@@ -74,7 +74,7 @@ contract DockingAndHarvestTest is Test {
         vm.warp(block.timestamp + 2 hours);
         vm.prank(alice);
         uint256 harvested = docking.claimDockedHarvest(f1);
-        assertEq(harvested, 400); // 2h * 100 * scale(2) = 400
+        assertEq(harvested, 40); // 2h * 10 * scale(2) = 40 (R-08)
 
         // Exactly 7 days after lastActionAt -> still active (must be strictly > 7 days)
         vm.warp(block.timestamp + 7 days);
@@ -113,18 +113,18 @@ contract DockingAndHarvestTest is Test {
         // Bob claims docked harvest -> credited to fleetCargo, NOT external wallet
         (uint256 pendingStake, uint16 rid) = docking.pendingDockedHarvest(f1);
         assertEq(rid, 3);
-        assertEq(pendingStake, 600);
+        assertEq(pendingStake, 60);
         vm.prank(bob);
         docking.claimDockedHarvest(f1);
-        assertEq(ledger.getFleetCargo(f1, 3), 600);
+        assertEq(ledger.getFleetCargo(f1, 3), 60);
         assertEq(tokens.balanceOf(bob, 3), 0);
 
         // Alice claims planet infra auto-output -> credited to Alice's address, NOT any fleet cargo
         vm.prank(alice);
         uint256 infraAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(infraAmt, 600);
-        assertEq(extractor.getInfraAccountBalance(alice, 3), 600);
-        assertEq(tokens.balanceOf(alice, 3), 600);
+        assertEq(infraAmt, 60);
+        assertEq(extractor.getInfraAccountBalance(alice, 3), 60);
+        assertEq(tokens.balanceOf(alice, 3), 60);
     }
 
     /// @notice Strict permission isolation across fleet owner, planet owner/renter, and stranger.
@@ -173,8 +173,8 @@ contract DockingAndHarvestTest is Test {
         planets.setUser(planetId, bob, uint64(block.timestamp + 1 days));
         vm.prank(bob);
         uint256 renterAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(renterAmt, 200);
-        assertEq(tokens.balanceOf(bob, 3), 200);
+        assertEq(renterAmt, 20);
+        assertEq(tokens.balanceOf(bob, 3), 20);
     }
 
     /// @notice Comm-radius only (same sector, not physically docked) cannot load/unload cargo or start harvest.

@@ -47,7 +47,7 @@ contract PlanetDocking is Ownable {
     }
 
     uint256 public constant IDLE_EVICTION_AGE = 7 days;
-    uint256 public constant DEFAULT_HARVEST_BASE_RATE = 100;
+    uint256 public constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint64 public constant ORBITAL_SAFE_IMMUNITY = 24 hours;
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint256 public constant SYSTEM_TAX_BPS = 500; // 5% system tax
@@ -238,6 +238,18 @@ contract PlanetDocking is Ownable {
     function isDockedAt(uint256 fleetId, uint256 planetId) external view returns (bool) {
         if (planetId == 0) return false;
         return fleetState.getFleetInfo(fleetId).dockedPlanetId == planetId;
+    }
+
+    /// @notice S-08 observable view: returns true if `owner` has at least one fleet currently docked at `planetId`.
+    function hasDockedFleetAt(address owner, uint256 planetId) external view returns (bool) {
+        if (planetId == 0) return false;
+        uint256[] memory ids = fleetState.getOwnerFleets(owner);
+        for (uint256 i = 0; i < ids.length; ++i) {
+            if (fleetState.getFleetInfo(ids[i]).dockedPlanetId == planetId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// @notice S-02 observable view: returns full prepaid docking & orbital safe zone status for `fleetId`.

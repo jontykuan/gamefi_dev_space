@@ -129,7 +129,7 @@ contract WorldAndTradeTest is Test {
         vm.stopPrank();
 
         vm.warp(block.timestamp + 12 hours);
-        assertEq(extractor.pendingOutput(planetId), 400);
+        assertEq(extractor.pendingOutput(planetId), 40);
 
         vm.prank(bob);
         extractor.maintainExtractor(planetId);
