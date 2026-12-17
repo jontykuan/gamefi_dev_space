@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {PlanetNFT} from "./PlanetNFT.sol";
+import {PlanetInfra} from "./PlanetInfra.sol";
+import {DirectionTokens} from "../core/DirectionTokens.sol";
+import {FuelToken} from "../core/FuelToken.sol";
+import {GameConfig} from "../core/GameConfig.sol";
+
+/// @title FacilityRegistry
+/// @notice Dual-slot planet facility registry & stackable extractor system with shared vein reserves (R-04).
+///         - Strictly isolates planet Infra Lv.0..3 caps:
+///           berths [2, 5, 15, 40], comm slots [0, 1, 2, 3], extract slots [0, 1, 3, 5].
+///           Demolishing an extractor never grants a comm slot.
+///         - Registers 4 named extractors:
+///           1 = EXT_SILICON (矽鐵礦場 -> ID 1)
+///           2 = EXT_CRYSTAL (共鳴採集廠 -> ID 2)
+///           3 = EXT_SUBSPACE (中子離心廠 -> ID 3)
+///           4 = EXT_BARYON (深約束探井 -> ID 5)
+///         - Multiple extractors of the same type can stack on the same vein up to `extractSlotCap`.
+///         - All settlements enforce `actualYield = min(computedYield, veinRemaining[planetId][resourceId])`
+///           for zero over-minting.
+///         - `demolishExtractor`: planet owner only (ERC-4907 renter can maintain but cannot demolish),
+///           settles unclaimed yield against shared vein reserve first, burns 20 FUEL, no material refund.
+contract FacilityRegistry is Ownable {
+    uint8 public constant EXT_SILICON = 1;
+    uint8 public constant EXT_CRYSTAL = 2;
+    uint8 public constant EXT_SUBSPACE = 3;
+    uint8 public constant EXT_BARYON = 4;
+
+    uint256 public constant DEMOLISH_FUEL_COST = 20e18;
+    uint256 public constant DEFAULT_BUILD_COOLDOWN = 1 hours;
+    uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 100;
+
+    struct FacilityDef {
+        uint8 facilityType;
+        string code;
+        string name;
+        uint16 resourceId;
+        uint256 baseRatePerHour;
+        bool exists;
+    }
+
+    struct ExtractorInstance {
+        uint256 instanceId;
+        uint256 planetId;
+        uint8 facilityType;
+        uint16 resourceId;
+        uint8 level; // 1..3
+        uint256 ratePerHour;
+        uint64 lastMaintainAt;
+        uint64 lastClaimAt;
+        bool active;
+    }
+
+    PlanetNFT public immutable planets;
+    PlanetInfra public immutable planetInfra;
+    FuelToken public immutable fuelToken;
+    DirectionTokens public immutable resourceTokens;
+    GameConfig public gameConfig;
+
+    uint256 public buildCooldownSeconds = DEFAULT_BUILD_COOLDOWN;
+    uint256 public nextInstanceId = 1;
+
+    mapping(uint8 => FacilityDef) private _facilityDefs;
+    mapping(uint256 => ExtractorInstance) private _instances;
+    mapping(uint256 => uint256[]) private _planetInstanceIds;
+
+    // Strictly isolated slot counters per planet
+    mapping(uint256 => uint8) public activeExtractCount;
+    mapping(uint256 => uint8) public activeCommCount;
+
+    // Per-planet build cooldown timestamp
+    mapping(uint256 => uint64) public lastBuildAt;
+
+    // Shared vein reserve: planetId => resourceId => remaining
+    mapping(uint256 => mapping(uint16 => uint256)) public veinRemaining;
+    mapping(uint256 => mapping(uint16 => bool)) public veinInitialized;
+
+    // Authorized external modules (e.g. legacy Extractor) allowed to deduct shared vein reserve
+    mapping(address => bool) public authorizedVeinConsumers;
+
+    // Cumulative settled output per operator & resource
+    mapping(address => mapping(uint16 => uint256)) public settledAccountBalance;
+
+    error InvalidFacilityType(uint8 facilityType);
+    error InvalidExtractorLevel(uint8 level);
+    error ExceedsPlanetMaxScale(uint256 planetId, uint8 requestedLevel, uint8 maxScale);
+    error BuildCooldownActive(uint256 planetId, uint64 nextAllowedAt);
+    error NoMatchingVeinOnPlanet(uint256 planetId, uint16 resourceId);
+    error ExtractSlotsFull(uint256 planetId, uint8 activeCount, uint8 slotCap);
+    error CommSlotsFull(uint256 planetId, uint8 activeCount, uint8 slotCap);
+    error InstanceNotActive(uint256 instanceId);
+    error UnauthorizedPlanetOperator(address caller, uint256 planetId);
+    error OnlyPlanetOwner(address caller, uint256 planetId);
+    error OnlyPlanetOwnerCanDemolish(address caller, uint256 planetId);
+    error UnauthorizedVeinConsumer(address caller);
+
+    event FacilityDefRegistered(
+        uint8 indexed facilityType, string code, string name, uint16 resourceId, uint256 baseRatePerHour
+    );
+    event PlanetVeinSet(uint256 indexed planetId, uint16 indexed resourceId, uint256 remaining);
+    event ExtractorBuilt(
+        uint256 indexed instanceId,
+        uint256 indexed planetId,
+        uint8 indexed facilityType,
+        uint16 resourceId,
+        uint8 level,
+        uint256 ratePerHour
+    );
+    event ExtractorMaintained(uint256 indexed instanceId, uint256 indexed planetId, address indexed operator, uint64 ts);
+    event ExtractorOutputClaimed(
+        uint256 indexed instanceId,
+        uint256 indexed planetId,
+        address indexed recipient,
+        uint16 resourceId,
+        uint256 actualYield,
+        uint256 veinLeft
+    );
+    event ExtractorDemolished(
+        uint256 indexed instanceId,
+        uint256 indexed planetId,
+        uint8 indexed facilityType,
+        address owner,
+        uint256 settledYield,
+        uint256 fuelBurned
+    );
+    event CommFacilityBuilt(uint256 indexed planetId, uint8 activeCommCount, uint8 commSlotCap);
+    event CommFacilityDemolished(uint256 indexed planetId, uint8 activeCommCount);
+
+    constructor(address _planets, address _planetInfra, address _fuelToken, address _resourceTokens)
+        Ownable(msg.sender)
+    {
+        planets = PlanetNFT(_planets);
+        planetInfra = PlanetInfra(_planetInfra);
+        fuelToken = FuelToken(_fuelToken);
+        resourceTokens = DirectionTokens(_resourceTokens);
+
+        _registerFacilityDef(EXT_SILICON, "EXT_SILICON", unicode"矽鐵礦場", 1, DEFAULT_BASE_RATE_PER_HOUR);
+        _registerFacilityDef(EXT_CRYSTAL, "EXT_CRYSTAL", unicode"共鳴採集廠", 2, DEFAULT_BASE_RATE_PER_HOUR);
+        _registerFacilityDef(EXT_SUBSPACE, "EXT_SUBSPACE", unicode"中子離心廠", 3, DEFAULT_BASE_RATE_PER_HOUR);
+        _registerFacilityDef(EXT_BARYON, "EXT_BARYON", unicode"深約束探井", 5, DEFAULT_BASE_RATE_PER_HOUR);
+    }
+
+    function setGameConfig(address _gameConfig) external onlyOwner {
+        gameConfig = GameConfig(_gameConfig);
+    }
+
+    function setBuildCooldownSeconds(uint256 cooldown) external onlyOwner {
+        buildCooldownSeconds = cooldown;
+    }
+
+    function setAuthorizedVeinConsumer(address consumer, bool allowed) external onlyOwner {
+        authorizedVeinConsumers[consumer] = allowed;
+    }
+
+    function registerFacilityDef(
+        uint8 facilityType,
+        string calldata code,
+        string calldata name,
+        uint16 resourceId,
+        uint256 baseRatePerHour
+    ) external onlyOwner {
+        _registerFacilityDef(facilityType, code, name, resourceId, baseRatePerHour);
+    }
+
+    /// @notice Explicitly registers or updates a planet's shared vein reserve (useful for multi-vein planets).
+    function setPlanetVein(uint256 planetId, uint16 resourceId, uint256 reserves) external onlyOwner {
+        veinRemaining[planetId][resourceId] = reserves;
+        veinInitialized[planetId][resourceId] = true;
+        emit PlanetVeinSet(planetId, resourceId, reserves);
+    }
+
+    function getFacilityDef(uint8 facilityType) external view returns (FacilityDef memory) {
+        FacilityDef memory def = _facilityDefs[facilityType];
+        if (!def.exists) revert InvalidFacilityType(facilityType);
+        return def;
+    }
+
+    function getExtractorInstance(uint256 instanceId) external view returns (ExtractorInstance memory) {
+        return _instances[instanceId];
+    }
+
+    function getPlanetInstanceIds(uint256 planetId) external view returns (uint256[] memory) {
+        return _planetInstanceIds[planetId];
+    }
+
+    function getPlanetSlotUsage(uint256 planetId)
+        external
+        view
+        returns (
+            uint256 berthCap,
+            uint8 commUsed,
+            uint8 commCap,
+            uint8 extractUsed,
+            uint8 extractCap
+        )
+    {
+        uint8 lv = planetInfra.infraLevel(planetId);
+        berthCap = planetInfra.berthCapForLevel(lv);
+        commUsed = activeCommCount[planetId];
+        commCap = planetInfra.commSlotCapForLevel(lv);
+        extractUsed = activeExtractCount[planetId];
+        extractCap = planetInfra.extractSlotCapForLevel(lv);
+    }
+
+    function dutyCycleSeconds(uint8 level) public pure returns (uint64) {
+        if (level == 1) return 4 hours;
+        if (level == 2) return 12 hours;
+        if (level == 3) return 24 hours;
+        revert InvalidExtractorLevel(level);
+    }
+
+    function getVeinRemaining(uint256 planetId, uint16 resourceId) public view returns (uint256) {
+        if (veinInitialized[planetId][resourceId]) {
+            return veinRemaining[planetId][resourceId];
+        }
+        (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
+        if (pResId == resourceId) {
+            return totalReserves;
+        }
+        return 0;
+    }
+
+    /// @notice Builds a named extractor on `planetId`, stackable on the same vein up to `extractSlotCap`.
+    ///         Enforces: planet owner/renter? -> owner only for construction; level <= maxScale;
+    ///         build cooldown elapsed; matching vein exists; extract slot cap not exceeded.
+    function buildExtractor(uint256 planetId, uint8 facilityType, uint8 level) external returns (uint256 instanceId) {
+        if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
+
+        FacilityDef memory def = _facilityDefs[facilityType];
+        if (!def.exists) revert InvalidFacilityType(facilityType);
+        dutyCycleSeconds(level);
+
+        (,,, uint8 maxScale) = planets.planetData(planetId);
+        if (level > maxScale) {
+            revert ExceedsPlanetMaxScale(planetId, level, maxScale);
+        }
+
+        uint64 prevBuild = lastBuildAt[planetId];
+        if (prevBuild != 0 && block.timestamp < uint256(prevBuild) + buildCooldownSeconds) {
+            revert BuildCooldownActive(planetId, uint64(uint256(prevBuild) + buildCooldownSeconds));
+        }
+
+        if (!_ensureVein(planetId, def.resourceId)) {
+            revert NoMatchingVeinOnPlanet(planetId, def.resourceId);
+        }
+
+        uint8 extractCap = planetInfra.getExtractSlotCap(planetId);
+        uint8 curExtract = activeExtractCount[planetId];
+        if (curExtract >= extractCap) {
+            revert ExtractSlotsFull(planetId, curExtract, extractCap);
+        }
+
+        uint256 baseRate = address(gameConfig) != address(0)
+            ? gameConfig.getConfig().extractorBaseRatePerHour
+            : def.baseRatePerHour;
+        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        uint256 ratePerHour = baseRate * uint256(level) * scale;
+
+        uint64 nowTs = uint64(block.timestamp);
+        instanceId = nextInstanceId++;
+        _instances[instanceId] = ExtractorInstance({
+            instanceId: instanceId,
+            planetId: planetId,
+            facilityType: facilityType,
+            resourceId: def.resourceId,
+            level: level,
+            ratePerHour: ratePerHour,
+            lastMaintainAt: nowTs,
+            lastClaimAt: nowTs,
+            active: true
+        });
+        _planetInstanceIds[planetId].push(instanceId);
+        activeExtractCount[planetId] = curExtract + 1;
+        lastBuildAt[planetId] = nowTs;
+
+        emit ExtractorBuilt(instanceId, planetId, facilityType, def.resourceId, level, ratePerHour);
+    }
+
+    /// @notice Builds a comm facility in the strictly isolated comm slot pool `[0, 1, 2, 3]`.
+    function buildCommFacility(uint256 planetId) external {
+        if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
+        uint8 commCap = planetInfra.getCommSlotCap(planetId);
+        uint8 curComm = activeCommCount[planetId];
+        if (curComm >= commCap) {
+            revert CommSlotsFull(planetId, curComm, commCap);
+        }
+        activeCommCount[planetId] = curComm + 1;
+        emit CommFacilityBuilt(planetId, curComm + 1, commCap);
+    }
+
+    /// @notice Demolishes a comm facility (burns 20 FUEL, no refund). Never expands extract slots.
+    function demolishCommFacility(uint256 planetId) external {
+        if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwnerCanDemolish(msg.sender, planetId);
+        uint8 curComm = activeCommCount[planetId];
+        if (curComm == 0) revert CommSlotsFull(planetId, 0, 0);
+        fuelToken.burnFrom(msg.sender, DEMOLISH_FUEL_COST);
+        activeCommCount[planetId] = curComm - 1;
+        emit CommFacilityDemolished(planetId, curComm - 1);
+    }
+
+    /// @notice ERC-4907 renter OR planet owner can maintain an active extractor to reset duty cycle.
+    function maintainExtractor(uint256 instanceId) external {
+        ExtractorInstance storage inst = _instances[instanceId];
+        if (!inst.active) revert InstanceNotActive(instanceId);
+        if (!_isOwnerOrRenter(inst.planetId, msg.sender)) {
+            revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
+        }
+        inst.lastMaintainAt = uint64(block.timestamp);
+        emit ExtractorMaintained(instanceId, inst.planetId, msg.sender, inst.lastMaintainAt);
+    }
+
+    /// @notice Raw computed yield for `instanceId` before shared vein cap.
+    function computedPendingOutput(uint256 instanceId) public view returns (uint256) {
+        ExtractorInstance memory inst = _instances[instanceId];
+        if (!inst.active) return 0;
+        uint64 capTs = inst.lastMaintainAt + dutyCycleSeconds(inst.level);
+        uint64 effectiveEnd = block.timestamp < capTs ? uint64(block.timestamp) : capTs;
+        if (effectiveEnd <= inst.lastClaimAt) return 0;
+        uint256 elapsed = uint256(effectiveEnd - inst.lastClaimAt);
+        return (elapsed * inst.ratePerHour) / 1 hours;
+    }
+
+    /// @notice Effective claimable yield capped by shared `veinRemaining[planetId][resourceId]`.
+    function pendingOutput(uint256 instanceId) public view returns (uint256) {
+        ExtractorInstance memory inst = _instances[instanceId];
+        if (!inst.active) return 0;
+        uint256 computed = computedPendingOutput(instanceId);
+        uint256 rem = getVeinRemaining(inst.planetId, inst.resourceId);
+        return computed <= rem ? computed : rem;
+    }
+
+    /// @notice Claims accrued output for `instanceId`, strictly capped by shared `veinRemaining`.
+    function claimExtractorOutput(uint256 instanceId) external returns (uint256 actualYield) {
+        ExtractorInstance storage inst = _instances[instanceId];
+        if (!inst.active) revert InstanceNotActive(instanceId);
+        if (!_isOwnerOrRenter(inst.planetId, msg.sender)) {
+            revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
+        }
+        actualYield = _settleInstance(inst, msg.sender);
+    }
+
+    /// @notice Demolishes an active extractor:
+    ///         1. Planet owner ONLY (ERC-4907 renter reverts `OnlyPlanetOwnerCanDemolish`).
+    ///         2. Settles unclaimed yield against shared `veinRemaining` first.
+    ///         3. Burns 20 FUEL with zero material refund.
+    ///         4. Frees 1 extract slot (never affects comm slots).
+    function demolishExtractor(uint256 instanceId) external returns (uint256 settledYield) {
+        ExtractorInstance storage inst = _instances[instanceId];
+        if (!inst.active) revert InstanceNotActive(instanceId);
+        if (planets.ownerOf(inst.planetId) != msg.sender) {
+            revert OnlyPlanetOwnerCanDemolish(msg.sender, inst.planetId);
+        }
+
+        settledYield = _settleInstance(inst, msg.sender);
+        fuelToken.burnFrom(msg.sender, DEMOLISH_FUEL_COST);
+
+        inst.active = false;
+        activeExtractCount[inst.planetId] -= 1;
+
+        emit ExtractorDemolished(
+            instanceId, inst.planetId, inst.facilityType, msg.sender, settledYield, DEMOLISH_FUEL_COST
+        );
+    }
+
+    /// @notice Shared vein reserve deduction hook for legacy `Extractor` or authorized mining modules.
+    ///         Guarantees `actualYield = min(computedYield, veinRemaining[planetId][resourceId])`.
+    function consumeVeinReserve(uint256 planetId, uint16 resourceId, uint256 computedYield)
+        external
+        returns (uint256 actualYield)
+    {
+        if (!authorizedVeinConsumers[msg.sender] && msg.sender != owner()) {
+            revert UnauthorizedVeinConsumer(msg.sender);
+        }
+        if (computedYield == 0) return 0;
+        if (!_ensureVein(planetId, resourceId)) return 0;
+
+        uint256 rem = veinRemaining[planetId][resourceId];
+        actualYield = computedYield <= rem ? computedYield : rem;
+        if (actualYield > 0) {
+            veinRemaining[planetId][resourceId] = rem - actualYield;
+        }
+    }
+
+    function _settleInstance(ExtractorInstance storage inst, address recipient) internal returns (uint256 actualYield) {
+        uint256 computed = computedPendingOutput(inst.instanceId);
+        inst.lastClaimAt = uint64(block.timestamp);
+
+        _ensureVein(inst.planetId, inst.resourceId);
+        uint256 rem = veinRemaining[inst.planetId][inst.resourceId];
+        actualYield = computed <= rem ? computed : rem;
+
+        if (actualYield > 0) {
+            veinRemaining[inst.planetId][inst.resourceId] = rem - actualYield;
+            settledAccountBalance[recipient][inst.resourceId] += actualYield;
+            if (address(resourceTokens) != address(0)) {
+                resourceTokens.mint(recipient, uint256(inst.resourceId), actualYield);
+            }
+        }
+
+        emit ExtractorOutputClaimed(
+            inst.instanceId,
+            inst.planetId,
+            recipient,
+            inst.resourceId,
+            actualYield,
+            veinRemaining[inst.planetId][inst.resourceId]
+        );
+    }
+
+    function _ensureVein(uint256 planetId, uint16 resourceId) internal returns (bool) {
+        if (veinInitialized[planetId][resourceId]) {
+            return true;
+        }
+        (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
+        if (pResId == resourceId && totalReserves > 0) {
+            veinRemaining[planetId][resourceId] = totalReserves;
+            veinInitialized[planetId][resourceId] = true;
+            emit PlanetVeinSet(planetId, resourceId, totalReserves);
+            return true;
+        }
+        return false;
+    }
+
+    function _isOwnerOrRenter(uint256 planetId, address caller) internal view returns (bool) {
+        return planets.ownerOf(planetId) == caller || planets.userOf(planetId) == caller;
+    }
+
+    function _registerFacilityDef(
+        uint8 facilityType,
+        string memory code,
+        string memory name,
+        uint16 resourceId,
+        uint256 baseRatePerHour
+    ) internal {
+        if (facilityType == 0) revert InvalidFacilityType(facilityType);
+        _facilityDefs[facilityType] = FacilityDef({
+            facilityType: facilityType,
+            code: code,
+            name: name,
+            resourceId: resourceId,
+            baseRatePerHour: baseRatePerHour,
+            exists: true
+        });
+        emit FacilityDefRegistered(facilityType, code, name, resourceId, baseRatePerHour);
+    }
+}

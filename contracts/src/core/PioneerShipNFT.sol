@@ -5,6 +5,7 @@ import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {FleetStateMachine} from "./FleetStateMachine.sol";
 import {FuelToken} from "./FuelToken.sol";
+import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 
 /// @title PioneerShipNFT
 /// @notice Onboarding Pioneer Ship ("開拓者號") Soulbound NFT & starter resource grant.
@@ -20,9 +21,11 @@ contract PioneerShipNFT is ERC721, Ownable {
 
     /// @notice Proposed Pioneer Ship mint cost (pending owner confirmation).
     uint256 public constant PIONEER_MINT_COST = 20e18;
+    uint16 public constant PIONEER_HULL_MODEL_ID = 0;
 
     FleetStateMachine public immutable fleetState;
     FuelToken public immutable fuel;
+    ShipHullRegistry public shipHullRegistry;
 
     uint256 public nextTokenId = 1;
     mapping(address => bool) public starterClaimed;
@@ -34,6 +37,7 @@ contract PioneerShipNFT is ERC721, Ownable {
     error PioneerAlreadyMinted(address player, uint256 existingTokenId);
     error PioneerNonTransferable();
 
+    event ShipHullRegistryUpdated(address indexed shipHullRegistry);
     event StarterPackClaimed(address indexed player, uint256 fuelAmount);
     event PioneerShipMinted(
         address indexed player,
@@ -46,6 +50,11 @@ contract PioneerShipNFT is ERC721, Ownable {
     constructor(address _fleetState, address _fuel) ERC721("Aether Pioneer Ship", "PIONEER") Ownable(msg.sender) {
         fleetState = FleetStateMachine(_fleetState);
         fuel = FuelToken(_fuel);
+    }
+
+    function setShipHullRegistry(address _shipHullRegistry) external onlyOwner {
+        shipHullRegistry = ShipHullRegistry(_shipHullRegistry);
+        emit ShipHullRegistryUpdated(_shipHullRegistry);
     }
 
     /// @notice Tutorial Step 1: claim one-time starter FUEL pack per address.
@@ -81,7 +90,11 @@ contract PioneerShipNFT is ERC721, Ownable {
     function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
         from = super._update(to, tokenId, auth);
         if (from != address(0) && to != address(0)) {
-            revert PioneerNonTransferable();
+            bool soulbound = address(shipHullRegistry) == address(0)
+                || shipHullRegistry.isSoulboundHull(PIONEER_HULL_MODEL_ID);
+            if (soulbound) {
+                revert PioneerNonTransferable();
+            }
         }
     }
 }

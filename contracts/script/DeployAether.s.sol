@@ -8,6 +8,7 @@ import {HonkVerifier} from "../src/verifier/MoveVerifier.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
+import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -20,6 +21,7 @@ import {PlanetDocking} from "../src/world/PlanetDocking.sol";
 import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
 import {Extractor} from "../src/world/Extractor.sol";
 import {PlanetInfra} from "../src/world/PlanetInfra.sol";
+import {FacilityRegistry} from "../src/world/FacilityRegistry.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
@@ -36,6 +38,7 @@ contract DeployAether is Script {
     HonkVerifier public moveVerifier;
     GameConfig public gameConfig;
     ResourceRegistry public resourceRegistry;
+    ShipHullRegistry public shipHullRegistry;
     FleetStateMachine public fsm;
     PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
@@ -49,6 +52,7 @@ contract DeployAether is Script {
     MainPlanetPool public mainPool;
     Extractor public extractor;
     PlanetInfra public infra;
+    FacilityRegistry public facilityRegistry;
     OrderbookMarket public market;
     DeepSpaceTrade public deepSpaceTrade;
     DerelictSalvage public derelictSalvage;
@@ -65,6 +69,7 @@ contract DeployAether is Script {
 
         gameConfig = new GameConfig();
         resourceRegistry = new ResourceRegistry();
+        shipHullRegistry = new ShipHullRegistry();
         fsm = new FleetStateMachine();
         roster = new FleetRoster(address(fsm));
         fuel = new FuelToken();
@@ -79,6 +84,7 @@ contract DeployAether is Script {
         mainPool = new MainPlanetPool(address(pioneerShip), address(fsm), address(fuel), address(ledger), address(gameConfig));
         extractor = new Extractor(address(planets), address(fsm), address(ledger));
         infra = new PlanetInfra(address(planets));
+        facilityRegistry = new FacilityRegistry(address(planets), address(infra), address(fuel), address(tokens));
         market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
         deepSpaceTrade = new DeepSpaceTrade(address(fsm), address(ledger), address(fuel), address(gameConfig));
         derelictSalvage = new DerelictSalvage(address(fsm), address(ledger), address(fuel), address(gameConfig));
@@ -95,6 +101,7 @@ contract DeployAether is Script {
         docking.setPlanets(address(planets));
         docking.setCargoLedger(address(ledger));
         docking.setGameConfig(address(gameConfig));
+        docking.setPlanetInfra(address(infra));
         ledger.setAuthorizedModule(address(docking), true);
         fsm.setAuthorizedModule(address(mainPool), true);
         fuel.setMinter(address(mainPool), true);
@@ -102,6 +109,10 @@ contract DeployAether is Script {
         extractor.setGameConfig(address(gameConfig));
         extractor.setResourceTokens(address(tokens));
         tokens.setOperator(address(extractor), true);
+        tokens.setOperator(address(facilityRegistry), true);
+        facilityRegistry.setGameConfig(address(gameConfig));
+        facilityRegistry.setAuthorizedVeinConsumer(address(extractor), true);
+        extractor.setFacilityRegistry(address(facilityRegistry));
         fsm.setFuelToken(address(fuel));
         fsm.setDirectionTokens(address(tokens));
         fsm.setGameConfig(address(gameConfig));
@@ -118,6 +129,8 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setGameConfig(address(gameConfig));
         ledger.setResourceRegistry(address(resourceRegistry));
+        ledger.setShipHullRegistry(address(shipHullRegistry));
+        pioneerShip.setShipHullRegistry(address(shipHullRegistry));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
         fsm.setAuthorizedModule(address(ledger), true);

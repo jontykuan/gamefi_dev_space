@@ -7,6 +7,7 @@ import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {DirectionTokens} from "../core/DirectionTokens.sol";
 import {GameConfig} from "../core/GameConfig.sol";
+import {FacilityRegistry} from "./FacilityRegistry.sol";
 
 /// @title Extractor
 /// @notice Duty-cycle overheating extractor with ERC-4907 renter maintenance (T-203, G-01, G-04a).
@@ -29,6 +30,7 @@ contract Extractor is Ownable {
     ICargoLedger public immutable cargoLedger;
     GameConfig public gameConfig;
     DirectionTokens public resourceTokens;
+    FacilityRegistry public facilityRegistry;
 
     mapping(uint256 => ExtractorState) public extractors;
     // operator address => resourceId => cumulative auto-production credited to address
@@ -58,6 +60,10 @@ contract Extractor is Ownable {
 
     function setResourceTokens(address _resourceTokens) external onlyOwner {
         resourceTokens = DirectionTokens(_resourceTokens);
+    }
+
+    function setFacilityRegistry(address _facilityRegistry) external onlyOwner {
+        facilityRegistry = FacilityRegistry(_facilityRegistry);
     }
 
     function dutyCycleSeconds(uint8 level) public pure returns (uint64) {
@@ -126,10 +132,13 @@ contract Extractor is Ownable {
         ExtractorState storage ex = extractors[planetId];
         if (ex.level == 0) revert InvalidExtractorLevel(0);
 
-        amount = pendingOutput(planetId);
+        uint256 computed = pendingOutput(planetId);
         ex.lastClaimAt = uint64(block.timestamp);
 
         (, uint16 resourceId,,) = planets.planetData(planetId);
+        amount = address(facilityRegistry) != address(0)
+            ? facilityRegistry.consumeVeinReserve(planetId, resourceId, computed)
+            : computed;
         if (amount > 0) {
             infraAccountBalance[msg.sender][resourceId] += amount;
             if (address(resourceTokens) != address(0)) {
@@ -155,12 +164,15 @@ contract Extractor is Ownable {
             revert IFleetState.InvalidStateTransition(fleetId, info.state, IFleetState.FleetState.IdleExposed);
         }
 
-        amount = pendingOutput(planetId);
+        uint256 computed = pendingOutput(planetId);
         ExtractorState storage ex = extractors[planetId];
         ex.lastClaimAt = uint64(block.timestamp);
 
+        (, uint16 resourceId,,) = planets.planetData(planetId);
+        amount = address(facilityRegistry) != address(0)
+            ? facilityRegistry.consumeVeinReserve(planetId, resourceId, computed)
+            : computed;
         if (amount > 0) {
-            (, uint16 resourceId,,) = planets.planetData(planetId);
             cargoLedger.creditFleetCargo(fleetId, resourceId, amount);
         }
         fleetState.touchAction(fleetId);

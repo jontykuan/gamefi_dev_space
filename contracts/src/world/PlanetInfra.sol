@@ -109,6 +109,42 @@ contract PlanetInfra is Ownable {
         return commRadiusForLevel(infraLevel[planetId]);
     }
 
+    /// @notice Infra Lv.0..3 berth capacity [2, 5, 15, 40] (R-04).
+    function berthCapForLevel(uint8 level) public pure returns (uint256) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        if (level == 0) return 2;
+        if (level == 1) return 5;
+        if (level == 2) return 15;
+        return 40;
+    }
+
+    /// @notice Infra Lv.0..3 comm facility slot cap [0, 1, 2, 3] — strictly isolated from extract slots (R-04).
+    function commSlotCapForLevel(uint8 level) public pure returns (uint8) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        return level;
+    }
+
+    /// @notice Infra Lv.0..3 extractor slot cap [0, 1, 3, 5] — strictly isolated from comm slots (R-04).
+    function extractSlotCapForLevel(uint8 level) public pure returns (uint8) {
+        if (level > 3) revert InvalidInfraLevel(level);
+        if (level == 0) return 0;
+        if (level == 1) return 1;
+        if (level == 2) return 3;
+        return 5;
+    }
+
+    function getBerthCap(uint256 planetId) external view returns (uint256) {
+        return berthCapForLevel(infraLevel[planetId]);
+    }
+
+    function getCommSlotCap(uint256 planetId) external view returns (uint8) {
+        return commSlotCapForLevel(infraLevel[planetId]);
+    }
+
+    function getExtractSlotCap(uint256 planetId) external view returns (uint8) {
+        return extractSlotCapForLevel(infraLevel[planetId]);
+    }
+
     /// @notice Observable view (G-06a): remaining daily CargoWeight transfer quota for `user` at `planetId` today.
     function getRemainingDailyQuota(uint256 planetId, address user) external view returns (uint256) {
         uint256 limit = dailyQuotaLimit(infraLevel[planetId]);

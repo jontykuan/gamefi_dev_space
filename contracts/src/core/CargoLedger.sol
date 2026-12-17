@@ -9,6 +9,7 @@ import {DirectionTokens} from "./DirectionTokens.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {GameConfig} from "./GameConfig.sol";
 import {ResourceRegistry} from "./ResourceRegistry.sol";
+import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 
 /// @title CargoLedger
 /// @notice Separates internal deep-space `fleetCargo` ledger from external ERC-1155/ERC-20 wallet balances (T-103 / G-03d).
@@ -27,6 +28,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     FuelToken public fuelToken;
     ICoordHasher public coordHasher;
     ResourceRegistry public resourceRegistry;
+    ShipHullRegistry public shipHullRegistry;
 
     uint256 public defaultHomePlanetId = 1;
     uint32 public defaultHomeSectorId = 0;
@@ -43,8 +45,11 @@ contract CargoLedger is ICargoLedger, Ownable {
     mapping(uint256 => uint16[]) private _fleetNonLootableIds;
     // fleetId => sum of all cargo units currently aboard
     mapping(uint256 => uint256) private _fleetTotalCargo;
-    // fleetId => custom hull capacity override (0 => use GameConfig / DEFAULT_CARGO_CAPACITY)
+    // fleetId => custom hull capacity override (0 => use ShipHullRegistry / GameConfig / DEFAULT_CARGO_CAPACITY)
     mapping(uint256 => uint256) private _fleetCapacityOverride;
+    // fleetId => assigned hullModelId (R-02)
+    mapping(uint256 => uint16) public fleetHullModel;
+    mapping(uint256 => bool) public hasFleetHullModel;
     // fleetId => active public distress signal
     mapping(uint256 => DistressSignal) private _distressSignals;
 
@@ -53,6 +58,8 @@ contract CargoLedger is ICargoLedger, Ownable {
     event CoordHasherUpdated(address indexed coordHasher);
     event ResourceRegistryUpdated(address indexed resourceRegistry);
     event DefaultHomePlanetUpdated(uint256 indexed planetId, uint32 sectorId, bytes32 coordHash);
+    event ShipHullRegistryUpdated(address indexed shipHullRegistry);
+    event FleetHullModelUpdated(uint256 indexed fleetId, uint16 indexed hullModelId);
     event FleetCapacityUpdated(uint256 indexed fleetId, uint256 maxCapacity);
 
     constructor(address _fleetState, address _resourceTokens) Ownable(msg.sender) {
@@ -89,6 +96,21 @@ contract CargoLedger is ICargoLedger, Ownable {
     function setResourceRegistry(address _resourceRegistry) external onlyOwner {
         resourceRegistry = ResourceRegistry(_resourceRegistry);
         emit ResourceRegistryUpdated(_resourceRegistry);
+    }
+
+    function setShipHullRegistry(address _shipHullRegistry) external onlyOwner {
+        shipHullRegistry = ShipHullRegistry(_shipHullRegistry);
+        emit ShipHullRegistryUpdated(_shipHullRegistry);
+    }
+
+    function setFleetHullModel(uint256 fleetId, uint16 hullModelId) external onlyAuthorized {
+        if (address(shipHullRegistry) != address(0)) {
+            ShipHullRegistry.ShipHull memory hull = shipHullRegistry.getShipHull(hullModelId);
+            if (!hull.enabled) revert ShipHullRegistry.HullModelDisabled(hullModelId);
+        }
+        fleetHullModel[fleetId] = hullModelId;
+        hasFleetHullModel[fleetId] = true;
+        emit FleetHullModelUpdated(fleetId, hullModelId);
     }
 
     function setDefaultHomePlanet(uint256 planetId, uint32 sectorId, bytes32 coordHash) external onlyOwner {
@@ -300,6 +322,9 @@ contract CargoLedger is ICargoLedger, Ownable {
     function _maxCapacityFor(uint256 fleetId) internal view returns (uint256) {
         uint256 overrideCap = _fleetCapacityOverride[fleetId];
         if (overrideCap != 0) return overrideCap;
+        if (address(shipHullRegistry) != address(0) && hasFleetHullModel[fleetId]) {
+            return shipHullRegistry.getCargoCapacity(fleetHullModel[fleetId]);
+        }
         return address(gameConfig) != address(0) ? gameConfig.defaultCargoCapacity() : DEFAULT_CARGO_CAPACITY;
     }
 

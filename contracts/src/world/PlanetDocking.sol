@@ -6,6 +6,7 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {GameConfig} from "../core/GameConfig.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
+import {PlanetInfra} from "./PlanetInfra.sol";
 
 /// @title PlanetDocking
 /// @notice Planet berth capacity, lazy zombie-fleet eviction (T-202), and docked staking harvest into fleet cargo (G-04a).
@@ -29,6 +30,7 @@ contract PlanetDocking is Ownable {
     PlanetNFT public planets;
     ICargoLedger public cargoLedger;
     GameConfig public gameConfig;
+    PlanetInfra public planetInfra;
 
     // planetId => docked fleetIds
     mapping(uint256 => uint256[]) private _planetBerths;
@@ -71,6 +73,17 @@ contract PlanetDocking is Ownable {
         gameConfig = GameConfig(_gameConfig);
     }
 
+    function setPlanetInfra(address _planetInfra) external onlyOwner {
+        planetInfra = PlanetInfra(_planetInfra);
+    }
+
+    function berthCapForPlanet(uint256 planetId) public view returns (uint256) {
+        if (address(planetInfra) != address(0)) {
+            return planetInfra.getBerthCap(planetId);
+        }
+        return maxBerthsPerPlanet;
+    }
+
     function idleEvictionAge() public view returns (uint256) {
         return address(gameConfig) != address(0) ? gameConfig.derelictIdleSeconds() : IDLE_EVICTION_AGE;
     }
@@ -96,7 +109,7 @@ contract PlanetDocking is Ownable {
         }
 
         uint256[] storage berths = _planetBerths[planetId];
-        if (berths.length >= maxBerthsPerPlanet) {
+        if (berths.length >= berthCapForPlanet(planetId)) {
             if (evictCandidateId == 0) revert BerthsFullCandidateRequired(planetId);
             IFleetState.FleetInfo memory cand = fleetState.getFleetInfo(evictCandidateId);
             if (cand.dockedPlanetId != planetId) revert CandidateNotDockedHere(evictCandidateId, planetId);
