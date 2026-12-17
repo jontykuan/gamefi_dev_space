@@ -8,6 +8,7 @@ import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 import {DirectionTokens} from "./DirectionTokens.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {GameConfig} from "./GameConfig.sol";
+import {ResourceRegistry} from "./ResourceRegistry.sol";
 
 /// @title CargoLedger
 /// @notice Separates internal deep-space `fleetCargo` ledger from external ERC-1155/ERC-20 wallet balances (T-103 / G-03d).
@@ -25,6 +26,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     GameConfig public gameConfig;
     FuelToken public fuelToken;
     ICoordHasher public coordHasher;
+    ResourceRegistry public resourceRegistry;
 
     uint256 public defaultHomePlanetId = 1;
     uint32 public defaultHomeSectorId = 0;
@@ -35,8 +37,10 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     // fleetId => resourceId => balance
     mapping(uint256 => mapping(uint16 => uint256)) private _fleetCargo;
-    // fleetId => active resourceId list (max 16)
+    // fleetId => active lootable resourceId list (max 16)
     mapping(uint256 => uint16[]) private _fleetResourceIds;
+    // fleetId => active non-lootable resourceId list (e.g. axis tokens 10001..10003; does NOT consume 16 lootable slots)
+    mapping(uint256 => uint16[]) private _fleetNonLootableIds;
     // fleetId => sum of all cargo units currently aboard
     mapping(uint256 => uint256) private _fleetTotalCargo;
     // fleetId => custom hull capacity override (0 => use GameConfig / DEFAULT_CARGO_CAPACITY)
@@ -47,6 +51,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     event GameConfigUpdated(address indexed gameConfig);
     event FuelTokenUpdated(address indexed fuelToken);
     event CoordHasherUpdated(address indexed coordHasher);
+    event ResourceRegistryUpdated(address indexed resourceRegistry);
     event DefaultHomePlanetUpdated(uint256 indexed planetId, uint32 sectorId, bytes32 coordHash);
     event FleetCapacityUpdated(uint256 indexed fleetId, uint256 maxCapacity);
 
@@ -79,6 +84,11 @@ contract CargoLedger is ICargoLedger, Ownable {
     function setCoordHasher(address _coordHasher) external onlyOwner {
         coordHasher = ICoordHasher(_coordHasher);
         emit CoordHasherUpdated(_coordHasher);
+    }
+
+    function setResourceRegistry(address _resourceRegistry) external onlyOwner {
+        resourceRegistry = ResourceRegistry(_resourceRegistry);
+        emit ResourceRegistryUpdated(_resourceRegistry);
     }
 
     function setDefaultHomePlanet(uint256 planetId, uint32 sectorId, bytes32 coordHash) external onlyOwner {
@@ -226,6 +236,14 @@ contract CargoLedger is ICargoLedger, Ownable {
             delete _fleetCargo[fleetId][ids[i]];
         }
         delete _fleetResourceIds[fleetId];
+
+        uint16[] storage nonLootIds = _fleetNonLootableIds[fleetId];
+        uint256 nLen = nonLootIds.length;
+        for (uint256 i = 0; i < nLen; ++i) {
+            delete _fleetCargo[fleetId][nonLootIds[i]];
+        }
+        delete _fleetNonLootableIds[fleetId];
+
         _fleetTotalCargo[fleetId] = 0;
     }
 
@@ -285,23 +303,41 @@ contract CargoLedger is ICargoLedger, Ownable {
         return address(gameConfig) != address(0) ? gameConfig.defaultCargoCapacity() : DEFAULT_CARGO_CAPACITY;
     }
 
+    function _unitWeightFor(uint16 resourceId) internal view returns (uint256) {
+        if (address(resourceRegistry) == address(0)) return 1;
+        return resourceRegistry.getUnitWeight(resourceId);
+    }
+
+    function _isLootable(uint16 resourceId) internal view returns (bool) {
+        if (resourceId >= 10_001 && resourceId <= 10_003) {
+            return false;
+        }
+        if (address(resourceRegistry) == address(0)) return true;
+        return resourceRegistry.isLootableResource(resourceId);
+    }
+
     function _credit(uint256 fleetId, uint16 resourceId, uint256 amount) internal {
         uint256 maxCap = _maxCapacityFor(fleetId);
         uint256 curTotal = _fleetTotalCargo[fleetId];
-        if (curTotal + amount > maxCap) {
-            revert CargoCapacityExceeded(fleetId, curTotal, amount, maxCap);
+        uint256 addedWeight = amount * _unitWeightFor(resourceId);
+        if (curTotal + addedWeight > maxCap) {
+            revert CargoCapacityExceeded(fleetId, curTotal, addedWeight, maxCap);
         }
 
         uint256 prev = _fleetCargo[fleetId][resourceId];
         if (prev == 0) {
-            uint16[] storage ids = _fleetResourceIds[fleetId];
-            if (ids.length >= MAX_RESOURCE_SLOTS) {
-                revert CargoSlotLimitExceeded(fleetId, resourceId);
+            if (_isLootable(resourceId)) {
+                uint16[] storage ids = _fleetResourceIds[fleetId];
+                if (ids.length >= MAX_RESOURCE_SLOTS) {
+                    revert CargoSlotLimitExceeded(fleetId, resourceId);
+                }
+                ids.push(resourceId);
+            } else {
+                _fleetNonLootableIds[fleetId].push(resourceId);
             }
-            ids.push(resourceId);
         }
         _fleetCargo[fleetId][resourceId] = prev + amount;
-        _fleetTotalCargo[fleetId] = curTotal + amount;
+        _fleetTotalCargo[fleetId] = curTotal + addedWeight;
     }
 
     function _debit(uint256 fleetId, uint16 resourceId, uint256 amount) internal {
@@ -310,17 +346,27 @@ contract CargoLedger is ICargoLedger, Ownable {
             revert InsufficientFleetCargo(fleetId, resourceId, prev, amount);
         }
         uint256 next = prev - amount;
+        uint256 removedWeight = amount * _unitWeightFor(resourceId);
         _fleetCargo[fleetId][resourceId] = next;
-        _fleetTotalCargo[fleetId] -= amount;
+        _fleetTotalCargo[fleetId] = _fleetTotalCargo[fleetId] > removedWeight
+            ? _fleetTotalCargo[fleetId] - removedWeight
+            : 0;
         if (next == 0) {
-            uint16[] storage ids = _fleetResourceIds[fleetId];
-            uint256 len = ids.length;
-            for (uint256 i = 0; i < len; ++i) {
-                if (ids[i] == resourceId) {
-                    ids[i] = ids[len - 1];
-                    ids.pop();
-                    break;
-                }
+            if (_isLootable(resourceId)) {
+                _removeIdFromList(_fleetResourceIds[fleetId], resourceId);
+            } else {
+                _removeIdFromList(_fleetNonLootableIds[fleetId], resourceId);
+            }
+        }
+    }
+
+    function _removeIdFromList(uint16[] storage ids, uint16 resourceId) internal {
+        uint256 len = ids.length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (ids[i] == resourceId) {
+                ids[i] = ids[len - 1];
+                ids.pop();
+                break;
             }
         }
     }

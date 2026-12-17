@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {GameConfig} from "../core/GameConfig.sol";
+import {ResourceRegistry} from "../core/ResourceRegistry.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
 /// @title PlanetInfra
@@ -14,6 +15,7 @@ import {PlanetNFT} from "./PlanetNFT.sol";
 contract PlanetInfra is Ownable {
     PlanetNFT public immutable planets;
     GameConfig public gameConfig;
+    ResourceRegistry public resourceRegistry;
 
     mapping(address => bool) public authorizedMarkets;
     mapping(uint16 => uint256) public resourceUnitWeight;
@@ -31,8 +33,10 @@ contract PlanetInfra is Ownable {
     error BlacklistRequiresLevel3(uint256 planetId);
     error DailyCargoQuotaExceeded(uint256 planetId, address user, uint256 used, uint256 limit);
     error TaxTooHigh(uint16 bps);
+    error InsufficientCommForResourceTransfer(uint256 planetId, uint16 resourceId, uint8 currentComm, uint8 requiredComm);
 
     event GameConfigUpdated(address indexed gameConfig);
+    event ResourceRegistryUpdated(address indexed resourceRegistry);
     event InfraUpgraded(uint256 indexed planetId, uint8 level);
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
     event BlacklistUpdated(uint256 indexed planetId, uint256 indexed epoch, address indexed user, bool blocked);
@@ -51,6 +55,11 @@ contract PlanetInfra is Ownable {
         emit GameConfigUpdated(_gameConfig);
     }
 
+    function setResourceRegistry(address _resourceRegistry) external onlyOwner {
+        resourceRegistry = ResourceRegistry(_resourceRegistry);
+        emit ResourceRegistryUpdated(_resourceRegistry);
+    }
+
     function setAuthorizedMarket(address market, bool allowed) external onlyOwner {
         authorizedMarkets[market] = allowed;
     }
@@ -61,7 +70,17 @@ contract PlanetInfra is Ownable {
 
     function getUnitWeight(uint16 resourceId) public view returns (uint256) {
         uint256 w = resourceUnitWeight[resourceId];
-        return w == 0 ? 1 : w;
+        if (w != 0) return w;
+        if (address(resourceRegistry) != address(0)) {
+            return resourceRegistry.getUnitWeight(resourceId);
+        }
+        return 1;
+    }
+
+    function canTransferResource(uint256 planetId, uint16 resourceId) public view returns (bool) {
+        if (address(resourceRegistry) == address(0)) return true;
+        uint8 req = resourceRegistry.getMinCommForTransfer(resourceId);
+        return infraLevel[planetId] >= req;
     }
 
     function dailyQuotaLimit(uint8 level) public view returns (uint256) {
@@ -130,6 +149,13 @@ contract PlanetInfra is Ownable {
         onlyAuthorizedMarket
         returns (uint256 weight, uint256 day)
     {
+        if (address(resourceRegistry) != address(0)) {
+            uint8 reqComm = resourceRegistry.getMinCommForTransfer(resourceId);
+            uint8 curComm = infraLevel[planetId];
+            if (curComm < reqComm) {
+                revert InsufficientCommForResourceTransfer(planetId, resourceId, curComm, reqComm);
+            }
+        }
         uint256 limit = dailyQuotaLimit(infraLevel[planetId]);
         day = block.timestamp / 1 days;
         weight = amount * getUnitWeight(resourceId);

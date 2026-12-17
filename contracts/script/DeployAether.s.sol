@@ -7,6 +7,7 @@ import {Poseidon2CoordHasher} from "../src/verifier/Poseidon2CoordHasher.sol";
 import {HonkVerifier} from "../src/verifier/MoveVerifier.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
+import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
 import {FleetRoster} from "../src/core/FleetRoster.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -34,6 +35,7 @@ contract DeployAether is Script {
     Poseidon2CoordHasher public coordHasher;
     HonkVerifier public moveVerifier;
     GameConfig public gameConfig;
+    ResourceRegistry public resourceRegistry;
     FleetStateMachine public fsm;
     PioneerShipNFT public pioneerShip;
     FleetRoster public roster;
@@ -62,6 +64,7 @@ contract DeployAether is Script {
         moveVerifier = new HonkVerifier();
 
         gameConfig = new GameConfig();
+        resourceRegistry = new ResourceRegistry();
         fsm = new FleetStateMachine();
         roster = new FleetRoster(address(fsm));
         fuel = new FuelToken();
@@ -114,6 +117,7 @@ contract DeployAether is Script {
         fsm.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setAuthorizedModule(address(derelictSalvage), true);
         ledger.setGameConfig(address(gameConfig));
+        ledger.setResourceRegistry(address(resourceRegistry));
         ledger.setFuelToken(address(fuel));
         ledger.setCoordHasher(address(coordHasher));
         fsm.setAuthorizedModule(address(ledger), true);
@@ -127,6 +131,7 @@ contract DeployAether is Script {
         fuel.setMinter(address(market), true);
         fuel.setMinter(address(radar), true);
         infra.setGameConfig(address(gameConfig));
+        infra.setResourceRegistry(address(resourceRegistry));
         infra.setAuthorizedMarket(address(market), true);
 
         vm.stopBroadcast();
