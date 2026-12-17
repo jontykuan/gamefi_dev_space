@@ -30,6 +30,8 @@ contract SnapshotCombat is Ownable {
     uint64 public constant REVEAL_WINDOW_BLOCKS = 100;
     uint64 public constant CLAIM_DELAY_BLOCKS = 2;
     uint64 public constant CLAIM_DEADLINE_BLOCKS = 200;
+    uint256 public constant MIN_LOOT_RATIO_BPS = 1_000; // S-09g: 10% floor
+    uint256 public constant MAX_LOOT_RATIO_BPS = 5_000; // S-09g: 50% ceiling
 
     IFleetState public immutable fleetState;
     IFleetRoster public immutable fleetRoster;
@@ -210,6 +212,21 @@ contract SnapshotCombat is Ownable {
             && fleetState.isTransitionAllowed(defState, IFleetState.FleetState.CombatLocked);
     }
 
+    /// @notice S-09g pure loot ratio formula: clamp(winnerRemaining/winnerDispatched - loserRemaining/loserDispatched, 10%, 50%).
+    function computeLootRatioBps(
+        uint256 winnerRemaining,
+        uint256 winnerDispatched,
+        uint256 loserRemaining,
+        uint256 loserDispatched
+    ) public pure returns (uint256) {
+        uint256 winnerRatioBps = winnerDispatched == 0 ? 0 : (winnerRemaining * CombatMath.BPS_DENOM) / winnerDispatched;
+        uint256 loserRatioBps = loserDispatched == 0 ? 0 : (loserRemaining * CombatMath.BPS_DENOM) / loserDispatched;
+        uint256 diffBps = winnerRatioBps > loserRatioBps ? winnerRatioBps - loserRatioBps : 0;
+        if (diffBps < MIN_LOOT_RATIO_BPS) return MIN_LOOT_RATIO_BPS;
+        if (diffBps > MAX_LOOT_RATIO_BPS) return MAX_LOOT_RATIO_BPS;
+        return diffBps;
+    }
+
     function _resolveAndWriteBack(
         uint256 attackerFleetId,
         uint256 defenderFleetId,
@@ -217,30 +234,45 @@ contract SnapshotCombat is Ownable {
         CombatMath.ShipUnit[] memory defenders,
         uint8[] calldata orderIndices
     ) internal returns (uint256 xBps) {
-        CombatMath.ShipUnit[] memory attRemaining = new CombatMath.ShipUnit[](attackers.length);
         uint256[] memory attNewHps = new uint256[](attackers.length);
         uint256[] memory defNewHps = new uint256[](defenders.length);
+
+        uint256 attDispatchedHp = 0;
+        uint256 defDispatchedHp = 0;
+        for (uint256 i = 0; i < attackers.length; ++i) {
+            attDispatchedHp += attackers[i].hp;
+        }
+        for (uint256 i = 0; i < defenders.length; ++i) {
+            defDispatchedHp += defenders[i].hp;
+        }
 
         uint256 pairs = attackers.length < defenders.length ? attackers.length : defenders.length;
         for (uint256 i = 0; i < pairs; ++i) {
             (CombatMath.ShipUnit memory aOut, CombatMath.ShipUnit memory dOut) =
                 CombatMath.resolveDuelPair(attackers[orderIndices[i]], defenders[i]);
-            attRemaining[i] = aOut;
             attNewHps[orderIndices[i]] = aOut.hp;
             defNewHps[i] = dOut.hp;
         }
         for (uint256 i = pairs; i < attackers.length; ++i) {
-            attRemaining[i] = attackers[orderIndices[i]];
             attNewHps[orderIndices[i]] = attackers[orderIndices[i]].hp;
         }
         for (uint256 i = pairs; i < defenders.length; ++i) {
             defNewHps[i] = defenders[i].hp;
         }
 
+        uint256 attRemainingHp = 0;
+        uint256 defRemainingHp = 0;
+        for (uint256 i = 0; i < attNewHps.length; ++i) {
+            attRemainingHp += attNewHps[i];
+        }
+        for (uint256 i = 0; i < defNewHps.length; ++i) {
+            defRemainingHp += defNewHps[i];
+        }
+
         ICombatRosterExtended(address(fleetRoster)).writeBackCombatHp(attackerFleetId, attNewHps);
         ICombatRosterExtended(address(fleetRoster)).writeBackCombatHp(defenderFleetId, defNewHps);
 
-        xBps = CombatMath.hpWeightedBps(attRemaining);
+        xBps = computeLootRatioBps(attRemainingHp, attDispatchedHp, defRemainingHp, defDispatchedHp);
     }
 
     function _validatePermutation(uint8[] calldata orderIndices, uint256 attLen) internal pure {

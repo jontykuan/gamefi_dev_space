@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {IFleetRoster} from "../interfaces/IFleetRoster.sol";
+import {CombatMath} from "../libraries/CombatMath.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {GameConfig} from "../core/GameConfig.sol";
 import {FuelToken} from "../core/FuelToken.sol";
@@ -33,6 +35,15 @@ contract PlanetDocking is Ownable {
         uint256 orbitalSafePlanetId;
     }
 
+    struct PlanetHarvestPool {
+        uint256 accYieldPerShip;
+        uint64 lastUpdateAt;
+        uint256 totalStakedShips;
+        uint256 ownerPendingYield;
+        uint256 ownerShareBps;
+        bool ownerShareCustom;
+    }
+
     struct RemoteRecallOrder {
         uint256 fleetId;
         address owner;
@@ -50,6 +61,8 @@ contract PlanetDocking is Ownable {
     uint256 public constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint64 public constant ORBITAL_SAFE_IMMUNITY = 24 hours;
     uint256 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant ACC_PRECISION = 1e18;
+    uint256 public constant MAX_OWNER_PRIORITY_BPS = 3_500; // S-09e: 35% owner priority share (adjustable downward only)
     uint256 public constant SYSTEM_TAX_BPS = 500; // 5% system tax
     uint256 public constant RECALL_FUEL_MULTIPLIER_BPS = 15_000; // 1.5x FUEL
     uint256 public constant RECALL_TIME_MULTIPLIER_BPS = 12_500; // 1.25x travel time
@@ -67,6 +80,7 @@ contract PlanetDocking is Ownable {
     FuelToken public fuelToken;
     DirectionTokens public resourceTokens;
     FacilityRegistry public facilityRegistry;
+    IFleetRoster public fleetRoster;
 
     // R-06 outer-planet staking A+B controls
     bool public outerStakingLimitsEnabled;
@@ -92,6 +106,14 @@ contract PlanetDocking is Ownable {
     mapping(uint256 => bool) public isPublicPlanet;
     // fleetId => R-06 Remote Recall Plan 1 order & pending-merge staging
     mapping(uint256 => RemoteRecallOrder) private _remoteRecalls;
+    // planetId => S-09e MasterChef crowding-share pool
+    mapping(uint256 => PlanetHarvestPool) private _planetPools;
+    // fleetId => S-09e MasterChef reward debt & ship-count harvest weight
+    mapping(uint256 => uint256) public fleetRewardDebt;
+    mapping(uint256 => uint256) public fleetPendingSaved;
+    mapping(uint256 => uint256) public fleetMiningShips;
+    // planetId => optional custom ship-count harvest slot cap (defaults to berthCapForPlanet when 0)
+    mapping(uint256 => uint256) public planetHarvestShipSlotCap;
 
     error UnauthorizedFleetOwner();
     error AlreadyDocked(uint256 fleetId, uint256 planetId);
@@ -120,6 +142,10 @@ contract PlanetDocking is Ownable {
     error RemoteRecallNotActive(uint256 fleetId);
     error RemoteRecallStillInTransit(uint256 fleetId, uint64 arrivalAt);
     error RemoteRecallNotPendingMerge(uint256 fleetId);
+    error OwnerShareExceedsMax(uint256 requestedBps, uint256 maxBps);
+    error OnlyPlanetOwner(address caller, uint256 planetId);
+    error HarvestShipSlotsFull(uint256 planetId, uint256 usedSlots, uint256 fleetShips, uint256 slotCap);
+    error NoOwnerPriorityYield(uint256 planetId);
 
     event FleetDocked(uint256 indexed planetId, uint256 indexed fleetId);
     event FleetDockedPrepaid(
@@ -168,6 +194,11 @@ contract PlanetDocking is Ownable {
     );
     event RemoteRecallArrivedPendingMerge(uint256 indexed fleetId, uint256 indexed destPlanetId, address indexed owner);
     event RemoteRecallMerged(uint256 indexed fleetId, uint256 indexed destPlanetId, address indexed owner);
+    event PlanetOwnerShareUpdated(uint256 indexed planetId, uint256 newOwnerShareBps);
+    event PlanetHarvestSlotCapUpdated(uint256 indexed planetId, uint256 newSlotCap);
+    event OwnerPriorityYieldClaimed(
+        uint256 indexed planetId, address indexed owner, uint16 resourceId, uint256 amount
+    );
 
     constructor(address _fleetState, uint256 _maxBerthsPerPlanet) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -200,6 +231,91 @@ contract PlanetDocking is Ownable {
 
     function setFacilityRegistry(address _facilityRegistry) external onlyOwner {
         facilityRegistry = FacilityRegistry(_facilityRegistry);
+    }
+
+    function setFleetRoster(address _fleetRoster) external onlyOwner {
+        fleetRoster = IFleetRoster(_fleetRoster);
+    }
+
+    function setPlanetHarvestShipSlotCap(uint256 planetId, uint256 cap) external onlyOwner {
+        planetHarvestShipSlotCap[planetId] = cap;
+        emit PlanetHarvestSlotCapUpdated(planetId, cap);
+    }
+
+    /// @notice S-09e: Planet owner priority share in bps (default 3500 = 35%, adjustable downward only).
+    function getPlanetOwnerShareBps(uint256 planetId) public view returns (uint256) {
+        PlanetHarvestPool storage pool = _planetPools[planetId];
+        return pool.ownerShareCustom ? pool.ownerShareBps : MAX_OWNER_PRIORITY_BPS;
+    }
+
+    /// @notice S-09e: Planet owner can adjust priority share downward (0..3500 bps).
+    function setPlanetOwnerShareBps(uint256 planetId, uint256 newBps) external {
+        bool authorized = msg.sender == owner();
+        if (!authorized && address(planets) != address(0)) {
+            authorized = planets.ownerOf(planetId) == msg.sender;
+        }
+        if (!authorized) revert OnlyPlanetOwner(msg.sender, planetId);
+        if (newBps > MAX_OWNER_PRIORITY_BPS) revert OwnerShareExceedsMax(newBps, MAX_OWNER_PRIORITY_BPS);
+
+        _updatePlanetPool(planetId);
+        PlanetHarvestPool storage pool = _planetPools[planetId];
+        pool.ownerShareBps = newBps;
+        pool.ownerShareCustom = true;
+        emit PlanetOwnerShareUpdated(planetId, newBps);
+    }
+
+    /// @notice S-09e: Ship-count harvesting slot cap for a planet (defaults to berthCapForPlanet).
+    function maxHarvestShipSlots(uint256 planetId) public view returns (uint256) {
+        uint256 customCap = planetHarvestShipSlotCap[planetId];
+        return customCap != 0 ? customCap : berthCapForPlanet(planetId);
+    }
+
+    /// @notice S-09e observable view: returns current MasterChef crowding-share pool state for `planetId`.
+    function getPlanetHarvestPool(uint256 planetId) external view returns (PlanetHarvestPool memory pool) {
+        pool = _planetPools[planetId];
+        pool.ownerShareBps = getPlanetOwnerShareBps(planetId);
+    }
+
+    /// @notice S-09e: View of planet owner's accrued priority yield (35% default, capped by vein remaining).
+    function pendingOwnerPriorityYield(uint256 planetId) public view returns (uint256 amount, uint16 resourceId) {
+        if (address(planets) == address(0)) return (0, 0);
+        (, uint16 rid,, uint8 maxScale) = planets.planetData(planetId);
+        resourceId = rid;
+        PlanetHarvestPool memory pool = _planetPools[planetId];
+        amount = pool.ownerPendingYield;
+        if (pool.totalStakedShips > 0 && pool.lastUpdateAt != 0 && block.timestamp > pool.lastUpdateAt) {
+            uint256 grossPool = _computeGrossPoolYield(block.timestamp - uint256(pool.lastUpdateAt), maxScale);
+            uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(planetId)) / BPS_DENOMINATOR;
+            amount += ownerCut;
+        }
+        if (address(facilityRegistry) != address(0)) {
+            uint256 rem = facilityRegistry.getVeinRemaining(planetId, resourceId);
+            if (amount > rem) amount = rem;
+        }
+    }
+
+    /// @notice S-09e: Planet owner claims accrued priority share (subject to shared vein reserve).
+    function claimOwnerPriorityYield(uint256 planetId) external returns (uint256 claimed) {
+        if (address(planets) == address(0)) revert HarvestModulesNotConfigured();
+        address pOwner = planets.ownerOf(planetId);
+        if (pOwner != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
+
+        _updatePlanetPool(planetId);
+        PlanetHarvestPool storage pool = _planetPools[planetId];
+        uint256 owed = pool.ownerPendingYield;
+        if (owed == 0) revert NoOwnerPriorityYield(planetId);
+        pool.ownerPendingYield = 0;
+
+        (, uint16 resourceId,,) = planets.planetData(planetId);
+        if (address(facilityRegistry) != address(0)) {
+            claimed = facilityRegistry.consumeVeinReserve(planetId, resourceId, owed);
+        } else {
+            claimed = owed;
+        }
+        if (claimed > 0 && address(resourceTokens) != address(0)) {
+            resourceTokens.mint(pOwner, uint256(resourceId), claimed);
+        }
+        emit OwnerPriorityYieldClaimed(planetId, pOwner, resourceId, claimed);
     }
 
     function setOuterStakingLimitsEnabled(bool enabled) external onlyOwner {
@@ -391,6 +507,20 @@ contract PlanetDocking is Ownable {
             }
         }
 
+        uint256 ships = _fleetShipCount(fleetId);
+        uint256 slotCap = maxHarvestShipSlots(info.dockedPlanetId);
+        PlanetHarvestPool storage pool = _planetPools[info.dockedPlanetId];
+        if (pool.totalStakedShips + ships > slotCap) {
+            revert HarvestShipSlotsFull(info.dockedPlanetId, pool.totalStakedShips, ships, slotCap);
+        }
+
+        // S-09e MasterChef anti-sniping: settle prior pool accumulator BEFORE adding new ships
+        _updatePlanetPool(info.dockedPlanetId);
+        pool.totalStakedShips += ships;
+        fleetMiningShips[fleetId] = ships;
+        fleetRewardDebt[fleetId] = (ships * pool.accYieldPerShip) / ACC_PRECISION;
+        fleetPendingSaved[fleetId] = 0;
+
         uint64 nowTs = uint64(block.timestamp);
         harvestSessions[fleetId] = DockedHarvestSession({
             planetId: info.dockedPlanetId,
@@ -407,7 +537,7 @@ contract PlanetDocking is Ownable {
         emit DockedHarvestStarted(info.dockedPlanetId, fleetId, nowTs);
     }
 
-    /// @notice Pure lazy view of accrued docked staking harvest for `fleetId`.
+    /// @notice Pure lazy view of accrued MasterChef docked staking harvest for `fleetId`.
     function pendingDockedHarvest(uint256 fleetId) public view returns (uint256 amount, uint16 resourceId) {
         DockedHarvestSession memory s = harvestSessions[fleetId];
         if (!s.active || address(planets) == address(0)) return (0, 0);
@@ -417,22 +547,30 @@ contract PlanetDocking is Ownable {
 
         (, uint16 rid,, uint8 maxScale) = planets.planetData(s.planetId);
         resourceId = rid;
-        if (block.timestamp <= s.lastClaimAt) return (0, resourceId);
 
-        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
-        uint256 baseRate = address(gameConfig) != address(0)
-            ? gameConfig.getConfig().extractorBaseRatePerHour
-            : DEFAULT_HARVEST_BASE_RATE;
-        uint256 elapsed = block.timestamp - uint256(s.lastClaimAt);
-        amount = (elapsed * baseRate * scale) / 1 hours;
+        PlanetHarvestPool memory pool = _planetPools[s.planetId];
+        uint256 simAcc = pool.accYieldPerShip;
+        if (pool.totalStakedShips > 0 && pool.lastUpdateAt != 0 && block.timestamp > pool.lastUpdateAt) {
+            uint256 grossPool = _computeGrossPoolYield(block.timestamp - uint256(pool.lastUpdateAt), maxScale);
+            uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(s.planetId)) / BPS_DENOMINATOR;
+            uint256 stakerPool = grossPool - ownerCut;
+            simAcc += (stakerPool * ACC_PRECISION) / pool.totalStakedShips;
+        }
+
+        uint256 ships = fleetMiningShips[fleetId];
+        if (ships == 0) ships = 1;
+        uint256 accumulated = (ships * simAcc) / ACC_PRECISION;
+        uint256 debt = fleetRewardDebt[fleetId];
+        amount = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+
         if (address(facilityRegistry) != address(0)) {
             uint256 rem = facilityRegistry.getVeinRemaining(s.planetId, resourceId);
             if (amount > rem) amount = rem;
         }
     }
 
-    /// @notice Claims docked staking harvest directly into `fleetCargo[fleetId]`.
-    ///         When `facilityRegistry` is wired (R-06), deducts from shared `veinRemaining` (zero over-extraction),
+    /// @notice Claims MasterChef docked staking harvest directly into `fleetCargo[fleetId]`.
+    ///         When `facilityRegistry` is wired (R-06/S-09e), deducts from shared `veinRemaining` (zero over-extraction),
     ///         burns 5% system tax, and pays planet owner tax before crediting net yield to fleet cargo.
     function claimDockedHarvest(uint256 fleetId) external returns (uint256 amount) {
         if (address(planets) == address(0) || address(cargoLedger) == address(0)) {
@@ -445,8 +583,21 @@ contract PlanetDocking is Ownable {
         if (!s.active) revert HarvestSessionNotActive(fleetId);
         if (info.dockedPlanetId != s.planetId) revert FleetNotDocked(fleetId);
 
-        uint16 resourceId;
-        (amount, resourceId) = pendingDockedHarvest(fleetId);
+        _updatePlanetPool(s.planetId);
+        PlanetHarvestPool storage pool = _planetPools[s.planetId];
+        uint256 ships = fleetMiningShips[fleetId];
+        if (ships == 0) ships = 1;
+        uint256 accumulated = (ships * pool.accYieldPerShip) / ACC_PRECISION;
+        uint256 debt = fleetRewardDebt[fleetId];
+        amount = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        fleetPendingSaved[fleetId] = 0;
+        fleetRewardDebt[fleetId] = accumulated;
+
+        (, uint16 resourceId,,) = planets.planetData(s.planetId);
+        if (address(facilityRegistry) != address(0)) {
+            uint256 rem = facilityRegistry.getVeinRemaining(s.planetId, resourceId);
+            if (amount > rem) amount = rem;
+        }
         s.lastClaimAt = uint64(block.timestamp);
 
         if (amount > 0) {
@@ -692,6 +843,20 @@ contract PlanetDocking is Ownable {
         DockedHarvestSession storage s = harvestSessions[fleetId];
         if (!s.active) return;
         uint256 pid = s.planetId;
+
+        _updatePlanetPool(pid);
+        PlanetHarvestPool storage pool = _planetPools[pid];
+        uint256 ships = fleetMiningShips[fleetId];
+        if (ships == 0) ships = 1;
+        if (pool.totalStakedShips >= ships) {
+            pool.totalStakedShips -= ships;
+        } else {
+            pool.totalStakedShips = 0;
+        }
+        delete fleetMiningShips[fleetId];
+        delete fleetRewardDebt[fleetId];
+        delete fleetPendingSaved[fleetId];
+
         address fleetOwner = fleetState.getFleetInfo(fleetId).owner;
         if (accountPlanetStakedFleet[fleetOwner][pid] == fleetId) {
             delete accountPlanetStakedFleet[fleetOwner][pid];
@@ -701,6 +866,43 @@ contract PlanetDocking is Ownable {
         }
         delete harvestSessions[fleetId];
         emit DockedHarvestStopped(pid, fleetId);
+    }
+
+    function _updatePlanetPool(uint256 planetId) internal {
+        if (address(planets) == address(0)) return;
+        PlanetHarvestPool storage pool = _planetPools[planetId];
+        uint64 nowTs = uint64(block.timestamp);
+        if (pool.lastUpdateAt == 0 || pool.totalStakedShips == 0) {
+            pool.lastUpdateAt = nowTs;
+            return;
+        }
+        if (nowTs <= pool.lastUpdateAt) return;
+
+        (,,, uint8 maxScale) = planets.planetData(planetId);
+        uint256 grossPool = _computeGrossPoolYield(uint256(nowTs - pool.lastUpdateAt), maxScale);
+        uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(planetId)) / BPS_DENOMINATOR;
+        uint256 stakerPool = grossPool - ownerCut;
+
+        pool.ownerPendingYield += ownerCut;
+        pool.accYieldPerShip += (stakerPool * ACC_PRECISION) / pool.totalStakedShips;
+        pool.lastUpdateAt = nowTs;
+    }
+
+    function _computeGrossPoolYield(uint256 elapsedSeconds, uint8 maxScale) internal view returns (uint256) {
+        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        uint256 baseRate = address(gameConfig) != address(0)
+            ? gameConfig.getConfig().extractorBaseRatePerHour
+            : DEFAULT_HARVEST_BASE_RATE;
+        return (elapsedSeconds * baseRate * scale) / 1 hours;
+    }
+
+    function _fleetShipCount(uint256 fleetId) internal view returns (uint256) {
+        if (address(fleetRoster) == address(0)) return 1;
+        try fleetRoster.getFleetRoster(fleetId) returns (CombatMath.ShipUnit[] memory units) {
+            return units.length > 0 ? units.length : 1;
+        } catch {
+            return 1;
+        }
     }
 
     function _undockInternal(uint256 fleetId, uint256 planetId) internal {

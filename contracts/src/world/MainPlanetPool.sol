@@ -53,6 +53,8 @@ contract MainPlanetPool is Ownable {
     uint256 public mainPlanetId = 1;
     bool public boundOutputEnabled;
     bool public triSplitBoundEnabled;
+    /// @notice S-09c: MainPlanetPool yields tradable FUEL (wallet) + tradable minerals (fleet cargo) by default.
+    bool public tradableOutputEnabled = true;
 
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
@@ -104,6 +106,10 @@ contract MainPlanetPool is Ownable {
 
     function setTriSplitBoundEnabled(bool enabled) external onlyOwner {
         triSplitBoundEnabled = enabled;
+    }
+
+    function setTradableOutputEnabled(bool enabled) external onlyOwner {
+        tradableOutputEnabled = enabled;
     }
 
     function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
@@ -331,13 +337,19 @@ contract MainPlanetPool is Ownable {
                 uint256 rawCrystal = Math.mulDiv(reward, TRI_CRYSTAL_SHARE, TRI_TOTAL_SHARES * 1e18);
                 (siliconBound, crystalBound) = _truncateMineralsToCargoCap(s.fleetId, rawSilicon, rawCrystal);
 
-                CargoLedger ledger = CargoLedger(address(cargoLedger));
-                if (fuelBound > 0) ledger.creditBound(player, 0, fuelBound);
-                if (siliconBound > 0) ledger.creditBound(player, RES_SILICON, siliconBound);
-                if (crystalBound > 0) ledger.creditBound(player, RES_CRYSTAL, crystalBound);
+                if (tradableOutputEnabled) {
+                    if (fuelBound > 0) fuel.mint(player, fuelBound);
+                    if (siliconBound > 0) cargoLedger.creditFleetCargo(s.fleetId, RES_SILICON, siliconBound);
+                    if (crystalBound > 0) cargoLedger.creditFleetCargo(s.fleetId, RES_CRYSTAL, crystalBound);
+                } else {
+                    CargoLedger ledger = CargoLedger(address(cargoLedger));
+                    if (fuelBound > 0) ledger.creditBound(player, 0, fuelBound);
+                    if (siliconBound > 0) ledger.creditBound(player, RES_SILICON, siliconBound);
+                    if (crystalBound > 0) ledger.creditBound(player, RES_CRYSTAL, crystalBound);
+                }
 
                 emit MainPoolTriSplitClaimed(player, s.fleetId, fuelBound, siliconBound, crystalBound, poolReserve);
-            } else if (boundOutputEnabled) {
+            } else if (boundOutputEnabled && !tradableOutputEnabled) {
                 fuelBound = reward;
                 CargoLedger(address(cargoLedger)).creditBound(player, 0, reward);
             } else {

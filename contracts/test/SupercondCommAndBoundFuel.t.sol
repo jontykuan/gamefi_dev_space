@@ -149,6 +149,11 @@ contract SupercondCommAndBoundFuelTest is Test {
         // id2 ran 3h -> computed 27
         // id3 ran 2h -> computed 24
         // Total computed = 71, but shared veinRemaining[pSuper][7] == 30 -> strictly zero over-mint!
+        vm.stopPrank();
+        tokens.setOperator(address(this), true);
+        tokens.mint(alice, 1, 10);
+        fuel.mint(alice, 10e18);
+        vm.startPrank(alice);
         vm.warp(block.timestamp + 2 hours);
         uint256 y1 = facilities.claimExtractorOutput(id1);
         assertEq(y1, 20);

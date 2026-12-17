@@ -74,7 +74,7 @@ contract DockingAndHarvestTest is Test {
         vm.warp(block.timestamp + 2 hours);
         vm.prank(alice);
         uint256 harvested = docking.claimDockedHarvest(f1);
-        assertEq(harvested, 40); // 2h * 10 * scale(2) = 40 (R-08)
+        assertEq(harvested, 26); // S-09e: 2h * 10 * scale(2) = 40 gross; 35% owner priority (14), 65% staker pool (26)
 
         // Exactly 7 days after lastActionAt -> still active (must be strictly > 7 days)
         vm.warp(block.timestamp + 7 days);
@@ -113,10 +113,10 @@ contract DockingAndHarvestTest is Test {
         // Bob claims docked harvest -> credited to fleetCargo, NOT external wallet
         (uint256 pendingStake, uint16 rid) = docking.pendingDockedHarvest(f1);
         assertEq(rid, 3);
-        assertEq(pendingStake, 60);
+        assertEq(pendingStake, 39); // S-09e: 3h * 10 * scale(2) = 60 gross; 35% owner priority (21), 65% staker pool (39)
         vm.prank(bob);
         docking.claimDockedHarvest(f1);
-        assertEq(ledger.getFleetCargo(f1, 3), 60);
+        assertEq(ledger.getFleetCargo(f1, 3), 39);
         assertEq(tokens.balanceOf(bob, 3), 0);
 
         // Alice claims planet infra auto-output -> credited to Alice's address, NOT any fleet cargo

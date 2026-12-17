@@ -174,7 +174,7 @@ contract FleetStateMachineTest is Test {
         assertEq(distSq, 169);
         assertEq(distance, 13);
         assertEq(travelTime, 39); // 13 * 3
-        assertEq(fuelCost, 13 * 5e16);
+        assertEq(fuelCost, 13 * 1e17);
         assertEq(ax, 3 * 1e16);
         assertEq(ay, 4 * 1e16);
         assertEq(az, 12 * 1e16);
@@ -232,10 +232,10 @@ contract FleetStateMachineTest is Test {
             (, uint256 d100, uint256 t100, uint256 f100, uint256 ax100,,) = fsm.estimateMove(100, 0, 0);
             assertEq(d100, 100);
             assertEq(t100, 600);
-            assertEq(f100, 5e18);
+            assertEq(f100, 10e18);
             assertEq(ax100, 1e18);
         }
-        assertEq(fuelCost, 1_732_050 * 5e16);
+        assertEq(fuelCost, 1_732_050 * 1e17);
 
         uint256 id = fsm.createFleet(alice, 1, keccak256("far-start"));
         fuel.mint(alice, fuelCost);

@@ -32,6 +32,7 @@ contract FacilityRegistry is Ownable {
     uint8 public constant EXT_BARYON = 4;
     uint8 public constant EXT_SUPERCOND = 5;
 
+    uint16 public constant RES_SILICON = 1;
     uint16 public constant RES_CRYSTAL = 2;
     uint16 public constant RES_HEX_STEEL = 4;
     uint16 public constant RES_SUPERCOND = 7;
@@ -42,6 +43,12 @@ contract FacilityRegistry is Ownable {
     uint256 public constant BLOCKS_PER_HOUR = 1_800; // 2s/block
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint256 public constant DEFAULT_VEIN_REGEN_BPS = 1_500; // 15% of extraction rate
+    // S-09f Facility maintenance constants
+    uint256 public constant MAINT_SILICON_PER_DAY = 5;
+    uint256 public constant MAINT_FUEL_PER_DAY = 10e18;
+    uint64 public constant MAINT_PERIOD = 24 hours;
+    uint256 public constant CLAIM_FEE_SILICON_BPS = 200; // ceil(2%) Silicon Iron on claim
+    uint256 public constant CLAIM_FEE_FUEL_BPS = 50; // ceil(0.5%) FUEL on claim
 
     struct FacilityDef {
         uint8 facilityType;
@@ -115,6 +122,11 @@ contract FacilityRegistry is Ownable {
     // Cumulative settled output per operator & resource
     mapping(address => mapping(uint16 => uint256)) public settledAccountBalance;
 
+    // S-09f Maintenance state: instanceId => paidUntil timestamp & saved pre-delinquency output
+    mapping(uint256 => uint64) public maintenancePaidUntil;
+    mapping(uint256 => uint256) public savedPendingOutput;
+    bool public claimMaintenanceFeeEnabled = true;
+
     error InvalidFacilityType(uint8 facilityType);
     error InvalidExtractorLevel(uint8 level);
     error ExceedsPlanetMaxScale(uint256 planetId, uint8 requestedLevel, uint8 maxScale);
@@ -128,6 +140,7 @@ contract FacilityRegistry is Ownable {
     error OnlyPlanetOwnerCanDemolish(address caller, uint256 planetId);
     error UnauthorizedVeinConsumer(address caller);
     error InvalidCommRelayNumber(uint8 relayNumber);
+    error InvalidMaintenanceDays();
 
     event FacilityDefRegistered(
         uint8 indexed facilityType, string code, string name, uint16 resourceId, uint256 baseRatePerHour
@@ -160,6 +173,22 @@ contract FacilityRegistry is Ownable {
     );
     event CommFacilityBuilt(uint256 indexed planetId, uint8 activeCommCount, uint8 commSlotCap);
     event CommFacilityDemolished(uint256 indexed planetId, uint8 activeCommCount);
+    event MaintenancePaid(
+        uint256 indexed instanceId,
+        uint256 indexed planetId,
+        address indexed payer,
+        uint256 numDays,
+        uint64 newPaidUntil,
+        uint256 siliconBurned,
+        uint256 fuelBurned
+    );
+    event ClaimMaintenanceFeePaid(
+        uint256 indexed instanceId,
+        uint256 indexed planetId,
+        address indexed payer,
+        uint256 siliconFee,
+        uint256 fuelFee
+    );
 
     constructor(address _planets, address _planetInfra, address _fuelToken, address _resourceTokens)
         Ownable(msg.sender)
@@ -197,6 +226,83 @@ contract FacilityRegistry is Ownable {
 
     function setAuthorizedVeinConsumer(address consumer, bool allowed) external onlyOwner {
         authorizedVeinConsumers[consumer] = allowed;
+    }
+
+    function setClaimMaintenanceFeeEnabled(bool enabled) external onlyOwner {
+        claimMaintenanceFeeEnabled = enabled;
+    }
+
+    /// @notice S-09f: Computes claim maintenance fee: ceil(2%) Silicon Iron + ceil(0.5%) FUEL.
+    function computeClaimMaintenanceFee(uint256 yieldAmount)
+        public
+        pure
+        returns (uint256 siliconFee, uint256 fuelFee)
+    {
+        if (yieldAmount == 0) return (0, 0);
+        siliconFee = (yieldAmount * CLAIM_FEE_SILICON_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+        uint256 fuelUnits = (yieldAmount * CLAIM_FEE_FUEL_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+        fuelFee = fuelUnits * 1e18;
+    }
+
+    /// @notice S-09f: Returns true if an active extractor is past its maintenance paidUntil (paused, NOT demolished).
+    function isMaintenanceDelinquent(uint256 instanceId) public view returns (bool) {
+        ExtractorInstance memory inst = _instances[instanceId];
+        if (!inst.active) return false;
+        uint64 paidUntil = maintenancePaidUntil[instanceId];
+        return paidUntil != 0 && block.timestamp > paidUntil;
+    }
+
+    /// @notice S-09f observable view for GameLens: returns active/delinquent flags, paidUntil & daily fee rates.
+    function getMaintenanceStatus(uint256 instanceId)
+        external
+        view
+        returns (
+            bool active,
+            bool delinquent,
+            uint64 paidUntil,
+            uint256 dailySiliconCost,
+            uint256 dailyFuelCost
+        )
+    {
+        ExtractorInstance memory inst = _instances[instanceId];
+        active = inst.active;
+        paidUntil = maintenancePaidUntil[instanceId];
+        delinquent = active && paidUntil != 0 && block.timestamp > paidUntil;
+        dailySiliconCost = MAINT_SILICON_PER_DAY;
+        dailyFuelCost = MAINT_FUEL_PER_DAY;
+    }
+
+    /// @notice S-09f: Pays base maintenance (5 Silicon Iron + 10 FUEL per 24h) to extend or resume production.
+    ///         Delinquent facilities pause production without being demolished; paying resumes from `block.timestamp`.
+    function payMaintenance(uint256 instanceId, uint256 numDays) external {
+        if (numDays == 0) revert InvalidMaintenanceDays();
+        ExtractorInstance storage inst = _instances[instanceId];
+        if (!inst.active) revert InstanceNotActive(instanceId);
+        if (!_isOwnerOrRenter(inst.planetId, msg.sender)) {
+            revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
+        }
+
+        uint256 siliconCost = numDays * MAINT_SILICON_PER_DAY;
+        uint256 fuelCost = numDays * MAINT_FUEL_PER_DAY;
+        _burnResourceBoundFirst(msg.sender, RES_SILICON, siliconCost);
+        _burnFuelBoundFirst(msg.sender, fuelCost);
+
+        uint64 nowTs = uint64(block.timestamp);
+        uint64 curPaidUntil = maintenancePaidUntil[instanceId];
+        uint64 newPaidUntil;
+        if (curPaidUntil == 0 || nowTs > curPaidUntil) {
+            // Preserve any unclaimed yield accrued prior to delinquency, then resume cleanly from nowTs
+            savedPendingOutput[instanceId] = computedPendingOutput(instanceId);
+            inst.lastClaimAt = nowTs;
+            inst.lastMaintainAt = nowTs;
+            newPaidUntil = uint64(uint256(nowTs) + numDays * MAINT_PERIOD);
+        } else {
+            inst.lastMaintainAt = nowTs;
+            newPaidUntil = uint64(uint256(curPaidUntil) + numDays * MAINT_PERIOD);
+        }
+        maintenancePaidUntil[instanceId] = newPaidUntil;
+
+        emit MaintenancePaid(instanceId, inst.planetId, msg.sender, numDays, newPaidUntil, siliconCost, fuelCost);
     }
 
     function registerFacilityDef(
@@ -368,6 +474,31 @@ contract FacilityRegistry is Ownable {
         return baseRate * scale;
     }
 
+    /// @notice S-09e observable view: returns lazy-regenerated vein remaining, cap, lastUpdateBlock, regenBps & ref rate.
+    function getVeinRegenStatus(uint256 planetId, uint16 resourceId)
+        external
+        view
+        returns (
+            uint256 remaining,
+            uint256 cap,
+            uint256 lastUpdateBlock,
+            uint256 regenBps,
+            uint256 refRatePerHour
+        )
+    {
+        remaining = getVeinRemaining(planetId, resourceId);
+        if (veinInitialized[planetId][resourceId]) {
+            cap = veinCap[planetId][resourceId];
+            lastUpdateBlock = veinLastUpdateBlock[planetId][resourceId];
+        } else {
+            (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
+            cap = pResId == resourceId ? totalReserves : 0;
+            lastUpdateBlock = block.number;
+        }
+        regenBps = currentVeinRegenBps();
+        refRatePerHour = veinRegenReferenceRate(planetId, resourceId);
+    }
+
     function getVeinRemaining(uint256 planetId, uint16 resourceId) public view returns (uint256) {
         if (veinInitialized[planetId][resourceId]) {
             uint256 stored = veinRemaining[planetId][resourceId];
@@ -446,6 +577,7 @@ contract FacilityRegistry is Ownable {
             active: true
         });
         _planetInstanceIds[planetId].push(instanceId);
+        maintenancePaidUntil[instanceId] = uint64(uint256(nowTs) + MAINT_PERIOD);
         activeExtractCount[planetId] = curExtract + 1;
         lastBuildAt[planetId] = nowTs;
 
@@ -500,11 +632,16 @@ contract FacilityRegistry is Ownable {
     function computedPendingOutput(uint256 instanceId) public view returns (uint256) {
         ExtractorInstance memory inst = _instances[instanceId];
         if (!inst.active) return 0;
-        uint64 capTs = inst.lastMaintainAt + dutyCycleSeconds(inst.level);
+        uint64 dutyCap = inst.lastMaintainAt + dutyCycleSeconds(inst.level);
+        uint64 maintCap = maintenancePaidUntil[instanceId];
+        uint64 capTs = (maintCap != 0 && maintCap < dutyCap) ? maintCap : dutyCap;
         uint64 effectiveEnd = block.timestamp < capTs ? uint64(block.timestamp) : capTs;
-        if (effectiveEnd <= inst.lastClaimAt) return 0;
-        uint256 elapsed = uint256(effectiveEnd - inst.lastClaimAt);
-        return (elapsed * inst.ratePerHour) / 1 hours;
+        uint256 live = 0;
+        if (effectiveEnd > inst.lastClaimAt) {
+            uint256 elapsed = uint256(effectiveEnd - inst.lastClaimAt);
+            live = (elapsed * inst.ratePerHour) / 1 hours;
+        }
+        return savedPendingOutput[instanceId] + live;
     }
 
     /// @notice Effective claimable yield capped by shared `veinRemaining[planetId][resourceId]`.
@@ -523,7 +660,7 @@ contract FacilityRegistry is Ownable {
         if (!_isOwnerOrRenter(inst.planetId, msg.sender)) {
             revert UnauthorizedPlanetOperator(msg.sender, inst.planetId);
         }
-        actualYield = _settleInstance(inst, msg.sender);
+        actualYield = _settleInstance(inst, msg.sender, true);
     }
 
     /// @notice Demolishes an active extractor:
@@ -538,7 +675,7 @@ contract FacilityRegistry is Ownable {
             revert OnlyPlanetOwnerCanDemolish(msg.sender, inst.planetId);
         }
 
-        settledYield = _settleInstance(inst, msg.sender);
+        settledYield = _settleInstance(inst, msg.sender, false);
         _burnFuelBoundFirst(msg.sender, DEMOLISH_FUEL_COST);
 
         inst.active = false;
@@ -568,8 +705,9 @@ contract FacilityRegistry is Ownable {
         }
     }
 
-    function _settleInstance(ExtractorInstance storage inst, address recipient) internal returns (uint256 actualYield) {
+    function _settleInstance(ExtractorInstance storage inst, address recipient, bool chargeClaimFee) internal returns (uint256 actualYield) {
         uint256 computed = computedPendingOutput(inst.instanceId);
+        savedPendingOutput[inst.instanceId] = 0;
         inst.lastClaimAt = uint64(block.timestamp);
 
         _ensureVein(inst.planetId, inst.resourceId);
@@ -577,6 +715,12 @@ contract FacilityRegistry is Ownable {
         actualYield = computed <= rem ? computed : rem;
 
         if (actualYield > 0) {
+            if (chargeClaimFee && claimMaintenanceFeeEnabled) {
+                (uint256 silFee, uint256 fuelFee) = computeClaimMaintenanceFee(actualYield);
+                _burnResourceBoundFirst(recipient, RES_SILICON, silFee);
+                _burnFuelBoundFirst(recipient, fuelFee);
+                emit ClaimMaintenanceFeePaid(inst.instanceId, inst.planetId, recipient, silFee, fuelFee);
+            }
             veinRemaining[inst.planetId][inst.resourceId] = rem - actualYield;
             settledAccountBalance[recipient][inst.resourceId] += actualYield;
             if (address(resourceTokens) != address(0)) {

@@ -123,6 +123,11 @@ contract EconomicCalibrationR08Test is Test {
 
         // Extract for 4h (max duty cycle) => 40 extracted, 60 remaining at current block
         vm.warp(block.timestamp + 4 hours);
+        vm.prank(tokens.owner());
+        tokens.setOperator(address(this), true);
+        tokens.mint(planetOwner, 1, 100);
+        vm.prank(fuel.owner());
+        fuel.mint(planetOwner, 100e18);
         vm.prank(planetOwner);
         uint256 claimed = facilities.claimExtractorOutput(instId);
         assertEq(claimed, 40);
@@ -238,6 +243,9 @@ contract EconomicCalibrationR08Test is Test {
         uint256 fAlice = fsm.createFleet(alice, 0, keccak256("alice_rec04"));
         fsm.setDockedPlanet(fAlice, mainPlanetId);
         tokens.mint(alice, 3, 5);
+        tokens.mint(alice, 1, 1);
+        facilities.setPlanetVein(mainPlanetId, 3, 10_000);
+        facilities.buildExtractor(mainPlanetId, facilities.EXT_SUBSPACE(), 1);
         vm.stopPrank();
 
         uint256 fuelBefore = fuel.balanceOf(alice);

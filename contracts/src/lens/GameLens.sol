@@ -15,6 +15,8 @@ import {PlanetDocking} from "../world/PlanetDocking.sol";
 import {FacilityRegistry} from "../world/FacilityRegistry.sol";
 import {PlanetVaultAndRepairBay} from "../world/PlanetVaultAndRepairBay.sol";
 import {OrderbookMarket} from "../world/OrderbookMarket.sol";
+import {PlanetDeedMarket} from "../world/PlanetDeedMarket.sol";
+import {MainPlanetPool} from "../world/MainPlanetPool.sol";
 
 /// @title GameLens
 /// @notice S-07 read-only batch aggregator for Project Aether frontend (no off-chain indexer required).
@@ -36,6 +38,8 @@ contract GameLens {
         address market;
         address fuel;
         address resourceTokens;
+        address deedMarket;
+        address mainPlanetPool;
     }
 
     struct AccountBalances {
@@ -131,6 +135,43 @@ contract GameLens {
         bool isExpired;
     }
 
+    struct DeedValuationView {
+        uint256 totalSalesCount;
+        uint256 lastSalePrice;
+        uint256 averageSalePrice;
+        uint256 tradeTaxBps;
+    }
+
+    struct PendingYieldEstimate {
+        uint256 fleetId;
+        uint256 pendingOuterHarvest;
+        uint16 outerResourceId;
+        uint256 pendingMainFuel;
+        uint256 pendingMainSilicon;
+        uint256 pendingMainCrystal;
+        uint256 pendingHoverFuel;
+    }
+
+    struct FacilityMaintenanceView {
+        uint256 instanceId;
+        uint256 planetId;
+        uint16 resourceId;
+        bool active;
+        bool delinquent;
+        uint64 paidUntil;
+        uint256 pendingOutput;
+        uint256 claimSiliconFee;
+        uint256 claimFuelFee;
+    }
+
+    struct FleetDurabilityOverview {
+        uint256 fleetId;
+        uint256 totalDurability;
+        uint256 totalMaxDurability;
+        uint256 crippledCount;
+        FleetRoster.ShipDurabilityStatus[] ships;
+    }
+
     FleetStateMachine public immutable fleetState;
     FleetRoster public immutable fleetRoster;
     CargoLedger public immutable cargoLedger;
@@ -143,6 +184,8 @@ contract GameLens {
     OrderbookMarket public immutable market;
     FuelToken public immutable fuel;
     DirectionTokens public immutable resourceTokens;
+    PlanetDeedMarket public immutable deedMarket;
+    MainPlanetPool public immutable mainPlanetPool;
 
     constructor(LensConfig memory cfg) {
         fleetState = FleetStateMachine(cfg.fleetState);
@@ -157,6 +200,8 @@ contract GameLens {
         market = OrderbookMarket(cfg.market);
         fuel = FuelToken(cfg.fuel);
         resourceTokens = DirectionTokens(cfg.resourceTokens);
+        deedMarket = PlanetDeedMarket(cfg.deedMarket);
+        mainPlanetPool = MainPlanetPool(cfg.mainPlanetPool);
     }
 
     /// @notice Returns bound and tradable balances for FUEL (0) and resources 1..8.
@@ -234,6 +279,75 @@ contract GameLens {
         orders = new OrderView[](on);
         for (uint256 i = 0; i < on; i++) {
             orders[i] = _readOrderView(orderIds[i]);
+        }
+    }
+
+    /// @notice S-09i: Returns PlanetDeed secondary market valuation statistics & trade tax.
+    function getDeedValuation() external view returns (DeedValuationView memory dv) {
+        if (address(deedMarket) == address(0)) return dv;
+        (dv.lastSalePrice, dv.averageSalePrice, dv.totalSalesCount, dv.tradeTaxBps) =
+            deedMarket.getDeedValuationStats();
+    }
+
+    /// @notice S-09i: Batch pending yield estimates (outer MasterChef harvest + MainPlanetPool + hover fuel burn).
+    function getPendingYieldEstimates(uint256[] calldata fleetIds)
+        external
+        view
+        returns (PendingYieldEstimate[] memory out)
+    {
+        uint256 n = fleetIds.length;
+        out = new PendingYieldEstimate[](n);
+        for (uint256 i = 0; i < n; i++) {
+            uint256 fid = fleetIds[i];
+            out[i].fleetId = fid;
+            try fleetState.getFleetInfo(fid) returns (IFleetState.FleetInfo memory fi) {
+                if (fi.owner == address(0)) continue;
+                (out[i].pendingOuterHarvest, out[i].outerResourceId) = planetDocking.pendingDockedHarvest(fid);
+                out[i].pendingHoverFuel = fleetState.pendingHoverFuel(fid);
+                if (address(mainPlanetPool) != address(0)) {
+                    (out[i].pendingMainFuel, out[i].pendingMainSilicon, out[i].pendingMainCrystal,) =
+                        mainPlanetPool.pendingTriSplitReward(fi.owner);
+                }
+            } catch {}
+        }
+    }
+
+    /// @notice S-09i: Batch facility maintenance status, pending output & claim fee estimates.
+    function getFacilityMaintenanceViews(uint256[] calldata instanceIds)
+        external
+        view
+        returns (FacilityMaintenanceView[] memory out)
+    {
+        uint256 n = instanceIds.length;
+        out = new FacilityMaintenanceView[](n);
+        for (uint256 i = 0; i < n; i++) {
+            uint256 id = instanceIds[i];
+            out[i].instanceId = id;
+            FacilityRegistry.ExtractorInstance memory inst = facilityRegistry.getExtractorInstance(id);
+            out[i].planetId = inst.planetId;
+            out[i].resourceId = inst.resourceId;
+            (out[i].active, out[i].delinquent, out[i].paidUntil,,) = facilityRegistry.getMaintenanceStatus(id);
+            if (out[i].active) {
+                uint256 pend = facilityRegistry.pendingOutput(id);
+                out[i].pendingOutput = pend;
+                (out[i].claimSiliconFee, out[i].claimFuelFee) = facilityRegistry.computeClaimMaintenanceFee(pend);
+            }
+        }
+    }
+
+    /// @notice S-09i: Batch unified fleet durability status (including Pioneer exemption & crippled counts).
+    function getFleetDurabilityOverviews(uint256[] calldata fleetIds)
+        external
+        view
+        returns (FleetDurabilityOverview[] memory out)
+    {
+        uint256 n = fleetIds.length;
+        out = new FleetDurabilityOverview[](n);
+        for (uint256 i = 0; i < n; i++) {
+            uint256 fid = fleetIds[i];
+            out[i].fleetId = fid;
+            (out[i].ships, out[i].totalDurability, out[i].totalMaxDurability, out[i].crippledCount) =
+                fleetRoster.getFleetDurabilityStatus(fid);
         }
     }
 

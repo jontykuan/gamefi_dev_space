@@ -22,6 +22,23 @@ interface ITowChargeReader {
 ///           3. Splitting from a fleet with a charged tow module (`towCharged == true`) is forbidden.
 contract FleetRoster is IFleetRoster, Ownable {
     uint256 public constant MAX_SHIPS_PER_FLEET = 16;
+    uint16 public constant HULL_PIONEER = 0;
+    uint256 public constant CRIPPLED_THRESHOLD_PCT = 20;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
+    enum WearSource {
+        Transit,
+        Mining,
+        Combat
+    }
+
+    struct ShipDurabilityStatus {
+        uint16 hullModelId;
+        uint256 durability;
+        uint256 maxDurability;
+        bool crippled;
+        bool pioneerExempt;
+    }
 
     IFleetState public immutable fleetState;
     GameConfig public gameConfig;
@@ -43,6 +60,9 @@ contract FleetRoster is IFleetRoster, Ownable {
     event ShipUnitAppended(uint256 indexed fleetId, uint16 indexed hullModelId, uint256 newRosterLength);
     event ShipUnitSplit(
         uint256 indexed sourceFleetId, uint256 indexed targetFleetId, uint16 indexed hullModelId, uint256 shipIndex
+    );
+    event DurabilityDeducted(
+        uint256 indexed fleetId, WearSource indexed source, uint256 wearBps, uint256 shipsAffected
     );
 
     constructor(address _fleetState) Ownable(msg.sender) {
@@ -232,6 +252,84 @@ contract FleetRoster is IFleetRoster, Ownable {
             }
         }
         return false;
+    }
+
+    /// @notice S-09g unified durability alias for `setShipHp`.
+    function setShipDurability(uint256 fleetId, uint256 shipIndex, uint256 newDurability) external {
+        if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        uint256 maxDur = _rosters[fleetId][shipIndex].maxHp;
+        _rosters[fleetId][shipIndex].hp = newDurability > maxDur ? maxDur : newDurability;
+    }
+
+    /// @notice S-09g unified durability wear for Transit, Mining, and Combat.
+    ///         Deducts `ceil(maxDurability * wearBps / 10_000)` per ship; Pioneer hull (hullModelId == 0) is strictly exempt.
+    function deductDurability(uint256 fleetId, uint256 wearBps, WearSource source)
+        external
+        returns (uint256 shipsAffected)
+    {
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        if (wearBps == 0) return 0;
+
+        uint256 len = _rosters[fleetId].length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (_rosterHullModels[fleetId][i] == HULL_PIONEER) {
+                continue; // Pioneer exempt from durability wear
+            }
+            CombatMath.ShipUnit storage u = _rosters[fleetId][i];
+            if (u.maxHp == 0) continue;
+            uint256 loss = (u.maxHp * wearBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+            u.hp = u.hp > loss ? u.hp - loss : 0;
+            shipsAffected += 1;
+        }
+        emit DurabilityDeducted(fleetId, source, wearBps, shipsAffected);
+    }
+
+    /// @notice S-09g: Returns true if ship at `shipIndex` is crippled by durability (<=20%); Pioneer is exempt.
+    function isDurabilityCrippled(uint256 fleetId, uint256 shipIndex) public view returns (bool) {
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        if (_rosterHullModels[fleetId][shipIndex] == HULL_PIONEER) return false;
+        CombatMath.ShipUnit storage u = _rosters[fleetId][shipIndex];
+        if (u.maxHp == 0) return false;
+        return u.hp * 100 <= u.maxHp * CRIPPLED_THRESHOLD_PCT;
+    }
+
+    /// @notice S-09g observable view for GameLens: unified durability snapshot across all ships in `fleetId`.
+    function getFleetDurabilityStatus(uint256 fleetId)
+        external
+        view
+        returns (
+            ShipDurabilityStatus[] memory statuses,
+            uint256 totalDurability,
+            uint256 totalMaxDurability,
+            uint256 crippledCount
+        )
+    {
+        uint256 len = _rosters[fleetId].length;
+        statuses = new ShipDurabilityStatus[](len);
+        for (uint256 i = 0; i < len; ++i) {
+            CombatMath.ShipUnit storage u = _rosters[fleetId][i];
+            uint16 hullId = _rosterHullModels[fleetId][i];
+            bool exempt = hullId == HULL_PIONEER;
+            bool crippled = !exempt && u.maxHp > 0 && u.hp * 100 <= u.maxHp * CRIPPLED_THRESHOLD_PCT;
+            statuses[i] = ShipDurabilityStatus({
+                hullModelId: hullId,
+                durability: u.hp,
+                maxDurability: u.maxHp,
+                crippled: crippled,
+                pioneerExempt: exempt
+            });
+            totalDurability += u.hp;
+            totalMaxDurability += u.maxHp;
+            if (crippled) crippledCount += 1;
+        }
     }
 
     function getShipUnitAndHull(uint256 fleetId, uint256 shipIndex)

@@ -7,6 +7,7 @@ import {CargoLedger} from "./CargoLedger.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {DirectionTokens} from "./DirectionTokens.sol";
 import {PlanetInfra} from "../world/PlanetInfra.sol";
+import {FacilityRegistry} from "../world/FacilityRegistry.sol";
 
 /// @title RecipeEngine
 /// @notice Queue-free instantaneous (`time = 0`) crafting engine for REC-01..08 (R-05, PRD v5.8).
@@ -62,6 +63,13 @@ contract RecipeEngine is Ownable {
     PlanetInfra public immutable planetInfra;
 
     uint256 public mainPlanetId = 1;
+    /// @notice S-09b: unified output per Resonance Crystal for REC-01..03 (default 100 axis units).
+    uint256 public axisRefineOutputPerCrystal = 100;
+    /// @notice S-09b: FacilityRegistry used to verify EXT_SUBSPACE (中子離心廠, type 3) for REC-04.
+    FacilityRegistry public facilityRegistry;
+    uint8 public constant EXT_SUBSPACE = 3;
+    uint256 public constant REC04_SILICON_FEE_NUM = 15;
+    uint256 public constant REC04_SILICON_FEE_DEN = 100;
 
     mapping(uint16 => Recipe) private _recipes;
     uint16[] private _recipeIds;
@@ -76,8 +84,12 @@ contract RecipeEngine is Ownable {
     error FleetMustBeDocked(uint256 fleetId);
     error RecipeForbiddenOnMainPlanet(uint16 recipeId, uint256 planetId);
     error InsufficientInfraForRecipe(uint16 recipeId, uint256 planetId, uint8 currentLevel, uint8 requiredLevel);
+    error CentrifugeFacilityRequired(uint256 planetId);
+    error InvalidAxisRefineRate();
 
     event RecipeRegistered(uint16 indexed recipeId, string code, uint16 outputAssetId, uint256 outputAmount);
+    event AxisRefineOutputRateUpdated(uint256 newOutputPerCrystal);
+    event FacilityRegistryUpdated(address indexed facilityRegistry);
     event RecipeCrafted(
         uint16 indexed recipeId,
         uint256 indexed fleetId,
@@ -107,6 +119,40 @@ contract RecipeEngine is Ownable {
 
     function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
         mainPlanetId = _mainPlanetId;
+    }
+
+    function setFacilityRegistry(address _facilityRegistry) external onlyOwner {
+        facilityRegistry = FacilityRegistry(_facilityRegistry);
+        emit FacilityRegistryUpdated(_facilityRegistry);
+    }
+
+    /// @notice S-09b: Updates REC-01..03 axis output per Resonance Crystal uniformly.
+    function setAxisRefineOutputPerCrystal(uint256 newOutputPerCrystal) external onlyOwner {
+        if (newOutputPerCrystal == 0) revert InvalidAxisRefineRate();
+        axisRefineOutputPerCrystal = newOutputPerCrystal;
+        _recipes[REC_AXIS_X].outputAmount = newOutputPerCrystal;
+        _recipes[REC_AXIS_Y].outputAmount = newOutputPerCrystal;
+        _recipes[REC_AXIS_Z].outputAmount = newOutputPerCrystal;
+        emit AxisRefineOutputRateUpdated(newOutputPerCrystal);
+    }
+
+    /// @notice S-09b: Returns true if `planetId` has at least one active EXT_SUBSPACE (中子離心廠).
+    function hasActiveCentrifuge(uint256 planetId) public view returns (bool) {
+        if (address(facilityRegistry) == address(0)) return true;
+        uint256[] memory ids = facilityRegistry.getPlanetInstanceIds(planetId);
+        for (uint256 i = 0; i < ids.length; ++i) {
+            FacilityRegistry.ExtractorInstance memory inst = facilityRegistry.getExtractorInstance(ids[i]);
+            if (inst.active && inst.facilityType == EXT_SUBSPACE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// @notice S-09b: Computes extra Silicon Iron fee for REC-04: ceil(amount * 15 / 100).
+    function computeRec04SiliconFee(uint256 batches) public pure returns (uint256) {
+        if (batches == 0) return 0;
+        return (batches * REC04_SILICON_FEE_NUM + (REC04_SILICON_FEE_DEN - 1)) / REC04_SILICON_FEE_DEN;
     }
 
     function registerRecipe(
@@ -172,20 +218,29 @@ contract RecipeEngine is Ownable {
             }
         }
 
-        // Consume all inputs bound-first; if ANY input uses bound balance, output inherits bound!
+        // S-09b: REC-04 requires an active Neutron Centrifuge (EXT_SUBSPACE) on the docked planet
+        if (recipeId == REC_ESSENCE_TO_FUEL && !hasActiveCentrifuge(planetId)) {
+            revert CentrifugeFacilityRequired(planetId);
+        }
+
+        // Consume all inputs bound-first; S-09b cancels bound inheritance (bound is starter-pack only).
         uint256 len = r.inputAssetIds.length;
         for (uint256 i = 0; i < len; ++i) {
             uint256 reqAmt = r.inputAmounts[i] * batches;
-            (uint256 usedBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, r.inputAssetIds[i], reqAmt);
-            if (usedBound > 0) {
-                outputBound = true;
+            cargoLedger.consumeAssetBoundFirst(msg.sender, r.inputAssetIds[i], reqAmt);
+        }
+
+        // S-09b: REC-04 additionally burns ceil(batches * 15 / 100) Silicon Iron.
+        if (recipeId == REC_ESSENCE_TO_FUEL) {
+            uint256 extraSilicon = computeRec04SiliconFee(batches);
+            if (extraSilicon > 0) {
+                cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, extraSilicon);
             }
         }
 
+        outputBound = false;
         totalOutput = r.outputAmount * batches;
-        if (outputBound) {
-            cargoLedger.creditBound(msg.sender, r.outputAssetId, totalOutput);
-        } else if (toFleetCargo && r.outputAssetId != ASSET_FUEL) {
+        if (toFleetCargo && r.outputAssetId != ASSET_FUEL) {
             cargoLedger.creditFleetCargo(fleetId, r.outputAssetId, totalOutput);
         } else if (r.outputAssetId == ASSET_FUEL) {
             fuelToken.mint(msg.sender, totalOutput);
@@ -198,16 +253,14 @@ contract RecipeEngine is Ownable {
     }
 
     function _initDefaultRecipes() internal {
-        // REC-01..03: Axis tokens X/Y/Z (1 Resonance Crystal + 1 FUEL -> 100 axis units)
-        uint16[] memory axisIn = new uint16[](2);
-        uint256[] memory axisAmt = new uint256[](2);
+        // S-09b REC-01..03: Axis tokens X/Y/Z (1 Resonance Crystal -> axisRefineOutputPerCrystal axis units, NO FUEL)
+        uint16[] memory axisIn = new uint16[](1);
+        uint256[] memory axisAmt = new uint256[](1);
         axisIn[0] = RES_CRYSTAL;
         axisAmt[0] = 1;
-        axisIn[1] = ASSET_FUEL;
-        axisAmt[1] = 1e18;
-        _registerRecipe(REC_AXIS_X, "REC-01", axisIn, axisAmt, AXIS_X, 100, true, false, 0);
-        _registerRecipe(REC_AXIS_Y, "REC-02", axisIn, axisAmt, AXIS_Y, 100, true, false, 0);
-        _registerRecipe(REC_AXIS_Z, "REC-03", axisIn, axisAmt, AXIS_Z, 100, true, false, 0);
+        _registerRecipe(REC_AXIS_X, "REC-01", axisIn, axisAmt, AXIS_X, axisRefineOutputPerCrystal, true, false, 0);
+        _registerRecipe(REC_AXIS_Y, "REC-02", axisIn, axisAmt, AXIS_Y, axisRefineOutputPerCrystal, true, false, 0);
+        _registerRecipe(REC_AXIS_Z, "REC-03", axisIn, axisAmt, AXIS_Z, axisRefineOutputPerCrystal, true, false, 0);
 
         // REC-04: Subspace Essence -> FUEL (1 Essence -> 10 FUEL; S-08 keeps REC-04 at 10 FUEL, only extraction rate is reduced 10x)
         uint16[] memory fuelIn = new uint16[](1);

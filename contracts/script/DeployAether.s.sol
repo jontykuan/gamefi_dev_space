@@ -31,6 +31,8 @@ import {PlanetVaultAndRepairBay} from "../src/world/PlanetVaultAndRepairBay.sol"
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
+import {PlanetDeedMarket} from "../src/world/PlanetDeedMarket.sol";
+import {PaymentEscrow} from "../src/world/PaymentEscrow.sol";
 import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
 import {SessionKeyAccount} from "../src/session/SessionKeyAccount.sol";
@@ -70,6 +72,8 @@ contract DeployAether is Script {
     OrderbookMarket public market;
     DeepSpaceTrade public deepSpaceTrade;
     DerelictSalvage public derelictSalvage;
+    PlanetDeedMarket public deedMarket;
+    PaymentEscrow public paymentEscrow;
     GravityWaveRadar public radar;
     SnapshotCombat public combat;
     SessionKeyAccount public sessionAccount;
@@ -139,6 +143,8 @@ contract DeployAether is Script {
         market = new OrderbookMarket(address(fuel), address(tokens), address(infra), address(planets));
         deepSpaceTrade = new DeepSpaceTrade(address(fsm), address(ledger), address(fuel), address(gameConfig));
         derelictSalvage = new DerelictSalvage(address(fsm), address(ledger), address(fuel), address(gameConfig));
+        deedMarket = new PlanetDeedMarket(address(planetDeeds), address(fuel));
+        paymentEscrow = new PaymentEscrow(address(fsm), address(fuel));
         radar = new GravityWaveRadar(address(beacon), address(fsm), address(ledger), address(fuel), rewardPool, address(moveVerifier));
         combat = new SnapshotCombat(address(fsm), address(roster), address(ledger), address(fuel));
         sessionAccount = new SessionKeyAccount();
@@ -164,6 +170,8 @@ contract DeployAether is Script {
         ledger.setAuthorizedModule(address(recipeEngine), true);
         fuel.setMinter(address(recipeEngine), true);
         tokens.setOperator(address(recipeEngine), true);
+        recipeEngine.setFacilityRegistry(address(facilityRegistry));
+        fuel.setMinter(address(deedMarket), true);
 
         // Docking, Infra, Facilities, Yield
         docking.setPlanets(address(planets));
@@ -173,6 +181,7 @@ contract DeployAether is Script {
         docking.setFuelToken(address(fuel));
         docking.setResourceTokens(address(tokens));
         docking.setFacilityRegistry(address(facilityRegistry));
+        docking.setFleetRoster(address(roster));
         docking.setOuterStakingLimitsEnabled(true);
         tokens.setOperator(address(docking), true);
         fuel.setMinter(address(docking), true);
@@ -205,6 +214,7 @@ contract DeployAether is Script {
         fsm.setDirectionTokens(address(tokens));
         fsm.setGameConfig(address(gameConfig));
         fsm.setMoveVerifier(address(moveVerifier));
+        fsm.setFuelBurnProviders(address(roster), address(shipHullRegistry));
         fsm.setAuthorizedModule(address(pioneerShip), true);
         fuel.setMinter(address(fsm), true);
         fuel.setMinter(address(pioneerShip), true);
@@ -277,6 +287,7 @@ contract DeployAether is Script {
         // Genesis Main Planet #1 (origin hub): Infra Lv.3 + Public so docking, refining, and main shipyard work immediately
         uint256 mainPlanetId = planets.mintPlanet(planets.owner(), 0, 1, 129_600, 3);
         infra.setInfraLevel(mainPlanetId, 3);
+        infra.setMainPlanetCommFloor(mainPlanetId, 2);
         docking.setPublicPlanet(mainPlanetId, true);
 
         // S-07 Read-only GameLens
@@ -293,7 +304,9 @@ contract DeployAether is Script {
                 planetVaultAndRepairBay: address(planetVaultAndRepairBay),
                 market: address(market),
                 fuel: address(fuel),
-                resourceTokens: address(tokens)
+                resourceTokens: address(tokens),
+                deedMarket: address(deedMarket),
+                mainPlanetPool: address(mainPool)
             })
         );
 

@@ -8,6 +8,7 @@ import {IMoveVerifier} from "../interfaces/IMoveVerifier.sol";
 import {FuelToken} from "./FuelToken.sol";
 import {DirectionTokens} from "./DirectionTokens.sol";
 import {GameConfig} from "./GameConfig.sol";
+import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 
 interface IRadarStealthHook {
     function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external;
@@ -17,14 +18,23 @@ interface IMainPoolDockHook {
     function onFleetDockedPlanetChanged(uint256 fleetId, uint256 prevPlanetId, uint256 newPlanetId) external;
 }
 
+interface IFleetRosterFuelReader {
+    function getFleetHullModels(uint256 fleetId) external view returns (uint16[] memory);
+}
+
+
+
 /// @title FleetStateMachine
 /// @notice Enforces the strict FleetState transition matrix (T-101) and floating movement curve (G-03b).
 ///         Make Impossible States Impossible: illegal transitions revert deterministically.
 contract FleetStateMachine is IFleetState, Ownable {
     /// @notice Proposed fuel cost for building additional fleets (pending owner confirmation).
     uint256 public constant DEFAULT_FLEET_BUILD_FUEL_COST = 150e18;
-    /// @notice Linear FUEL cost per Euclidean distance unit (0.05 FUEL/unit, PRD §2.2).
-    uint256 public constant FUEL_COST_PER_UNIT = 5e16;
+    /// @notice Linear FUEL cost per Euclidean distance unit (S-09a: 0.1 FUEL/unit).
+    uint256 public constant FUEL_COST_PER_UNIT = 1e17;
+    /// @notice Default hover FUEL burn per hour in deep space (S-09a: 1 FUEL/hour).
+    uint256 public constant DEFAULT_HOVER_FUEL_PER_HOUR = 1e18;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
     /// @notice Axis token burn per axis displacement unit (0.01 axis token/unit, PRD §2.2).
     uint256 public constant AXIS_COST_PER_UNIT = 1e16;
     uint256 public constant DEFAULT_TIME_FACTOR = 1;
@@ -39,11 +49,21 @@ contract FleetStateMachine is IFleetState, Ownable {
     GameConfig public gameConfig;
     IMoveVerifier public moveVerifier;
     uint256 public fleetBuildFuelCost = DEFAULT_FLEET_BUILD_FUEL_COST;
+    /// @notice S-09a: configurable move fuel per distance unit (default 0.1 FUEL = 1e17).
+    uint256 public moveFuelPerUnit = FUEL_COST_PER_UNIT;
+    /// @notice S-09a: configurable hover fuel per hour (default 1 FUEL = 1e18).
+    uint256 public hoverFuelPerHour = DEFAULT_HOVER_FUEL_PER_HOUR;
+    address public fleetRoster;
+    address public shipHullRegistry;
 
     mapping(uint256 => FleetInfo) private _fleets;
     mapping(uint256 => TransitInfo) private _transits;
     mapping(address => uint256[]) private _ownerFleets;
     mapping(address => bool) public authorizedModules;
+    /// @notice S-09a: last timestamp when hover fuel was lazily settled for a fleet.
+    mapping(uint256 => uint64) public lastHoverSettleAt;
+    /// @notice S-09a: optional per-fleet fuelBurnBps override (0 => read from roster/hull or default 10_000).
+    mapping(uint256 => uint16) public fleetFuelBurnBpsOverride;
 
     error FuelTokenNotConfigured();
     event RadarHookUpdated(address indexed radar);
@@ -53,6 +73,9 @@ contract FleetStateMachine is IFleetState, Ownable {
     event GameConfigUpdated(address indexed gameConfig);
     event MoveVerifierUpdated(address indexed moveVerifier);
     event FleetBuildFuelCostUpdated(uint256 newCost);
+    event MoveFuelPerUnitUpdated(uint256 newCost);
+    event HoverFuelPerHourUpdated(uint256 newRate);
+    event HoverFuelSettled(uint256 indexed fleetId, address indexed owner, uint256 burned, uint256 shortfall);
 
     constructor() Ownable(msg.sender) {}
 
@@ -102,6 +125,25 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit FleetBuildFuelCostUpdated(newCost);
     }
 
+    function setMoveFuelPerUnit(uint256 newCost) external onlyOwner {
+        moveFuelPerUnit = newCost;
+        emit MoveFuelPerUnitUpdated(newCost);
+    }
+
+    function setHoverFuelPerHour(uint256 newRate) external onlyOwner {
+        hoverFuelPerHour = newRate;
+        emit HoverFuelPerHourUpdated(newRate);
+    }
+
+    function setFuelBurnProviders(address _fleetRoster, address _shipHullRegistry) external onlyOwner {
+        fleetRoster = _fleetRoster;
+        shipHullRegistry = _shipHullRegistry;
+    }
+
+    function setFleetFuelBurnBps(uint256 fleetId, uint16 bps) external onlyModuleOrOwner {
+        fleetFuelBurnBpsOverride[fleetId] = bps;
+    }
+
     /// @notice Player fleet-expansion entry point: burns `fleetBuildFuelCost` FUEL to create a new fleet
     ///         owned by `msg.sender` with no per-address fleet cap.
     function createFleetForSelf(uint32 sectorId, bytes32 coordHash) external returns (uint256 fleetId) {
@@ -135,6 +177,7 @@ contract FleetStateMachine is IFleetState, Ownable {
             dockedPlanetId: 0,
             immuneUntil: 0
         });
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
         _ownerFleets[fleetOwner].push(fleetId);
         emit FleetCreated(fleetId, fleetOwner, sectorId, coordHash);
     }
@@ -163,10 +206,92 @@ contract FleetStateMachine is IFleetState, Ownable {
             ? gameConfig.getConfig().timeFactor
             : DEFAULT_TIME_FACTOR;
         travelTime = distance * timeFactor;
-        fuelCost = distance * FUEL_COST_PER_UNIT;
+        fuelCost = distance * moveFuelPerUnit;
         axisCostX = uint256(dx) * AXIS_COST_PER_UNIT;
         axisCostY = uint256(dy) * AXIS_COST_PER_UNIT;
         axisCostZ = uint256(dz) * AXIS_COST_PER_UNIT;
+    }
+
+    /// @notice S-09a: Returns effective fuelBurnBps for `fleetId` (10_000 = 1.0x).
+    ///         Uses explicit override if set; else averages active ships' `fuelBurnBps` from roster/hullRegistry; else 10_000.
+    function getFleetFuelBurnBps(uint256 fleetId) public view returns (uint256) {
+        uint16 ov = fleetFuelBurnBpsOverride[fleetId];
+        if (ov > 0) return ov;
+        if (fleetRoster != address(0) && shipHullRegistry != address(0)) {
+            uint16[] memory hullModels = IFleetRosterFuelReader(fleetRoster).getFleetHullModels(fleetId);
+            if (hullModels.length > 0) {
+                uint256 totalBps;
+                for (uint256 i = 0; i < hullModels.length; ++i) {
+                    totalBps += ShipHullRegistry(shipHullRegistry).getShipHull(hullModels[i]).fuelBurnBps;
+                }
+                return totalBps / hullModels.length;
+            }
+        }
+        return BPS_DENOMINATOR;
+    }
+
+    /// @notice S-09a: Fleet-specific move estimate applying `fuelBurnBps`.
+    function estimateMoveForFleet(uint256 fleetId, uint64 dx, uint64 dy, uint64 dz)
+        public
+        view
+        returns (
+            uint256 distSq,
+            uint256 distance,
+            uint256 travelTime,
+            uint256 fuelCost,
+            uint256 axisCostX,
+            uint256 axisCostY,
+            uint256 axisCostZ
+        )
+    {
+        (distSq, distance, travelTime, fuelCost, axisCostX, axisCostY, axisCostZ) = estimateMove(dx, dy, dz);
+        uint256 bps = getFleetFuelBurnBps(fleetId);
+        fuelCost = Math.mulDiv(fuelCost, bps, BPS_DENOMINATOR);
+    }
+
+    /// @notice S-09a: Lazy view of accrued hover FUEL burn.
+    ///         Strictly 0 when docked (`dockedPlanetId != 0`), `InTransit`, or `Derelict`.
+    function pendingHoverFuel(uint256 fleetId) public view returns (uint256) {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) return 0;
+        if (f.dockedPlanetId != 0 || f.state == FleetState.InTransit || f.state == FleetState.Derelict) {
+            return 0;
+        }
+        uint64 lastTs = lastHoverSettleAt[fleetId];
+        if (lastTs == 0 || block.timestamp <= lastTs || hoverFuelPerHour == 0) return 0;
+        uint256 elapsed = block.timestamp - uint256(lastTs);
+        uint256 bps = getFleetFuelBurnBps(fleetId);
+        return Math.mulDiv(hoverFuelPerHour * elapsed, bps, 1 hours * BPS_DENOMINATOR);
+    }
+
+    /// @notice S-09a: Lazily settles hover FUEL burn for `fleetId`.
+    ///         Drains available FUEL to 0 and NEVER reverts when out of fuel.
+    function settleHoverFuel(uint256 fleetId) public returns (uint256 burned, uint256 shortfall) {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        return _settleHoverFuel(fleetId);
+    }
+
+    function _settleHoverFuel(uint256 fleetId) internal returns (uint256 burned, uint256 shortfall) {
+        FleetInfo storage f = _fleets[fleetId];
+        uint256 owed = pendingHoverFuel(fleetId);
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        if (owed == 0) return (0, 0);
+        if (address(fuelToken) == address(0)) {
+            emit HoverFuelSettled(fleetId, f.owner, 0, owed);
+            return (0, owed);
+        }
+        uint256 avail = fuelToken.balanceOf(f.owner);
+        if (!fuelToken.minters(address(this)) && fuelToken.owner() != address(this)) {
+            uint256 allow = fuelToken.allowance(f.owner, address(this));
+            if (allow < avail) avail = allow;
+        }
+        burned = owed <= avail ? owed : avail;
+        shortfall = owed - burned;
+        if (burned > 0) {
+            fuelToken.burnFrom(f.owner, burned);
+        }
+        emit HoverFuelSettled(fleetId, f.owner, burned, shortfall);
     }
 
     /// @notice Initiates a floating-curve move into `InTransit`.
@@ -194,8 +319,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (address(moveVerifier) != address(0)) {
             _verifyMoveProof(fleetId, f, targetSectorId, targetCoordHash, dx, dy, dz, zkProof);
         }
+        _settleHoverFuel(fleetId);
         uint256 travelTime;
-        (travelTime, fuelCost) = _consumeMoveResources(f.owner, dx, dy, dz);
+        (travelTime, fuelCost) = _consumeMoveResources(fleetId, f.owner, dx, dy, dz);
         arrivalTimestamp = uint64(block.timestamp + travelTime);
 
         _enterTransit(fleetId, targetSectorId, targetCoordHash, dx, dy, dz, arrivalTimestamp, fuelCost);
@@ -268,6 +394,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         f.coordHash = t.targetCoordHash;
         f.moveNonce += 1;
         f.lastActionAt = uint64(block.timestamp);
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
         f.state = FleetState.IdleExposed;
 
         emit FleetStateChanged(fleetId, FleetState.InTransit, FleetState.IdleExposed);
@@ -296,14 +423,14 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
     }
 
-    function _consumeMoveResources(address payer, uint64 dx, uint64 dy, uint64 dz)
+    function _consumeMoveResources(uint256 fleetId, address payer, uint64 dx, uint64 dy, uint64 dz)
         internal
         returns (uint256 travelTime, uint256 requiredFuel)
     {
         uint256 axisX;
         uint256 axisY;
         uint256 axisZ;
-        (,, travelTime, requiredFuel, axisX, axisY, axisZ) = estimateMove(dx, dy, dz);
+        (,, travelTime, requiredFuel, axisX, axisY, axisZ) = estimateMoveForFleet(fleetId, dx, dy, dz);
         if (address(fuelToken) != address(0) && requiredFuel > 0) {
             fuelToken.burnFrom(payer, requiredFuel);
         }
@@ -443,6 +570,11 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         uint256 prevPlanet = f.dockedPlanetId;
+        if (prevPlanet == 0 && planetId != 0) {
+            _settleHoverFuel(fleetId);
+        } else if (prevPlanet != 0 && planetId == 0) {
+            lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        }
         f.dockedPlanetId = planetId;
         emit FleetDockedPlanetChanged(fleetId, planetId);
         if (prevPlanet != planetId && mainPlanetPool != address(0)) {
@@ -480,6 +612,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (!isTransitionAllowed(from, FleetState.Derelict)) {
             revert InvalidStateTransition(fleetId, from, FleetState.Derelict);
         }
+        _settleHoverFuel(fleetId);
         f.state = FleetState.Derelict;
         if (f.dockedPlanetId != 0) {
             uint256 prevPlanet = f.dockedPlanetId;

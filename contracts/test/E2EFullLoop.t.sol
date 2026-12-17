@@ -167,6 +167,6 @@ contract E2EFullLoopTest is Test {
         vm.roll(block.number + 2);
         vm.prank(alice);
         combat.claimLoot(battleId);
-        assertEq(ledger.getFleetCargo(aliceFleet, 2), 500);
+        assertEq(ledger.getFleetCargo(aliceFleet, 2), 250); // S-09g: 50% ceiling
     }
 }

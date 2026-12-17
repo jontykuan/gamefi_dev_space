@@ -97,7 +97,9 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         yieldRegistry.setFacilityRegistry(address(facilities));
 
         mainPool.setBoundOutputEnabled(true);
+        mainPool.setTradableOutputEnabled(false);
         mainPool.setTriSplitBoundEnabled(true);
+        mainPool.setTradableOutputEnabled(false);
 
         salvage.setDecayEnabled(true);
         salvage.setShipHullRegistry(address(hullRegistry));
@@ -261,8 +263,14 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
 
         // Advance 3.5 hours: extractor claims 35 from shared 50 vein (15 left)
         vm.warp(block.timestamp + 3 hours + 30 minutes);
-        vm.prank(planetOwner);
+        tokens.setOperator(address(this), true);
+        tokens.mint(planetOwner, 1, 10);
+        fuel.mint(planetOwner, 10e18);
+        vm.startPrank(planetOwner);
+        fuel.approve(address(facilities), 10e18);
+        fuel.approve(address(ledger), 10e18);
         uint256 extYield = facilities.claimExtractorOutput(extId);
+        vm.stopPrank();
         assertEq(extYield, 35);
         assertEq(facilities.getVeinRemaining(p1, 1), 15);
 

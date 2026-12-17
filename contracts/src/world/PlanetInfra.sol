@@ -21,6 +21,9 @@ contract PlanetInfra is Ownable {
     GameConfig public gameConfig;
     ResourceRegistry public resourceRegistry;
     IFacilityCommCount public facilityRegistry;
+    /// @notice S-09c: Main Planet #1 starts with 2 CommRelays floor (radius 500, quota 5000, standard inter-planet unlocked).
+    uint256 public mainPlanetId = 1;
+    uint8 public mainPlanetInitialComm = 0;
 
     mapping(address => bool) public authorizedMarkets;
     mapping(uint16 => uint256) public resourceUnitWeight;
@@ -76,11 +79,20 @@ contract PlanetInfra is Ownable {
 
     /// @notice Effective comm tier for `planetId`: uses built CommRelay count when `facilityRegistry`
     ///         is wired (S-03), or falls back to `infraLevel[planetId]` when unwired.
+    function setMainPlanetCommFloor(uint256 _mainPlanetId, uint8 _initialComm) external onlyOwner {
+        if (_initialComm > 3) revert InvalidInfraLevel(_initialComm);
+        mainPlanetId = _mainPlanetId;
+        mainPlanetInitialComm = _initialComm;
+    }
+
     function effectiveCommTier(uint256 planetId) public view returns (uint8) {
-        if (address(facilityRegistry) != address(0)) {
-            return facilityRegistry.activeCommCount(planetId);
+        uint8 tier = address(facilityRegistry) != address(0)
+            ? facilityRegistry.activeCommCount(planetId)
+            : infraLevel[planetId];
+        if (planetId == mainPlanetId && tier < mainPlanetInitialComm) {
+            return mainPlanetInitialComm;
         }
-        return infraLevel[planetId];
+        return tier;
     }
 
     function setAuthorizedMarket(address market, bool allowed) external onlyOwner {

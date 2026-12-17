@@ -28,16 +28,22 @@ contract Exploration {
     address public immutable admin;
     CargoLedger public cargoLedger;
 
+    uint256 public constant DYNAMIC_SPAWN_BASE_BPS = 3_500; // 35%
+    uint256 public constant DYNAMIC_SPAWN_FLOOR_BPS = 500;  // 5%
+    uint256 public constant BPS_DENOM = 10_000;
+
     struct ExploreCommit {
         address explorer;
         uint256 fleetId;
         uint32 zoneId;
+        uint32 sectorId;
         uint64 targetRound;
         bool finalized;
     }
 
     mapping(bytes32 => ExploreCommit) public commits;
     mapping(uint32 => uint256) public zonePlanetCount;
+    mapping(uint32 => uint256) public sectorPlanetCount;
     mapping(bytes32 => bool) public commitPaidWithBound;
 
     error ChunkAlreadyExplored(bytes32 chunkId);
@@ -71,6 +77,12 @@ contract Exploration {
     /// @notice Deterministic 16x16x16 chunk ID derived strictly from coordinates (no caller-supplied zoneId).
     function computeChunkId(int32 x, int32 y, int32 z) public pure returns (bytes32) {
         return keccak256(abi.encodePacked(x >> 4, y >> 4, z >> 4));
+    }
+
+    /// @notice S-09d dynamic spawn probability in bps: max(5%, 35% / (1 + sectorPlanetCount)).
+    function computeDynamicSpawnRateBps(uint256 existingInSector) public pure returns (uint256) {
+        uint256 raw = DYNAMIC_SPAWN_BASE_BPS / (1 + existingInSector);
+        return raw < DYNAMIC_SPAWN_FLOOR_BPS ? DYNAMIC_SPAWN_FLOOR_BPS : raw;
     }
 
     function exploreChunk(
@@ -107,6 +119,7 @@ contract Exploration {
             explorer: msg.sender,
             fleetId: fleetId,
             zoneId: zoneId,
+            sectorId: info.sectorId,
             targetRound: targetRound,
             finalized: false
         });
@@ -134,10 +147,12 @@ contract Exploration {
             fuel.transfer(msg.sender, RELAY_REWARD);
         }
 
-        uint256 n = zonePlanetCount[c.zoneId];
-        spawned = SpawnMath.shouldSpawnPlanet(rand, n);
+        uint256 sectorN = sectorPlanetCount[c.sectorId];
+        uint256 probBps = computeDynamicSpawnRateBps(sectorN);
+        spawned = (uint256(rand) % BPS_DENOM) < probBps;
         if (spawned) {
-            zonePlanetCount[c.zoneId] = n + 1;
+            zonePlanetCount[c.zoneId] += 1;
+            sectorPlanetCount[c.sectorId] = sectorN + 1;
             uint16 resourceId = uint16((uint256(rand) % 16) + 1);
             uint256 reserves = 10_000 + (uint256(rand >> 16) % 90_000);
             uint8 maxScale = uint8((uint256(rand >> 32) % 3) + 1);

@@ -106,12 +106,17 @@ contract FullPlayerJourneyAndLensTest is Test {
         assertGt(cBound, 0);
         deploy.mainPool().stopMining();
 
-        // Refine Axis X/Y/Z (REC-01..03) & Hex Steel (REC-05, bound inherited)
+        // S-09c: MainPlanetPool outputs tradable minerals to fleet cargo; unload to wallet for refining
+        uint256 silCargo = deploy.ledger().getFleetCargo(ctx.aliceFleet, 1);
+        uint256 cryCargo = deploy.ledger().getFleetCargo(ctx.aliceFleet, 2);
+        if (silCargo > 0) deploy.ledger().unloadCargo(ctx.aliceFleet, 1, 1, silCargo);
+        if (cryCargo > 0) deploy.ledger().unloadCargo(ctx.aliceFleet, 1, 2, cryCargo);
+        // Refine Axis X/Y/Z (REC-01..03) & Hex Steel (REC-05)
         deploy.recipeEngine().craft(1, ctx.aliceFleet, 1, false);
         deploy.recipeEngine().craft(2, ctx.aliceFleet, 1, false);
         deploy.recipeEngine().craft(3, ctx.aliceFleet, 1, false);
         deploy.recipeEngine().craft(5, ctx.aliceFleet, 10, false);
-        assertGt(deploy.ledger().getBoundBalance(alice, 4), 0, "Hex Steel bound output");
+        assertGt(deploy.tokens().balanceOf(alice, 4), 0, "Hex Steel tradable output");
         vm.stopPrank();
 
         // Stage 4b: Outer Planet #2 mint via PlanetDeedNFT + getLogs discovery check
@@ -425,5 +430,101 @@ contract FullPlayerJourneyAndLensTest is Test {
         assertEq(mf[0].owner, address(0));
         assertEq(mp[0].owner, address(0));
         assertTrue(mo[0].isExpired);
+    }
+
+    /// @notice S-09i end-to-end integration test through real DeployAether.s.sol (zero manual permissions):
+    ///         exercises DeedMarket, PaymentEscrow, MainPlanet initial 2 CommRelays, RecipeEngine REC-01..04,
+    ///         MasterChef crowding share, Facility maintenance, unified durability & all 4 new GameLens views.
+    function testS09i_FullS09ModulesViaRealDeployAetherAndExtendedLens() public {
+        // 1. Seed Alice & Bob with starter packs + Pioneer ships + FUEL/resources
+        vm.startPrank(alice);
+        deploy.pioneerShip().claimStarterPack();
+        (, uint256 fAlice) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s09i_alice"));
+        deploy.docking().dockAtPlanet(fAlice, MAIN_PLANET_ID, 2, 10e18);
+        deploy.mainPool().startMining(fAlice);
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        deploy.pioneerShip().claimStarterPack();
+        (, uint256 fBob) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s09i_bob"));
+        vm.stopPrank();
+
+        vm.startPrank(deployer);
+        deploy.fuel().mint(alice, 5_000e18);
+        deploy.fuel().mint(bob, 5_000e18);
+        deploy.tokens().mint(alice, 1, 500);
+        deploy.tokens().mint(alice, 2, 500);
+        uint256 deedId = deploy.planetDeeds().mintDeed(alice, 3, 50_000, 2); // Subspace planet deed
+        vm.stopPrank();
+
+        // 2. S-09c1: Main Planet #1 starts with 2 CommRelays floor via DeployAether
+        assertEq(deploy.infra().effectiveCommTier(MAIN_PLANET_ID), 2);
+
+        // 3. S-09d: PlanetDeedMarket list & buy with 2% FUEL burn + atomic transfer
+        vm.startPrank(alice);
+        deploy.planetDeeds().approve(address(deploy.deedMarket()), deedId);
+        uint256 listingId = deploy.deedMarket().listDeed(deedId, 1_000e18);
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        deploy.fuel().approve(address(deploy.deedMarket()), 1_000e18);
+        deploy.deedMarket().buyDeed(listingId);
+        assertEq(deploy.planetDeeds().ownerOf(deedId), bob);
+        (uint256 outerPlanetId,) = deploy.planets().mintPlanetWithDeed(deedId, 200, 0, 0);
+        deploy.infra().setInfraLevel(outerPlanetId, 2);
+        uint8 extSubspace = deploy.facilityRegistry().EXT_SUBSPACE();
+        uint256 extId = deploy.facilityRegistry().buildExtractor(outerPlanetId, extSubspace, 1);
+        vm.stopPrank();
+
+        // 4. S-09h: PaymentEscrow create by Alice -> release by Bob once docked at outerPlanetId
+        vm.startPrank(alice);
+        deploy.fuel().approve(address(deploy.paymentEscrow()), 250e18);
+        uint256 escrowId = deploy.paymentEscrow().createEscrow(bob, outerPlanetId, 250e18, uint64(block.timestamp + 2 hours));
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        deploy.docking().dockAtPlanet(fBob, outerPlanetId, 2, 10e18);
+        deploy.paymentEscrow().releaseEscrow(escrowId, fBob);
+        deploy.docking().startDockedHarvest(fBob);
+        vm.stopPrank();
+
+        // 5. Warp 2 hours so MainPool, MasterChef outer harvest, and Extractor all accrue
+        vm.warp(block.timestamp + 2 hours);
+
+        // 6. S-09f: Pay 1 day maintenance on extractor
+        vm.startPrank(deployer);
+        deploy.tokens().mint(bob, 1, 50);
+        vm.stopPrank();
+        vm.startPrank(bob);
+        deploy.facilityRegistry().payMaintenance(extId, 1);
+        vm.stopPrank();
+
+        // 7. S-09i: Query all 4 new GameLens read-only batch views via staticcall
+        GameLens.DeedValuationView memory dv = deploy.gameLens().getDeedValuation();
+        assertEq(dv.totalSalesCount, 1);
+        assertEq(dv.lastSalePrice, 1_000e18);
+        assertEq(dv.averageSalePrice, 1_000e18);
+        assertEq(dv.tradeTaxBps, 200);
+
+        uint256[] memory fIds = new uint256[](2);
+        fIds[0] = fAlice;
+        fIds[1] = fBob;
+        GameLens.PendingYieldEstimate[] memory py = deploy.gameLens().getPendingYieldEstimates(fIds);
+        assertGt(py[0].pendingMainFuel, 0);
+        assertGt(py[1].pendingOuterHarvest, 0);
+        assertEq(py[0].pendingHoverFuel, 0); // docked -> 0 hover burn
+
+        uint256[] memory instIds = new uint256[](1);
+        instIds[0] = extId;
+        GameLens.FacilityMaintenanceView[] memory fm = deploy.gameLens().getFacilityMaintenanceViews(instIds);
+        assertTrue(fm[0].active);
+        assertFalse(fm[0].delinquent);
+        assertGt(fm[0].pendingOutput, 0);
+        assertGt(fm[0].claimSiliconFee, 0);
+        assertGt(fm[0].claimFuelFee, 0);
+
+        GameLens.FleetDurabilityOverview[] memory fd = deploy.gameLens().getFleetDurabilityOverviews(fIds);
+        assertEq(fd.length, 2);
+        assertEq(fd[0].crippledCount, 0);
     }
 }

@@ -85,6 +85,7 @@ contract BoundLedgerAndResourcesTest is Test {
         fsm.setAuthorizedModule(address(deepSpaceTrade), true);
 
         mainPool.setBoundOutputEnabled(true);
+        mainPool.setTradableOutputEnabled(false);
         exploration.setCargoLedger(address(ledger));
         planets.setMinter(address(exploration), true);
         fuel.setMinter(address(exploration), true);

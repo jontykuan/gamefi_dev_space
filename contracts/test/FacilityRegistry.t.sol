@@ -207,6 +207,11 @@ contract FacilityRegistryTest is Test {
         // inst3 ran 1h => computed 200
         // Let's instead claim inst3 first (200), then demolish inst2 (computed 400, capped to remaining 300),
         // then claim inst1 (computed 600, capped to remaining 0), then demolish inst1 (0, burns 20 FUEL).
+        vm.stopPrank();
+        tokens.setOperator(address(this), true);
+        tokens.mint(alice, 1, 1);
+        fuel.mint(alice, 10e18);
+        vm.startPrank(alice);
         uint256 fuelBefore = fuel.balanceOf(alice);
 
         uint256 y3 = facilities.claimExtractorOutput(inst3);
@@ -237,7 +242,7 @@ contract FacilityRegistryTest is Test {
         assertEq(totalMinted, initialVein);
         assertLe(totalMinted, initialVein);
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
-        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST());
+        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST() + 1e18);
     }
 
     function testERC4907RenterCanMaintainCannotDemolish() public {

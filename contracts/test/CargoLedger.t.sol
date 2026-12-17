@@ -170,7 +170,7 @@ contract CargoLedgerTest is Test {
 
         // Reveal snapshots all 16 slots
         vm.expectEmit(true, false, false, true, address(combat));
-        emit SnapshotCombat.BattleRevealed(battleId, 10_000, 16);
+        emit SnapshotCombat.BattleRevealed(battleId, 5_000, 16);
         combat.revealOrder(battleId, order, salt);
 
         // Anti-dilution: inbound credit after snapshot (150 more of rid=1 -> total 950) is NOT looted or diluting snapshot
@@ -191,10 +191,10 @@ contract CargoLedgerTest is Test {
 
         // Attacker received exact snapshot (50 of each of the 16 slots = 800 total); post-snapshot 150 stays with defender
         for (uint16 rid = 1; rid <= 16; ++rid) {
-            assertEq(ledger.getFleetCargo(attFleet, rid), 50);
+            assertEq(ledger.getFleetCargo(attFleet, rid), 25); // S-09g: 50% ceiling
         }
-        assertEq(ledger.getFleetCargo(fleetId, 1), 150);
-        assertEq(ledger.getFleetCargo(fleetId, 2), 0);
+        assertEq(ledger.getFleetCargo(fleetId, 1), 175); // 25 remaining + 150 post-snapshot
+        assertEq(ledger.getFleetCargo(fleetId, 2), 25);
         assertFalse(ledger.isLootLocked(fleetId));
     }
 

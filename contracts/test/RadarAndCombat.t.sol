@@ -189,7 +189,7 @@ contract RadarAndCombatTest is Test {
 
         assertFalse(roster.isCombatLocked(defId));
         assertFalse(ledger.isLootLocked(defId));
-        assertEq(ledger.getFleetCargo(attId, 1), 1000);
+        assertEq(ledger.getFleetCargo(attId, 1), 500); // S-09g: 50% ceiling
         assertEq(ledger.getFleetCargo(attId, 99), 0);
     }
 
@@ -327,7 +327,7 @@ contract RadarAndCombatTest is Test {
         // Bob initiates move (dx=3, dy=4, dz=0 -> dist=5, fuel=0.25 FUEL, time=5s)
         (, , , uint256 moveFuel, , , ) = fsm.estimateMove(3, 4, 0);
         vm.startPrank(bob);
-        fuel.approve(address(fsm), moveFuel);
+        fuel.approve(address(fsm), moveFuel + 1e18);
         (uint64 arrivalTs,) = fsm.initiateMove(bobFleet, 1, keccak256("bob-c1"), 3, 4, 0, "");
         vm.stopPrank();
 
@@ -356,7 +356,7 @@ contract RadarAndCombatTest is Test {
         // Also test attacker InTransit reverts
         vm.warp(block.timestamp + 1);
         vm.startPrank(alice);
-        fuel.approve(address(fsm), moveFuel);
+        fuel.approve(address(fsm), moveFuel + 1e18);
         (uint64 aliceArrival,) = fsm.initiateMove(aliceFleet, 1, keccak256("alice-c1"), 3, 4, 0, "");
         vm.warp(arrivalTs);
         vm.stopPrank();

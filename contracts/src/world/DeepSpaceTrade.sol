@@ -32,6 +32,8 @@ contract DeepSpaceTrade is Ownable {
     GameConfig public immutable gameConfig;
 
     uint256 public nextOfferId = 1;
+    /// @notice S-09c: Main Planet sector (default 0) forbids deep-space P2P trades.
+    uint32 public mainPlanetSectorId = 0;
     mapping(uint256 => TradeOffer) public offers;
     mapping(address => bool) public isFakeTrader;
     mapping(address => uint256) public fakeTradeCount;
@@ -44,6 +46,7 @@ contract DeepSpaceTrade is Ownable {
     error SectorMismatchForTrade(uint32 sellerSector, uint32 buyerSector);
     error CargoLockedForTrade(uint256 fleetId);
     error BoundAssetForbiddenForFakeTrade(address trader);
+    error DeepSpaceTradeForbiddenInMainSector(uint32 sectorId);
 
     event DeepSpaceOfferCreated(
         uint256 indexed offerId,
@@ -66,6 +69,10 @@ contract DeepSpaceTrade is Ownable {
     event DeepSpaceOfferCancelled(uint256 indexed offerId);
     event FakeTradeExecuted(address indexed trader, uint256 indexed fleetId, uint32 indexed sectorId, uint256 fuelCost);
 
+    function setMainPlanetSectorId(uint32 _sectorId) external onlyOwner {
+        mainPlanetSectorId = _sectorId;
+    }
+
     constructor(address _fleetState, address _cargoLedger, address _fuel, address _gameConfig) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
         cargoLedger = ICargoLedger(_cargoLedger);
@@ -87,10 +94,10 @@ contract DeepSpaceTrade is Ownable {
         IFleetState.FleetInfo memory sInfo = fleetState.getFleetInfo(sellerFleetId);
         if (sInfo.owner != msg.sender) revert UnauthorizedFleetOwner(sellerFleetId);
 
+        if (cargoLedger.isLootLocked(sellerFleetId)) revert CargoLockedForTrade(sellerFleetId);
+
         IFleetState.FleetInfo memory bInfo = fleetState.getFleetInfo(buyerFleetId);
         _requireTradableSameSector(sellerFleetId, sInfo, buyerFleetId, bInfo);
-
-        if (cargoLedger.isLootLocked(sellerFleetId)) revert CargoLockedForTrade(sellerFleetId);
 
         offerId = nextOfferId++;
         offers[offerId] = TradeOffer({
@@ -177,11 +184,14 @@ contract DeepSpaceTrade is Ownable {
         IFleetState.FleetInfo memory sInfo,
         uint256 buyerFleetId,
         IFleetState.FleetInfo memory bInfo
-    ) internal pure {
+    ) internal view {
         _requireTradableState(sellerFleetId, sInfo.state);
         _requireTradableState(buyerFleetId, bInfo.state);
         if (sInfo.sectorId != bInfo.sectorId) {
             revert SectorMismatchForTrade(sInfo.sectorId, bInfo.sectorId);
+        }
+        if (sInfo.sectorId == mainPlanetSectorId) {
+            revert DeepSpaceTradeForbiddenInMainSector(sInfo.sectorId);
         }
     }
 

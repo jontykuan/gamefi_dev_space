@@ -74,6 +74,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     event BoundAssetCredited(address indexed user, uint16 indexed assetId, uint256 amount);
     event BoundAssetDebited(address indexed user, uint16 indexed assetId, uint256 amount);
     event BoundPriorityConsumed(address indexed user, uint16 indexed assetId, uint256 usedBound, uint256 usedUnbound);
+    event FleetCargoTransferred(uint256 indexed fromFleetId, uint256 indexed toFleetId, uint32 indexed sectorId, uint16 resourceId, uint256 amount);
     event BoundAssetTransferredAtMainPlanet(
         address indexed from,
         address indexed to,
@@ -88,6 +89,8 @@ contract CargoLedger is ICargoLedger, Ownable {
     error BoundAssetNonTransferable(address user, uint16 assetId);
     error BoundAssetForbiddenForAction(address user, uint16 assetId, string action);
     error InvalidTransferRecipient();
+    error CargoTransferForbiddenInMainSector(uint32 sectorId);
+    error CargoTransferSectorMismatch(uint32 fromSector, uint32 toSector);
 
     constructor(address _fleetState, address _resourceTokens) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -383,6 +386,35 @@ contract CargoLedger is ICargoLedger, Ownable {
             }
         }
         emit BoundPriorityConsumed(user, assetId, usedBound, usedUnbound);
+    }
+
+    /// @notice S-09c: Fleet-to-fleet cargo transfer in deep space; STRICTLY forbidden in Main Planet sector (`defaultHomeSectorId`).
+    function transferFleetCargo(uint256 fromFleetId, uint256 toFleetId, uint16 resourceId, uint256 amount) external {
+        if (amount == 0) revert ZeroAmount();
+        if (fromFleetId == toFleetId) revert InvalidTransferRecipient();
+        if (_lootLocked[fromFleetId]) revert CargoLootLocked(fromFleetId);
+        if (_lootLocked[toFleetId]) revert CargoLootLocked(toFleetId);
+
+        IFleetState.FleetInfo memory fromInfo = fleetState.getFleetInfo(fromFleetId);
+        if (fromInfo.owner != msg.sender) revert UnauthorizedLedgerCaller(msg.sender);
+        IFleetState.FleetInfo memory toInfo = fleetState.getFleetInfo(toFleetId);
+
+        if (fromInfo.sectorId == defaultHomeSectorId) {
+            revert CargoTransferForbiddenInMainSector(fromInfo.sectorId);
+        }
+        if (fromInfo.sectorId != toInfo.sectorId) {
+            revert CargoTransferSectorMismatch(fromInfo.sectorId, toInfo.sectorId);
+        }
+        if (
+            fromInfo.state == IFleetState.FleetState.InTransit || fromInfo.state == IFleetState.FleetState.Derelict
+                || toInfo.state == IFleetState.FleetState.InTransit || toInfo.state == IFleetState.FleetState.Derelict
+        ) {
+            revert FleetCannotBeTowed(fromFleetId, fromInfo.state);
+        }
+
+        _debit(fromFleetId, resourceId, amount);
+        _credit(toFleetId, resourceId, amount);
+        emit FleetCargoTransferred(fromFleetId, toFleetId, fromInfo.sectorId, resourceId, amount);
     }
 
     /// @notice S-01 anti-laundering guard: generic peer-to-peer bound transfers are forbidden.
