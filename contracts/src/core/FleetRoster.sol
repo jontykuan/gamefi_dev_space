@@ -29,7 +29,8 @@ contract FleetRoster is IFleetRoster, Ownable {
     enum WearSource {
         Transit,
         Mining,
-        Combat
+        Combat,
+        Explore
     }
 
     struct ShipDurabilityStatus {
@@ -55,11 +56,22 @@ contract FleetRoster is IFleetRoster, Ownable {
     uint256 public transitWearUnitsPerPoint = 1_000;
     uint256 public miningWearSecondsPerPoint = 1 hours;
 
+    // S-11d: Max durability depreciation (Transit/Mining/Explore) & forced scrap at max repair count (Pioneer exempt)
+    uint256 public maxDurabilityDecayBps = 2_000; // 20% of wear points (min 1) deducted from maxHp
+    uint256 public exploreWearPoints = 2;
+    uint256 public maxRepairCount = 5;
+    mapping(uint256 => mapping(uint256 => uint256)) public shipRepairCount;
+    mapping(uint256 => mapping(uint256 => bool)) public shipScrapped;
+    // S-11g: First-purchase ship bound to owner (non-transferable, blocks resale/split arbitrage)
+    mapping(uint256 => mapping(uint256 => bool)) public isFirstPurchaseBoundShip;
+
     error CannotSplitSingleShipFleet(uint256 fleetId, uint256 currentLength);
     error InvalidShipIndex(uint256 fleetId, uint256 index, uint256 length);
     error CannotSplitChargedTowShip(uint256 fleetId);
     error SplitExceedsRemainingCargoCapacity(uint256 fleetId, uint256 usedCargoWeight, uint256 remainingCapacity);
     error CannotSplitSoulboundShip(uint256 fleetId, uint16 hullModelId);
+    error ShipAlreadyScrapped(uint256 fleetId, uint256 shipIndex);
+    error CannotTransferBoundFirstPurchaseShip(uint256 fleetId, uint256 shipIndex);
 
     event ShipUnitAppended(uint256 indexed fleetId, uint16 indexed hullModelId, uint256 newRosterLength);
     event ShipUnitSplit(
@@ -72,6 +84,12 @@ contract FleetRoster is IFleetRoster, Ownable {
     event DurabilityPointsDeducted(
         uint256 indexed fleetId, WearSource indexed source, uint256 points, uint256 shipsAffected
     );
+    event MaxDurabilityDepreciationUpdated(uint256 maxDurabilityDecayBps, uint256 exploreWearPoints, uint256 maxRepairCount);
+    event MaxDurabilityDepreciated(
+        uint256 indexed fleetId, uint256 indexed shipIndex, WearSource indexed source, uint256 newMaxDurability
+    );
+    event ShipForceScrapped(uint256 indexed fleetId, uint256 indexed shipIndex, uint256 repairCount);
+    event ShipUnitTransferred(uint256 indexed sourceFleetId, uint256 indexed targetFleetId, uint16 indexed hullModelId, bool boundAtTarget);
 
     constructor(address _fleetState) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -172,6 +190,9 @@ contract FleetRoster is IFleetRoster, Ownable {
             revert CannotSplitChargedTowShip(sourceFleetId);
         }
 
+        if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex]) {
+            revert CannotTransferBoundFirstPurchaseShip(sourceFleetId, shipIndex);
+        }
         uint16 removedHull = _rosterHullModels[sourceFleetId][shipIndex];
         if (address(shipHullRegistry) != address(0)) {
             ShipHullRegistry.ShipHull memory hull = shipHullRegistry.getShipHull(removedHull);
@@ -196,7 +217,9 @@ contract FleetRoster is IFleetRoster, Ownable {
         for (uint256 i = shipIndex; i + 1 < len; ++i) {
             _rosters[sourceFleetId][i] = _rosters[sourceFleetId][i + 1];
             _rosterHullModels[sourceFleetId][i] = _rosterHullModels[sourceFleetId][i + 1];
+            isFirstPurchaseBoundShip[sourceFleetId][i] = isFirstPurchaseBoundShip[sourceFleetId][i + 1];
         }
+        delete isFirstPurchaseBoundShip[sourceFleetId][len - 1];
         _rosters[sourceFleetId].pop();
         _rosterHullModels[sourceFleetId].pop();
 
@@ -204,6 +227,52 @@ contract FleetRoster is IFleetRoster, Ownable {
         _rosterHullModels[targetFleetId].push(removedHull);
 
         emit ShipUnitSplit(sourceFleetId, targetFleetId, removedHull, shipIndex);
+    }
+
+    /// @notice S-11g: Transfers a non-soulbound, non-first-purchase-bound ship unit across fleets (Shipyard market).
+    function transferShipUnit(
+        uint256 sourceFleetId,
+        uint256 shipIndex,
+        uint256 targetFleetId,
+        bool bindAtTarget
+    ) external returns (uint256 targetIndex) {
+        if (_lockedForCombat[sourceFleetId]) revert RosterLockedForCombat(sourceFleetId);
+        if (_lockedForCombat[targetFleetId]) revert RosterLockedForCombat(targetFleetId);
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[sourceFleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(sourceFleetId, shipIndex, len);
+        if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex]) {
+            revert CannotTransferBoundFirstPurchaseShip(sourceFleetId, shipIndex);
+        }
+        uint16 movedHull = _rosterHullModels[sourceFleetId][shipIndex];
+        if (movedHull == HULL_PIONEER) revert CannotSplitSoulboundShip(sourceFleetId, movedHull);
+        if (address(shipHullRegistry) != address(0)) {
+            if (shipHullRegistry.getShipHull(movedHull).isSoulbound) {
+                revert CannotSplitSoulboundShip(sourceFleetId, movedHull);
+            }
+        }
+        uint256 dstNextLen = _rosters[targetFleetId].length + 1;
+        if (dstNextLen > maxRosterSize()) revert RosterTooLarge(dstNextLen);
+
+        CombatMath.ShipUnit memory movedUnit = _rosters[sourceFleetId][shipIndex];
+        for (uint256 i = shipIndex; i + 1 < len; ++i) {
+            _rosters[sourceFleetId][i] = _rosters[sourceFleetId][i + 1];
+            _rosterHullModels[sourceFleetId][i] = _rosterHullModels[sourceFleetId][i + 1];
+            isFirstPurchaseBoundShip[sourceFleetId][i] = isFirstPurchaseBoundShip[sourceFleetId][i + 1];
+        }
+        delete isFirstPurchaseBoundShip[sourceFleetId][len - 1];
+        _rosters[sourceFleetId].pop();
+        _rosterHullModels[sourceFleetId].pop();
+
+        targetIndex = _rosters[targetFleetId].length;
+        _rosters[targetFleetId].push(movedUnit);
+        _rosterHullModels[targetFleetId].push(movedHull);
+        if (bindAtTarget) {
+            isFirstPurchaseBoundShip[targetFleetId][targetIndex] = true;
+        }
+        emit ShipUnitTransferred(sourceFleetId, targetFleetId, movedHull, bindAtTarget);
     }
 
     function getFleetRoster(uint256 fleetId) external view override returns (CombatMath.ShipUnit[] memory) {
@@ -245,6 +314,7 @@ contract FleetRoster is IFleetRoster, Ownable {
     function isShipCrippled(uint256 fleetId, uint256 shipIndex) public view returns (bool) {
         uint256 len = _rosters[fleetId].length;
         if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        if (shipScrapped[fleetId][shipIndex]) return true;
         CombatMath.ShipUnit storage u = _rosters[fleetId][shipIndex];
         if (u.maxHp == 0) return false;
         return u.hp * 100 <= u.maxHp * 20;
@@ -254,6 +324,7 @@ contract FleetRoster is IFleetRoster, Ownable {
     function hasCrippledShip(uint256 fleetId) external view returns (bool) {
         uint256 len = _rosters[fleetId].length;
         for (uint256 i = 0; i < len; ++i) {
+            if (shipScrapped[fleetId][i]) return true;
             CombatMath.ShipUnit storage u = _rosters[fleetId][i];
             if (u.maxHp > 0 && u.hp * 100 <= u.maxHp * 20) {
                 return true;
@@ -331,9 +402,20 @@ contract FleetRoster is IFleetRoster, Ownable {
             if (_rosterHullModels[fleetId][i] == HULL_PIONEER) {
                 continue;
             }
+            if (shipScrapped[fleetId][i]) continue;
             CombatMath.ShipUnit storage u = _rosters[fleetId][i];
             if (u.maxHp == 0) continue;
             u.hp = u.hp > points ? u.hp - points : 0;
+            if (
+                maxDurabilityDecayBps > 0 &&
+                (source == WearSource.Transit || source == WearSource.Mining || source == WearSource.Explore) &&
+                u.maxHp > 1
+            ) {
+                uint256 maxLoss = (points * maxDurabilityDecayBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+                u.maxHp = u.maxHp > maxLoss ? u.maxHp - maxLoss : 1;
+                if (u.hp > u.maxHp) u.hp = u.maxHp;
+                emit MaxDurabilityDepreciated(fleetId, i, source, u.maxHp);
+            }
             shipsAffected += 1;
         }
         emit DurabilityPointsDeducted(fleetId, source, points, shipsAffected);
@@ -362,6 +444,61 @@ contract FleetRoster is IFleetRoster, Ownable {
         points = computeMiningWearPoints(elapsedSeconds);
         if (points > 0) {
             shipsAffected = deductDurabilityPoints(fleetId, points, WearSource.Mining);
+        }
+    }
+
+    /// @notice S-11d: Owner updates max-durability depreciation rate, explore wear points, and forced-scrap repair cap.
+    function setMaxDurabilityDepreciationParams(
+        uint256 _maxDurabilityDecayBps,
+        uint256 _exploreWearPoints,
+        uint256 _maxRepairCount
+    ) external onlyOwner {
+        maxDurabilityDecayBps = _maxDurabilityDecayBps;
+        exploreWearPoints = _exploreWearPoints;
+        maxRepairCount = _maxRepairCount;
+        emit MaxDurabilityDepreciationUpdated(_maxDurabilityDecayBps, _exploreWearPoints, _maxRepairCount);
+    }
+
+    /// @notice S-11d: Applies exploration durability wear & max-durability depreciation (Pioneer strictly exempt).
+    function applyExploreDurabilityWear(uint256 fleetId)
+        external
+        returns (uint256 points, uint256 shipsAffected)
+    {
+        if (msg.sender != owner() && msg.sender != address(fleetState) && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        points = exploreWearPoints;
+        if (points > 0) {
+            shipsAffected = deductDurabilityPoints(fleetId, points, WearSource.Explore);
+        }
+    }
+
+    /// @notice S-11d: Records a ship repair and force-scraps the ship when `shipRepairCount` reaches `maxRepairCount`.
+    ///         Pioneer (`HULL_PIONEER`) is strictly exempt from repair count tracking and forced scrap.
+    function recordShipRepair(uint256 fleetId, uint256 shipIndex)
+        external
+        returns (uint256 newCount, bool scrapped)
+    {
+        if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        if (_rosterHullModels[fleetId][shipIndex] == HULL_PIONEER) {
+            return (0, false);
+        }
+        if (shipScrapped[fleetId][shipIndex]) {
+            revert ShipAlreadyScrapped(fleetId, shipIndex);
+        }
+        newCount = shipRepairCount[fleetId][shipIndex] + 1;
+        shipRepairCount[fleetId][shipIndex] = newCount;
+        if (maxRepairCount > 0 && newCount >= maxRepairCount) {
+            shipScrapped[fleetId][shipIndex] = true;
+            _rosters[fleetId][shipIndex].hp = 0;
+            _rosters[fleetId][shipIndex].maxHp = 0;
+            scrapped = true;
+            emit ShipForceScrapped(fleetId, shipIndex, newCount);
         }
     }
 

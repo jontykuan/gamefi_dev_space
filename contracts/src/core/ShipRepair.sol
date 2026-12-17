@@ -73,6 +73,7 @@ contract ShipRepair is Ownable {
     error ShipAlreadyFullHp(uint256 fleetId, uint256 shipIndex);
     error InvalidRepairBayLevel(uint8 level);
     error InvalidRepairDiscountBps(uint16 discountBps);
+    error ShipForcedScrapped(uint256 fleetId, uint256 shipIndex, uint256 repairCount, uint256 maxRepairs);
 
     event RepairBayProviderUpdated(address indexed provider);
     event RepairUnitCostsUpdated(uint256 siliconPerDurability, uint256 fuelPerDurability, uint16 bayDiscountBps);
@@ -144,6 +145,11 @@ contract ShipRepair is Ownable {
         (uint8 bayLevel, bool isMainFree) = _effectiveBayLevel(planetId);
         if (bayLevel == 0) revert NoRepairBayOnPlanet(planetId);
 
+        if (fleetRoster.shipScrapped(fleetId, shipIndex)) {
+            revert ShipForcedScrapped(
+                fleetId, shipIndex, fleetRoster.shipRepairCount(fleetId, shipIndex), fleetRoster.maxRepairCount()
+            );
+        }
         (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
         if (unit.hp >= unit.maxHp) revert ShipAlreadyFullHp(fleetId, shipIndex);
 
@@ -190,7 +196,10 @@ contract ShipRepair is Ownable {
         }
 
         (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
-        fleetRoster.setShipHp(fleetId, shipIndex, unit.maxHp);
+        (, bool scrapped) = fleetRoster.recordShipRepair(fleetId, shipIndex);
+        if (!scrapped) {
+            fleetRoster.setShipHp(fleetId, shipIndex, unit.maxHp);
+        }
         fleetState.touchAction(fleetId);
 
         emit ShipRepaired(

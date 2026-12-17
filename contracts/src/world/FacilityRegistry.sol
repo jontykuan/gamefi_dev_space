@@ -51,6 +51,9 @@ contract FacilityRegistry is Ownable {
     uint256 public constant CLAIM_FEE_FUEL_BPS = 50; // ceil(0.5%) FUEL on claim
     /// @notice S-11e: Parameterized maintenance multiplier in bps (30_000 = 3.0x floor -> 15 Silicon + 30 FUEL / 24h).
     uint256 public maintenanceMultiplierBps = 30_000;
+    /// @notice S-11c: Cumulative extraction multiplier where vein regen reaches 0 (default 3x initial cap).
+    uint256 public veinDepletionCapFactor = 3;
+    mapping(uint256 => mapping(uint16 => uint256)) public veinCumulativeExtracted;
 
     struct FacilityDef {
         uint8 facilityType;
@@ -506,6 +509,21 @@ contract FacilityRegistry is Ownable {
         refRatePerHour = veinRegenReferenceRate(planetId, resourceId);
     }
 
+    function setVeinDepletionCapFactor(uint256 factor) external onlyOwner {
+        veinDepletionCapFactor = factor;
+    }
+
+    /// @notice S-11c: Effective vein regen bps decaying linearly with cumulative extraction until 0 (depleted).
+    function effectiveVeinRegenBps(uint256 planetId, uint16 resourceId) public view returns (uint256) {
+        uint256 baseBps = currentVeinRegenBps();
+        uint256 cap = veinCap[planetId][resourceId];
+        if (veinDepletionCapFactor == 0 || cap == 0 || baseBps == 0) return baseBps;
+        uint256 depletionCap = cap * veinDepletionCapFactor;
+        uint256 extracted = veinCumulativeExtracted[planetId][resourceId];
+        if (extracted >= depletionCap) return 0;
+        return (baseBps * (depletionCap - extracted)) / depletionCap;
+    }
+
     function getVeinRemaining(uint256 planetId, uint16 resourceId) public view returns (uint256) {
         if (veinInitialized[planetId][resourceId]) {
             uint256 stored = veinRemaining[planetId][resourceId];
@@ -513,7 +531,7 @@ contract FacilityRegistry is Ownable {
             uint256 lastBlk = veinLastUpdateBlock[planetId][resourceId];
             uint256 deltaBlocks = block.number > lastBlk ? block.number - lastBlk : 0;
             return computeRegeneratedVein(
-                stored, cap, deltaBlocks, veinRegenReferenceRate(planetId, resourceId), currentVeinRegenBps()
+                stored, cap, deltaBlocks, veinRegenReferenceRate(planetId, resourceId), effectiveVeinRegenBps(planetId, resourceId)
             );
         }
         (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);
@@ -709,6 +727,7 @@ contract FacilityRegistry is Ownable {
         actualYield = computedYield <= rem ? computedYield : rem;
         if (actualYield > 0) {
             veinRemaining[planetId][resourceId] = rem - actualYield;
+            veinCumulativeExtracted[planetId][resourceId] += actualYield;
         }
     }
 
@@ -729,6 +748,7 @@ contract FacilityRegistry is Ownable {
                 emit ClaimMaintenanceFeePaid(inst.instanceId, inst.planetId, recipient, silFee, fuelFee);
             }
             veinRemaining[inst.planetId][inst.resourceId] = rem - actualYield;
+        veinCumulativeExtracted[inst.planetId][inst.resourceId] += actualYield;
             settledAccountBalance[recipient][inst.resourceId] += actualYield;
             if (address(resourceTokens) != address(0)) {
                 resourceTokens.mint(recipient, uint256(inst.resourceId), actualYield);

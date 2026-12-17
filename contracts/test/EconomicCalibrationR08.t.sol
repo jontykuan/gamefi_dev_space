@@ -136,7 +136,7 @@ contract EconomicCalibrationR08Test is Test {
         // Roll forward 10 hours in blocks (10 * 1,800 = 18,000 blocks):
         // regen = floor(18,000 * 10 * 1,500 / 18,000,000) = 15 => 60 + 15 = 75
         vm.roll(block.number + 18_000);
-        assertEq(facilities.getVeinRemaining(outerPlanetId, 1), 75);
+        assertEq(facilities.getVeinRemaining(outerPlanetId, 1), 73); // S-11c: 13% effective regen after 40/300 extracted
 
         // Roll forward 10,000,000 blocks: strictly capped at initial cap (100), never exceeds cap
         vm.roll(block.number + 10_000_000);

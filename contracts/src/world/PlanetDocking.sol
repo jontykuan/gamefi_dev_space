@@ -64,6 +64,13 @@ contract PlanetDocking is Ownable {
         uint256 settledOvertimeSeconds;
     }
 
+    struct MiningTaxSchedule {
+        uint256 currentBps;
+        uint256 pendingBps;
+        uint64 effectiveAt;
+        bool initialized;
+    }
+
     uint256 public constant IDLE_EVICTION_AGE = 7 days;
     uint256 public constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint64 public constant ORBITAL_SAFE_IMMUNITY = 24 hours;
@@ -130,6 +137,14 @@ contract PlanetDocking is Ownable {
     uint256 public rollingBaseFeePerHour = 1e18;
     mapping(uint256 => RollingDockWindow) private _rollingWindows;
 
+    // S-11c: Planet owner custom mining tax (5%-15%), 24h timelock, locked at harvest session entry
+    uint256 public constant MIN_OWNER_MINING_TAX_BPS = 500;
+    uint256 public constant MAX_OWNER_MINING_TAX_BPS = 1_500;
+    uint256 public constant DEFAULT_OWNER_MINING_TAX_BPS = 500;
+    uint64 public constant MINING_TAX_TIMELOCK = 24 hours;
+    mapping(uint256 => MiningTaxSchedule) public planetMiningTax;
+    mapping(uint256 => uint256) public fleetLockedMiningTaxBps;
+
     error UnauthorizedFleetOwner();
     error AlreadyDocked(uint256 fleetId, uint256 planetId);
     error FleetNotDocked(uint256 fleetId);
@@ -161,6 +176,7 @@ contract PlanetDocking is Ownable {
     error OnlyPlanetOwner(address caller, uint256 planetId);
     error HarvestShipSlotsFull(uint256 planetId, uint256 usedSlots, uint256 fleetShips, uint256 slotCap);
     error NoOwnerPriorityYield(uint256 planetId);
+    error InvalidOwnerMiningTaxBps(uint256 bps);
 
     event FleetDocked(uint256 indexed planetId, uint256 indexed fleetId);
     event FleetDockedPrepaid(
@@ -178,6 +194,7 @@ contract PlanetDocking is Ownable {
         uint256 totalFeePaid
     );
     event FleetUndocked(uint256 indexed planetId, uint256 indexed fleetId);
+    event OwnerMiningTaxScheduled(uint256 indexed planetId, uint256 oldBps, uint256 newBps, uint64 effectiveAt);
     event ZombieFleetEvicted(uint256 indexed planetId, uint256 indexed evictedFleetId, address indexed by);
     event FleetEvictedToOrbitalSafeZone(
         uint256 indexed planetId, uint256 indexed evictedFleetId, address indexed by, uint64 immuneUntil
@@ -579,6 +596,41 @@ contract PlanetDocking is Ownable {
         emit TowBeaconCompletedAndUnbound(fleetId, targetPlanetId, wasBlacklisted);
     }
 
+    /// @notice S-11c: Returns currently active owner mining tax in bps (5%-15% default 5%, respects 24h timelock).
+    function getActiveOwnerMiningTaxBps(uint256 planetId) public view returns (uint256) {
+        MiningTaxSchedule memory t = planetMiningTax[planetId];
+        if (t.initialized) {
+            if (t.pendingBps > 0 && t.effectiveAt > 0 && block.timestamp >= t.effectiveAt) {
+                return t.pendingBps;
+            }
+            return t.currentBps;
+        }
+        if (address(planetInfra) != address(0)) {
+            uint256 legacyTax = planetInfra.planetTaxBps(planetId);
+            if (legacyTax > 0) return legacyTax;
+        }
+        return DEFAULT_OWNER_MINING_TAX_BPS;
+    }
+
+    /// @notice S-11c: Planet owner schedules a mining tax change (5%-15%), taking effect after 24h timelock.
+    function scheduleOwnerMiningTaxBps(uint256 planetId, uint256 newTaxBps) external {
+        if (address(planets) == address(0) || planets.ownerOf(planetId) != msg.sender) {
+            revert OnlyPlanetOwner(msg.sender, planetId);
+        }
+        if (newTaxBps < MIN_OWNER_MINING_TAX_BPS || newTaxBps > MAX_OWNER_MINING_TAX_BPS) {
+            revert InvalidOwnerMiningTaxBps(newTaxBps);
+        }
+        uint256 activeBps = getActiveOwnerMiningTaxBps(planetId);
+        uint64 eff = uint64(block.timestamp + MINING_TAX_TIMELOCK);
+        planetMiningTax[planetId] = MiningTaxSchedule({
+            currentBps: activeBps,
+            pendingBps: newTaxBps,
+            effectiveAt: eff,
+            initialized: true
+        });
+        emit OwnerMiningTaxScheduled(planetId, activeBps, newTaxBps, eff);
+    }
+
     /// @notice Starts docked staking harvest for a physically docked fleet.
     ///         When `outerStakingLimitsEnabled` is true (R-06 A+B): enforces max 1 fleet per planet per account
     ///         and global `maxDispatchedMiners` (default 3).
@@ -626,6 +678,7 @@ contract PlanetDocking is Ownable {
             lastClaimAt: nowTs,
             active: true
         });
+        fleetLockedMiningTaxBps[fleetId] = getActiveOwnerMiningTaxBps(info.dockedPlanetId);
         if (accountPlanetStakedFleet[msg.sender][info.dockedPlanetId] == 0) {
             accountPlanetStakedFleet[msg.sender][info.dockedPlanetId] = fleetId;
         }
@@ -702,7 +755,7 @@ contract PlanetDocking is Ownable {
             if (address(facilityRegistry) != address(0)) {
                 uint256 gross = facilityRegistry.consumeVeinReserve(s.planetId, resourceId, amount);
                 uint256 sysTax = (gross * SYSTEM_TAX_BPS) / BPS_DENOMINATOR;
-                uint256 ownerTaxBps = address(planetInfra) != address(0) ? planetInfra.planetTaxBps(s.planetId) : 0;
+                uint256 ownerTaxBps = fleetLockedMiningTaxBps[fleetId];
                 uint256 ownerTax = (gross * ownerTaxBps) / BPS_DENOMINATOR;
                 if (sysTax + ownerTax > gross) {
                     ownerTax = gross - sysTax;
@@ -973,6 +1026,7 @@ contract PlanetDocking is Ownable {
         if (activeDispatchedMiners[fleetOwner] > 0) {
             activeDispatchedMiners[fleetOwner] -= 1;
         }
+        delete fleetLockedMiningTaxBps[fleetId];
         delete harvestSessions[fleetId];
         emit DockedHarvestStopped(pid, fleetId);
     }

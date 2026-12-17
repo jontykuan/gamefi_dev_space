@@ -31,6 +31,10 @@ contract Exploration {
     uint256 public constant DYNAMIC_SPAWN_BASE_BPS = 3_500; // 35%
     uint256 public constant DYNAMIC_SPAWN_FLOOR_BPS = 500;  // 5%
     uint256 public constant BPS_DENOM = 10_000;
+    uint256 public constant MIN_FIRST_DISCOVERY_BONUS_BPS = 5_000; // 50%
+    uint256 public constant MAX_FIRST_DISCOVERY_BONUS_BPS = 8_000; // 80%
+    uint256 public constant DEFAULT_FIRST_DISCOVERY_BONUS_BPS = 6_500; // 65%
+    uint256 public firstDiscoveryBonusBps = DEFAULT_FIRST_DISCOVERY_BONUS_BPS;
 
     struct ExploreCommit {
         address explorer;
@@ -45,15 +49,19 @@ contract Exploration {
     mapping(uint32 => uint256) public zonePlanetCount;
     mapping(uint32 => uint256) public sectorPlanetCount;
     mapping(bytes32 => bool) public commitPaidWithBound;
+    mapping(uint256 => bool) public firstDiscoveryBonusPaid;
 
     error ChunkAlreadyExplored(bytes32 chunkId);
     error CommitNotFound(bytes32 chunkId);
     error AlreadyFinalized(bytes32 chunkId);
     error InvalidCoordHash();
     error UnauthorizedExplorer();
+    error InvalidFirstDiscoveryBonusBps(uint256 bps);
 
     event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound);
     event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId);
+    event FirstDiscoveryBonusBpsUpdated(uint256 newBps);
+    event FirstDiscoveryBonusPaid(bytes32 indexed chunkId, uint256 indexed planetId, address indexed explorer, uint256 bonusAmount);
 
     constructor(address _beacon, address _fleetState, address _fuel, address _planets, address _coordHasher) {
         beacon = IRandomnessBeacon(_beacon);
@@ -67,6 +75,20 @@ contract Exploration {
     function setCargoLedger(address _cargoLedger) external {
         if (msg.sender != admin) revert UnauthorizedExplorer();
         cargoLedger = CargoLedger(_cargoLedger);
+    }
+
+    /// @notice S-11f: Admin configures first-discovery planet mint bonus (50%-80% of EXPLORE_COST, default 65%).
+    function setFirstDiscoveryBonusBps(uint256 newBps) external {
+        if (msg.sender != admin) revert UnauthorizedExplorer();
+        if (newBps < MIN_FIRST_DISCOVERY_BONUS_BPS || newBps > MAX_FIRST_DISCOVERY_BONUS_BPS) {
+            revert InvalidFirstDiscoveryBonusBps(newBps);
+        }
+        firstDiscoveryBonusBps = newBps;
+        emit FirstDiscoveryBonusBpsUpdated(newBps);
+    }
+
+    function computeFirstDiscoveryBonus() public view returns (uint256) {
+        return (EXPLORE_COST * firstDiscoveryBonusBps) / BPS_DENOM;
     }
 
     /// @notice Deterministic 256x256x256 zone ID derived strictly from coordinates.
@@ -157,6 +179,14 @@ contract Exploration {
             uint256 reserves = 10_000 + (uint256(rand >> 16) % 90_000);
             uint8 maxScale = uint8((uint256(rand >> 32) % 3) + 1);
             planetId = planets.mintPlanet(c.explorer, c.zoneId, resourceId, reserves, maxScale);
+            if (!firstDiscoveryBonusPaid[planetId]) {
+                firstDiscoveryBonusPaid[planetId] = true;
+                uint256 bonus = computeFirstDiscoveryBonus();
+                if (bonus > 0 && fuel.minters(address(this))) {
+                    fuel.mint(c.explorer, bonus);
+                    emit FirstDiscoveryBonusPaid(chunkId, planetId, c.explorer, bonus);
+                }
+            }
         }
 
         emit ChunkExploreFinalized(chunkId, c.explorer, spawned, planetId);

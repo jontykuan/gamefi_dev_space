@@ -147,7 +147,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         uint256 sniperNet = docking.claimDockedHarvest(fSniper);
 
         // 5% system tax: 39 - 1 = 38; 13 - 0 = 13; sniper = 0
-        assertEq(aliceNet, 38);
+        assertEq(aliceNet, 37); // S-11c: 5% sys tax (1) + 5% default owner tax (1)
         assertEq(bobNet, 13);
         assertEq(sniperNet, 0);
 
@@ -157,7 +157,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         vm.prank(planetOwner);
         uint256 ownerClaimed = docking.claimOwnerPriorityYield(planetId);
         assertEq(ownerClaimed, 28);
-        assertEq(tokens.balanceOf(planetOwner, 1), 28);
+        assertEq(tokens.balanceOf(planetOwner, 1), 29); // S-11c: 28 priority + 1 owner tax
     }
 
     function test_S09e_OwnerPriorityShareAdjustableDownwardOnly() public {
@@ -233,9 +233,9 @@ contract S09e_MasterChefAndSlotsTest is Test {
         assertEq(regenBps, 1_500);
         assertEq(remAfter, 135);
 
-        // Roll 18_000 blocks (10 hours at 2s/block): regen = 10h * 20/hr * 15% = 30 -> 165
+        // Roll 18_000 blocks (10 hours at 2s/block): regen = 10h * 20/hr * 15% = 30 -> 161
         vm.roll(block.number + 18_000);
         (uint256 remRegen,,,,) = facilities.getVeinRegenStatus(planetId, 1);
-        assertEq(remRegen, 165);
+        assertEq(remRegen, 161);
     }
 }
