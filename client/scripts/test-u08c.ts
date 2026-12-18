@@ -111,7 +111,7 @@ async function main() {
     isListed: false,
   });
   assert.equal(boundDismantle.disabled, true);
-  assert.ok(boundDismantle.reasonZh.includes("首購綁定船"));
+  assert.ok(boundDismantle.reasonZh.includes("首購配給船"));
 
   // 2e. Mothball & 24h Unmothball lock
   const mothOk = guardMothballFleet({
@@ -183,7 +183,7 @@ async function main() {
     priceFuelWei: 500n * 10n ** 18n,
   });
   assert.equal(mainPm.disabled, true);
-  assert.ok(mainPm.reasonZh.includes("主星"));
+  assert.ok(mainPm.reasonZh.includes("寂靜港"));
 
   const privPm = guardPlanetMarketList({
     isConnected: true,

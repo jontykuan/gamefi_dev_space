@@ -86,59 +86,63 @@
         <div>
           <h3 style="margin-bottom:4px;">連線錢包立即啟航（零手填設定）</h3>
           <div class="tactical-hint">所有合約地址已由 <code>deployments.json</code> 自動載入；點擊右側按鈕即可連線錢包、預載 ZK SRS 並同步艦隊進度。</div>
-          <pre id="connLog" style="margin-top:8px;">尚未連線 — 點擊「連線錢包」開始</pre>
-          <pre id="srsStatus">SRS 狀態：待命（連線錢包後自動預載）</pre>
+          <pre id="connLog" style="margin-top:8px;">[系統] 尚未連線，請點擊「連線錢包」開始。</pre>
+          <pre id="srsStatus">[系統] 航行證明參數待命（連線錢包後自動預載）。</pre>
         </div>
         <button id="btnConnect" type="button" class="hero-cta">連線錢包</button>
       </div>
 
       <div class="card" id="cardTutorial" style="margin-top:14px;">
-        <h3>新手四步啟航引導（EIP-712 確定性鹽值 + WAL 防斷鏈）</h3>
+        <h3>新手四步啟航引導</h3>
         <div class="step-head">
           <span id="tutProgressText">教學進度：0 / 4（0%）</span>
-          <span id="tutSaltBadge" class="badge">Salt 狀態：EIP-712 待簽署</span>
+          <span id="tutSaltBadge" class="badge">金鑰狀態：待簽署</span>
         </div>
         <div class="progress-track"><div id="tutProgressBar" class="progress-fill"></div></div>
         <div id="tutSaltWarn" class="warn" style="display:none;">
-          偵測到深空私密座標尚未備份；EIP-712 可救回 salt 但不救深空座標，請優先停泊主星或前往「系統設定」複製加密座標快照。
+          偵測到深空私密座標尚未備份；更換裝置前請優先停泊寂靜港，或前往「系統設定」複製加密座標快照。
           <button id="btnJumpSaltBackup" type="button" class="btn-warn" style="margin-top:6px;width:auto;">前往系統設定備份快照</button>
         </div>
         <button id="btnRefreshTutorial" type="button" style="width:auto;margin-top:10px;">同步新手進度</button>
 
-        <div class="step-box">
-          <div class="step-head"><span>Step 1｜領取起始資源包（100 $FUEL）</span><span id="tutBadge1" class="badge">未檢查</span></div>
-          <div class="tactical-hint">領取綁定起始補給 100 $FUEL，作為鑄造開拓者號與首次深空探索的啟動燃料。</div>
-          <button id="btnClaimStarter" type="button">領取起始資源包（claimStarterPack）</button>
+        <div class="step-box" id="tutStep1Box">
+          <div class="step-head"><span data-i18n="tutorial.step1.title">Step 1｜領取起始補給（100 FUEL）</span><span id="tutBadge1" class="badge">未檢查</span></div>
+          <div id="tutStep1System" class="tactical-hint" data-i18n="tutorial.step1.system"></div>
+          <div id="tutStep1Monologue" class="tactical-hint" style="color:#94a3b8;font-style:italic;" data-i18n="tutorial.step1.monologue"></div>
+          <button id="btnClaimStarter" type="button" data-i18n="tutorial.step1.btn">領取起始補給</button>
         </div>
 
-        <div class="step-box">
-          <div class="step-head"><span>Step 2｜鑄造「開拓者號」NFT（消耗 20 $FUEL）</span><span id="tutBadge2" class="badge">待解鎖</span></div>
-          <div class="tactical-hint">開拓者號永久豁免報廢；預設座標已自動帶入，點擊後將觸發 EIP-712 簽名派生鹽值並寫入 WAL。</div>
+        <div class="step-box" id="tutStep2Box">
+          <div class="step-head"><span data-i18n="tutorial.step2.title">Step 2｜整備「開拓者號」（消耗 20 FUEL）</span><span id="tutBadge2" class="badge">待解鎖</span></div>
+          <div id="tutStep2System" class="tactical-hint" data-i18n="tutorial.step2.system"></div>
+          <div id="tutStep2TaxNotice" class="tactical-hint" data-i18n="tutorial.step2.taxNotice"></div>
           <details id="pioneerAdvancedCoords" class="advanced-box">
-            <summary>進階座標設定（預設已帶入：Sector 1｜16, 32, 48）</summary>
+            <summary>進階座標設定（預設已帶入：星區 1｜16, 32, 48）</summary>
             <div class="row" style="margin-top:8px;">
-              <div><label>Sector ID</label><input id="pioneerSector" type="number" value="1" /></div>
+              <div><label>星區編號</label><input id="pioneerSector" type="number" value="1" /></div>
               <div><label>X</label><input id="px" type="number" value="16" /></div>
               <div><label>Y</label><input id="py" type="number" value="32" /></div>
               <div><label>Z</label><input id="pz" type="number" value="48" /></div>
             </div>
           </details>
-          <button id="btnMintPioneer" type="button">鑄造開拓者號並建立首支艦隊（mintPioneerShip）</button>
+          <button id="btnMintPioneer" type="button" data-i18n="tutorial.step2.btn">整備開拓者號並建立首支艦隊</button>
         </div>
 
-        <div class="step-box">
-          <div class="step-head"><span>Step 3｜第一次星域探索（消耗 55 $FUEL）</span><span id="tutBadge3" class="badge">待解鎖</span></div>
-          <div class="tactical-hint">鎖定目前座標雜湊發起探索，結算後有機會發現新星球或獲返還燃料。</div>
-          <button id="btnTutGoExplore" type="button" disabled>帶入首支艦隊座標並前往雷達探索</button>
+        <div class="step-box" id="tutStep3Box">
+          <div class="step-head"><span data-i18n="tutorial.step3.title">Step 3｜第一次星域探索（消耗 55 FUEL）</span><span id="tutBadge3" class="badge">待解鎖</span></div>
+          <div id="tutStep3System" class="tactical-hint"></div>
+          <button id="btnTutGoExplore" type="button" disabled data-i18n="tutorial.step3.btn">帶入首支艦隊座標並前往雷達探索</button>
         </div>
 
-        <div class="step-box">
-          <div class="step-head"><span>Step 4｜第一次進入隱匿／雷達回應</span><span id="tutBadge4" class="badge">待解鎖</span></div>
-          <div class="tactical-hint">進入隱匿狀態隱藏座標，並以 EIP-712 派生鹽值回應重力波雷達掃描。</div>
-          <button id="btnEnterStealth" type="button">進入隱匿並註冊雷達清單（registerStealth）</button>
+        <div class="step-box" id="tutStep4Box">
+          <div class="step-head"><span data-i18n="tutorial.step4.title">Step 4｜進入靜默模式與深空航行</span><span id="tutBadge4" class="badge">待解鎖</span></div>
+          <div id="tutStep4System" class="tactical-hint"></div>
+          <div id="tutStep4Copilot" class="tactical-hint"></div>
+          <div id="tutStep4PlainEffect" class="tactical-hint" style="color:#94a3b8;"></div>
+          <button id="btnEnterStealth" type="button" data-i18n="tutorial.step4.btn">進入靜默模式並註冊雷達清單</button>
         </div>
 
-        <pre id="tutorialLog">連線錢包後點擊「同步新手進度」即可查看各步驟狀態</pre>
+        <pre id="tutorialLog">[系統] 連線錢包後點擊「同步新手進度」即可查看各步驟狀態。</pre>
       </div>
     </section>
 
@@ -146,31 +150,31 @@
     <section id="tab-economy" class="u08-panel">
       <div class="grid">
         <div class="card" id="cardMainPoolOps">
-          <h3>主星停泊・主池領取・新手軌道進度</h3>
+          <h3>寂靜港停泊・主池領取・新手軌道進度</h3>
           <div class="row">
             <div><label>操作艦隊 Fleet ID</label><input id="econFleetId" type="number" value="1" /></div>
             <div><button id="btnSyncEconomy" type="button">同步經濟與軌道進度</button></div>
           </div>
           <div class="sub-panel">
             <div class="sub-panel-title">
-              <span id="newbieOrbitText">新手軌道：免佔泊位前 14 天／800 $FUEL 額度（待同步）</span>
+              <span id="newbieOrbitText">新手軌道：免佔泊位前 14 天／800 FUEL 額度（待同步）</span>
               <span id="newbieOrbitBadge" class="badge active">新手軌道</span>
             </div>
             <div class="progress-track"><div id="newbieOrbitBar" class="progress-fill" style="width:0%;"></div></div>
             <div id="newbieOrbitWarn" class="warn" style="display:none;"></div>
             <div id="splitFuelSummary" class="tactical-hint" style="margin-top:6px;">
-              綁定餘額：-- $FUEL｜可交易餘額：-- $FUEL（優先扣綁定燃料）
+              配給餘額：-- FUEL｜可交易餘額：-- FUEL（優先扣配給燃料）
             </div>
           </div>
           <div class="row" style="margin-top:8px;">
-            <button id="btnDockMainPlanet" type="button" class="btn-ok">停泊主星（Planet #1）</button>
+            <button id="btnDockMainPlanet" type="button" class="btn-ok">停泊寂靜港</button>
             <button id="btnStartMainPool" type="button">開始主池採礦</button>
           </div>
           <div class="row">
-            <button id="btnClaimMainPool" type="button" class="btn-ok">領取主池產出（$FUEL + 礦物）</button>
+            <button id="btnClaimMainPool" type="button" class="btn-ok">領取主池產出（FUEL + 礦物）</button>
             <button id="btnStopMainPool" type="button" class="btn-warn">停止主池採礦</button>
           </div>
-          <pre id="economyLog">連線錢包後可執行：停泊主星 → 開始／領取主池 → 一鍵卸貨 → REC 精煉。</pre>
+          <pre id="economyLog">[系統] 連線錢包後可執行：停泊寂靜港 → 開始／領取主池 → 一鍵卸貨 → 配方精煉。</pre>
         </div>
 
         <div class="card" id="cardUnloadRefine">
@@ -178,7 +182,7 @@
           <div class="sub-panel">
             <div class="sub-panel-title"><span>艦隊貨艙一鍵卸貨至錢包（停泊星球限定）</span></div>
             <div class="row">
-              <div><label>資源 ID（1 矽鐵 / 2 碳 / 3 晶體）</label><input id="unloadResourceId" type="number" value="1" /></div>
+              <div><label>卸貨資源</label><select id="unloadResourceId"><option value="1">矽鐵</option><option value="2">振晶</option><option value="3">精華</option><option value="4">海克斯鋼</option></select></div>
               <div><label>卸貨數量</label><input id="unloadAmount" type="number" value="10" /></div>
             </div>
             <button id="btnOneClickUnload" type="button" class="btn-ok">一鍵卸貨至錢包（unloadCargo）</button>
@@ -188,10 +192,10 @@
             <div class="sub-panel-title"><span>配方精煉引擎（REC-01～04）</span></div>
             <label>選擇配方</label>
             <select id="recRecipeSelect">
-              <option value="1">REC-01｜基礎礦石精煉（0 $FUEL）</option>
-              <option value="2">REC-02｜高純矽鐵合成（0 $FUEL）</option>
-              <option value="3">REC-03｜結構合金加工（0 $FUEL）</option>
-              <option value="4">REC-04｜原液轉 $FUEL（需中子離心廠，燒 15% 矽鐵）</option>
+              <option value="1">REC-01｜基礎礦石精煉（0 FUEL）</option>
+              <option value="2">REC-02｜高純矽鐵合成（0 FUEL）</option>
+              <option value="3">REC-03｜結構合金加工（0 FUEL）</option>
+              <option value="4">REC-04｜原液轉 FUEL（需中子離心廠，燒 15% 矽鐵）</option>
             </select>
             <div class="row">
               <div><label>批次／原液投入量</label><input id="recBatchCount" type="number" value="10" /></div>
@@ -211,7 +215,7 @@
             <button id="btnStartOuterHarvest" type="button" class="btn-ok">開始外星停泊採集</button>
             <button id="btnClaimOuterHarvest" type="button">領取外星採集產出</button>
           </div>
-          <pre id="outerHarvestLog">停泊於公開外星後即可開始採集。</pre>
+          <pre id="outerHarvestLog">[系統] 停泊於公開星球後即可開始採集。</pre>
         </div>
       </div>
     </section>
@@ -238,14 +242,14 @@
           </div>
         </div>
         <div id="quickFlightBar" class="sub-panel" style="margin-top:8px;">
-          <div id="qfEstimateDisplay" class="tactical-hint">點擊上方雷達選點以即時試算航距、時間、$FUEL 與三軸代幣消耗。</div>
+          <div id="qfEstimateDisplay" class="tactical-hint">點擊上方雷達選點以即時試算航距、時間、FUEL 與三軸代幣消耗。</div>
           <div id="qfDisabledReason" class="disabled-reason"></div>
-          <button id="btnQuickZkLaunch" type="button" class="btn-ok">EIP-712 + WAL + ZK 快捷出航</button>
+          <button id="btnQuickZkLaunch" type="button" class="btn-ok">快捷出航鎖定座標</button>
         </div>
       </div>
       <div class="grid">
         <div class="card">
-          <h3>雷達回應 MoveCircuit（EIP-712 派生鹽值 + WAL + UltraHonk）</h3>
+          <h3>雷達訊號回應（零知識航行證明）</h3>
           <div class="row">
             <div><label>Fleet ID</label><input id="fleetId" type="number" value="1" /></div>
             <div><label>Ping ID</label><input id="pingId" type="number" value="1" /></div>
@@ -260,21 +264,21 @@
           </div>
           <input id="osalt" placeholder="oldSalt（自動載入或由 EIP-712 還原）" />
 
-          <label>新私有座標 (newX, newY, newZ)（新鹽值強制由 EIP-712 + WAL 派生）</label>
+          <label>新私有座標 (newX, newY, newZ)</label>
           <div class="row">
             <input id="nx" type="number" placeholder="newX" />
             <input id="ny" type="number" placeholder="newY" />
             <input id="nz" type="number" placeholder="newZ" />
           </div>
           <input id="nsalt" placeholder="由 EIP-712 自動派生（無須手填）" readonly />
-          <div class="warn">移動與回應 Ping 強制使用 EIP-712 確定性派生鹽值並先寫入 Pending WAL，杜絕重整遺失。</div>
+          <div class="warn">移動與回應雷達訊號會自動透過確定性金鑰簽名保護座標並安全保存紀錄。</div>
 
-          <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法產生真實 ZK proof">回應 Ping（EIP-712 派生 → WAL → 產證送出）</button>
-          <pre id="proveLog">待命...</pre>
+          <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法產生真實 ZK proof">回應雷達訊號（產證送出）</button>
+          <pre id="proveLog">[系統] 雷達回應模組待命。</pre>
         </div>
 
         <div class="card" id="cardExplore">
-          <h3>星域探索（coordHash 鎖死座標 + drand Quicknet 即時結算）</h3>
+          <h3>星域探索（座標鎖定與隨機數信標結算）</h3>
           <div class="row">
             <div><label>Fleet ID</label><input id="exploreFleetId" type="number" value="1" /></div>
             <div><label>X</label><input id="ex" type="number" placeholder="x" /></div>
@@ -283,8 +287,8 @@
           </div>
           <label>Salt（自動帶入 EIP-712 派生鹽值）</label>
           <input id="esalt" placeholder="salt" />
-          <button id="btnExplore" type="button">探索並自動等待 drand 結算（exploreChunk → finalizeExplore）</button>
-          <pre id="exploreLog">待命...</pre>
+          <button id="btnExplore" type="button">探索並等待隨機數結算</button>
+          <pre id="exploreLog">[系統] 星域探索模組待命。</pre>
         </div>
 
         <div class="card">
@@ -302,7 +306,7 @@
             <input id="calcTz" type="number" value="0" />
           </div>
           <button id="btnCalcMove" type="button">計算三軸代幣銷毀與預估航行時間</button>
-          <pre id="calcLog">點擊計算（100 單位 = 600 秒 / 5.00 $FUEL / 1.00 軸代幣）</pre>
+          <pre id="calcLog">[系統] 點擊計算（100 單位 = 600 秒 / 5.00 FUEL / 1.00 軸代幣）。</pre>
         </div>
       </div>
     </section>
@@ -317,12 +321,12 @@
             <div>
               <label>目標模式</label>
               <select id="indTargetPublic">
-                <option value="true" data-i18n="ui.planet.visibilityPublicOpt">公開星球（開放停泊／區域訂單簿／星球市場）</option>
+                <option value="true" data-i18n="ui.planet.visibilityPublicOpt">公開星球（開放停泊／物資市場／星球市場）</option>
                 <option value="false" data-i18n="ui.planet.visibilityHiddenOpt">隱藏星球（自留座標／不列入公開市場）</option>
               </select>
             </div>
           </div>
-          <div class="tactical-hint">公開後將列入 GameLens 並開放外來艦停泊與區域掛單；掛單中禁止切回隱密。</div>
+          <div class="tactical-hint">公開後將開放外來艦停泊與物資市場掛單；掛單中禁止切回隱藏星球。</div>
           <button id="btnTogglePlanetPublic" type="button">切換星球公開狀態（setPlanetCoordsPublic）</button>
           <div id="reasonTogglePlanetPublic" class="disabled-reason"></div>
         </div>
@@ -356,16 +360,16 @@
           </div>
           <button id="btnShipyardBuildShip" type="button">於船廠量產造船（buildShipAtShipyard）</button>
           <div id="reasonBuildShip" class="disabled-reason"></div>
-          <pre id="industryLog">船廠與設施待命（連線錢包後自動檢查所有權與材料條件）。</pre>
+          <pre id="industryLog">[系統] 船廠與設施待命（連線錢包後自動檢查所有權與材料條件）。</pre>
         </div>
 
         <div class="card" id="cardDismantleMothball">
           <h3 data-i18n="ui.shipyard.dismantleAndMothballTitle">拆船回收（&lt;65% 防套利上限）&amp; 停機封存（24h 鎖定）</h3>
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>船廠拆解回收（礦物 10% 銷毀 + $FUEL 拆船稅歸星主）</span></div>
+            <div class="sub-panel-title"><span>船廠拆解回收（礦物 10% 銷毀 + FUEL 拆船稅歸星主）</span></div>
             <div class="row">
               <div><label>艦隊 ID</label><input id="dismantleFleetId" type="number" value="1" /></div>
-              <div><label>船艦 unitId</label><input id="dismantleUnitId" type="number" value="1" /></div>
+              <div><label>艦船編號</label><input id="dismantleUnitId" type="number" value="1" /></div>
             </div>
             <button id="btnDismantleShip" type="button" class="btn-warn">拆解船艦（dismantleShip）</button>
             <div id="reasonDismantleShip" class="disabled-reason"></div>
@@ -374,15 +378,15 @@
           <div class="sub-panel">
             <div class="sub-panel-title"><span data-i18n="ui.shipyard.mothballSubtitle">停機封存（免累進維護費・最少鎖定 24 小時）</span></div>
             <div class="row">
-              <div><label>封存艦隊 ID</label><input id="mothballFleetId" type="number" value="1" /></div>
+              <div><label>停機封存目標艦隊 ID</label><input id="mothballFleetId" type="number" value="1" /></div>
             </div>
             <div class="row">
               <div>
-                <button id="btnMothballFleet" type="button">封存艦隊（mothballFleet）</button>
+                <button id="btnMothballFleet" type="button">停機封存</button>
                 <div id="reasonMothballFleet" class="disabled-reason"></div>
               </div>
               <div>
-                <button id="btnUnmothballFleet" type="button" class="btn-ok">解封艦隊（unmothballFleet）</button>
+                <button id="btnUnmothballFleet" type="button" class="btn-ok">解除停機封存</button>
                 <div id="reasonUnmothballFleet" class="disabled-reason"></div>
               </div>
             </div>
@@ -395,17 +399,17 @@
     <section id="tab-markets" class="u08-panel">
       <div class="grid">
         <div class="card">
-          <h3>資源市場掛單與星球基建引導（Lv.0 防呆）</h3>
+          <h3>物資市場掛單與星球基建引導（Lv.0 防呆）</h3>
           <div class="row">
             <div><label>Planet ID</label><input id="marketPlanetId" type="number" value="1" /></div>
-            <div><label>Resource ID (1–8)</label><input id="orderResourceId" type="number" value="1" /></div>
+            <div><label>掛單資源</label><select id="orderResourceId"><option value="1">矽鐵</option><option value="2">振晶</option><option value="3">精華</option><option value="4">海克斯鋼</option></select></div>
           </div>
           <button id="btnCheckInfra" type="button">檢查星球基建等級與今日配額</button>
           <div id="infraGuide" class="warn" style="display:none;"></div>
           <button id="btnUpgradeInfra" type="button" class="btn-warn" style="display:none;">一鍵升級星球基建至 Lv.1（setInfraLevel）</button>
           <div class="row">
             <div><label>掛單數量 (Amount)</label><input id="orderAmount" type="number" value="10" /></div>
-            <div><label>單價 ($FUEL)</label><input id="orderPriceFuel" value="1" /></div>
+            <div><label>單價 (FUEL)</label><input id="orderPriceFuel" value="1" /></div>
           </div>
           <label>有效區塊數（目前區塊 + offset）</label>
           <input id="orderExpiryOffset" type="number" value="200" />
@@ -427,15 +431,15 @@
               </div>
             </div>
           </div>
-          <pre id="marketLog">請先點擊「檢查星球基建等級與今日配額」</pre>
+          <pre id="marketLog">[系統] 請先點擊「檢查星球基建等級與今日配額」。</pre>
         </div>
 
         <div class="card" id="cardShipMarket">
-          <h3>船艦二級市場（全體低稅 2–5%・unitId 唯一鎖定）</h3>
+          <h3>船艦二級市場（全體低稅 2–5%・艦船編號唯一鎖定）</h3>
           <div class="row">
             <div><label>艦隊 ID</label><input id="shipListFleetId" type="number" value="1" /></div>
-            <div><label>船艦 unitId</label><input id="shipListUnitId" type="number" value="1" /></div>
-            <div><label>掛單售價 ($FUEL)</label><input id="shipListPriceFuel" value="50" /></div>
+            <div><label>艦船編號</label><input id="shipListUnitId" type="number" value="1" /></div>
+            <div><label>掛單售價 (FUEL)</label><input id="shipListPriceFuel" value="50" /></div>
           </div>
           <button id="btnListShip" type="button">掛單出售船艦（listShip）</button>
           <div id="reasonListShip" class="disabled-reason"></div>
@@ -453,14 +457,14 @@
               <button id="btnCancelShipListing" type="button" class="btn-warn">撤銷船艦掛單</button>
             </div>
           </div>
-          <pre id="shipMarketLog">首購綁定船與報廢船禁止掛單；成交後 repairCount 隨 unitId 過戶。</pre>
+          <pre id="shipMarketLog">[系統] 首購配給船與報廢船禁止掛單；成交後維修紀錄隨艦船編號過戶。</pre>
         </div>
 
         <div class="card" id="cardPlanetMarket">
           <h3 data-i18n="ui.market.planetMarketTitle">星球市場非託管掛單（限公開星球・2% FUEL 燃燒）</h3>
           <div class="row">
             <div><label>星球 Planet ID</label><input id="pmPlanetId" type="number" value="2" /></div>
-            <div><label>掛單售價 ($FUEL)</label><input id="pmPriceFuel" value="500" /></div>
+            <div><label>掛單售價 (FUEL)</label><input id="pmPriceFuel" value="500" /></div>
           </div>
           <button id="btnListPlanet" type="button">授權並掛單星球（approve → listPlanet）</button>
           <div id="reasonListPlanet" class="disabled-reason"></div>
@@ -475,16 +479,16 @@
               <div id="reasonBuyPlanet" class="disabled-reason"></div>
             </div>
             <div><button id="btnCancelPlanetListing" type="button" class="btn-warn">撤單（cancelPlanetListing）</button></div>
-            <div><button id="btnPrunePlanetListing" type="button">清理殭屍單（pruneListing）</button></div>
+            <div><button id="btnPrunePlanetListing" type="button">廢棄單退回</button></div>
           </div>
-          <pre id="planetMarketLog" data-i18n="ui.market.planetMarketReady">非託管掛單（所有權不變）；寂靜港主星與隱藏星球禁止掛單，失效單可執行廢棄單退回。</pre>
+          <pre id="planetMarketLog" data-i18n="ui.market.planetMarketReady">[系統] 非託管掛單（所有權不變）；寂靜港與隱藏星球禁止掛單，失效單可執行廢棄單退回。</pre>
         </div>
 
         <div class="card" id="cardDeedMarket">
           <h3 data-i18n="ui.market.charterMarketTitle">星球開發特許狀二級市場（2% FUEL 燃燒）</h3>
           <div class="row">
             <div><label data-i18n="ui.market.charterTokenLabel">星球開發特許狀編號</label><input id="deedTokenId" type="number" value="1" /></div>
-            <div><label>掛單售價 ($FUEL)</label><input id="deedPriceFuel" value="1000" /></div>
+            <div><label>掛單售價 (FUEL)</label><input id="deedPriceFuel" value="1000" /></div>
           </div>
           <button id="btnListDeed" type="button" data-i18n="ui.market.charterListBtn">核准並掛單星球開發特許狀</button>
           <div class="row">
@@ -495,19 +499,19 @@
             <button id="btnBuyDeed" type="button" class="btn-ok" data-i18n="ui.market.charterBuyBtn">吃單買入</button>
             <button id="btnCancelDeed" type="button" class="btn-warn" data-i18n="ui.market.charterCancelBtn">撤銷掛單</button>
           </div>
-          <pre id="deedMarketLog" data-i18n="ui.market.charterReady">星球開發特許狀二級市場待命。</pre>
+          <pre id="deedMarketLog" data-i18n="ui.market.charterReady">[系統] 星球開發特許狀二級市場待命。</pre>
         </div>
 
         <div class="card" id="cardEscrow">
-          <h3>PaymentEscrow 獨立結算單（停泊釋放 / 逾期退款）</h3>
+          <h3>遠程結算（僅驗到港，不驗履約）</h3>
           <label>收款方地址（Payee）</label>
           <input id="escrowPayee" placeholder="0x..." />
           <div class="row">
             <div><label>目標星球 ID</label><input id="escrowTargetPlanet" type="number" value="1" /></div>
-            <div><label>託管金額 ($FUEL)</label><input id="escrowAmountFuel" value="100" /></div>
+            <div><label>託管金額 (FUEL)</label><input id="escrowAmountFuel" value="100" /></div>
             <div><label>期限（秒數）</label><input id="escrowDeadlineSec" type="number" value="3600" /></div>
           </div>
-          <button id="btnCreateEscrow" type="button">核准 $FUEL 並建立結算單（createEscrow）</button>
+          <button id="btnCreateEscrow" type="button">核准 FUEL 並建立遠程結算單</button>
           <div class="row">
             <div><label>Escrow ID</label><input id="escrowIdInput" type="number" value="1" /></div>
             <div><label>收款方停泊艦隊 ID</label><input id="escrowPayeeFleetId" type="number" value="1" /></div>
@@ -517,7 +521,7 @@
             <button id="btnReleaseEscrow" type="button" class="btn-ok">停泊目標星釋放</button>
             <button id="btnRefundEscrow" type="button" class="btn-warn">逾期退款</button>
           </div>
-          <pre id="escrowLog">PaymentEscrow 待命。</pre>
+          <pre id="escrowLog">[系統] 遠程結算模組待命。</pre>
         </div>
       </div>
     </section>
@@ -554,7 +558,7 @@
         <div class="card" id="cardSaltVault">
           <h3>EIP-712 鹽值還原、加密座標快照與 Pending WAL</h3>
           <div class="warn">
-            安全邊界：EIP-712 固定網域可於無痕／新瀏覽器重簽還原 salt，無法救回深空座標；換裝置前請停泊主星或複製 Base64 加密座標快照。
+            安全邊界：EIP-712 固定網域可於無痕／新瀏覽器重簽還原鹽值，無法救回深空座標；換裝置前請停泊寂靜港或複製 Base64 加密座標快照。
           </div>
           <div class="row" style="margin-top:8px;">
             <div><label>還原 Fleet ID</label><input id="recoverFleetId" type="number" value="1" /></div>
@@ -615,6 +619,12 @@
             <div class="sub-panel-title"><span>艦隊耐久總覽</span><button id="btnLensDurability" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button></div>
             <pre id="lensDurabilityLog">待查詢...</pre>
           </div>
+        </div>
+
+        <div class="card" id="cardSystemDebug">
+          <h3>系統除錯區（交易雜湊 / 技術遙測）</h3>
+          <div class="tactical-hint">所有鏈上交易雜湊、座標雜湊、待確認紀錄與零知識產證遙測皆分流至此，不干擾玩家艦橋日誌。</div>
+          <pre id="systemDebugLog">系統除錯紀錄待命...</pre>
         </div>
       </div>
     </section>

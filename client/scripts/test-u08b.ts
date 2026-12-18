@@ -21,11 +21,11 @@ class MemoryStorage {
 }
 
 async function main() {
-  // 1. $FUEL formatUnits / parseUnits strict round-trip & raw wei rejection
-  assert.equal(formatFuel(100n * 10n ** 18n), "100 $FUEL");
-  assert.equal(formatFuel(12_500_000_000_000_000_000n), "12.5 $FUEL");
+  // 1. FUEL formatUnits / parseUnits strict round-trip & raw wei rejection
+  assert.equal(formatFuel(100n * 10n ** 18n), "100 FUEL");
+  assert.equal(formatFuel(12_500_000_000_000_000_000n), "12.5 FUEL");
   assert.equal(parseFuel("100"), 100n * 10n ** 18n);
-  assert.equal(parseFuel("12.5 $FUEL"), 12_500_000_000_000_000_000n);
+  assert.equal(parseFuel("12.5 FUEL"), 12_500_000_000_000_000_000n);
   assert.throws(() => parseFuel("100000000000000000000"), /禁止輸入原始最小單位數值/);
 
   // 2. HTML audit: zero raw wei labels/inputs, real DOM buttons for Economy + Radar Quick-Flight
@@ -122,9 +122,9 @@ async function main() {
   assert.equal(result.fleetId, 1n);
   assert.equal(result.walConfirmedCount, 2);
   assert.equal(result.flightEst.distance, 100);
-  assert.equal(result.flightEst.fuelDisplay, "5 $FUEL");
+  assert.equal(result.flightEst.fuelDisplay, "5 FUEL");
 
-  console.log("U-08b PASS: Economy Main Loop DOM, Radar Quick-Flight + ZK Launch, $FUEL formatUnits/parseUnits (zero wei), and unbroken new-account journey verified.");
+  console.log("U-08b PASS: Economy Main Loop DOM, Radar Quick-Flight + ZK Launch, FUEL formatUnits/parseUnits (zero wei), and unbroken new-account journey verified.");
 }
 
 main().catch((e) => {

@@ -1,4 +1,14 @@
-import { t, formatCopilotNotice, formatPlaintextExposureNotice, formatTutorialStep4 } from "../src/s16/strings.js";
+import {
+  t,
+  formatCopilotNotice,
+  formatSystemNotice,
+  formatPlaintextExposureNotice,
+  formatRollingWindowNotice,
+  formatTutorialStep3,
+  formatTutorialStep4,
+  formatResourceName,
+  computeNewbieOrbitRemainingHours,
+} from "../src/s16/strings.js";
 import {
   guardCoordVisibilityToggle,
   guardShipyardBuildOrUpgrade,
@@ -173,12 +183,12 @@ export const PRESETS = {
 const ERROR_TRANSLATIONS = [
   { sig: "DailyCargoQuotaExceeded(uint256,address,uint256,uint256)", msg: "每日貨物配額不足：該星球目前基建等級配額已滿（Lv.0 配額為 0），請先請星球主升級基建。" },
   { sig: "UnauthorizedPlanetOwner()", msg: "只有星球 NFT 擁有者可調整基建等級或稅率。" },
-  { sig: "BlacklistedByPlanet(uint256,address)", msg: "此地址已被該星球列入黑名單，無法於此市場掛單。" },
+  { sig: "BlacklistedByPlanet(uint256,address)", msg: "此地址已被該星球列入封鎖名單，無法於此市場掛單。" },
   { sig: "InvalidOrderParams()", msg: "掛單參數無效（數量、單價須大於 0 且到期區塊須高於目前區塊）。" },
   { sig: "InsufficientOrderAmount(uint256,uint256)", msg: "吃單數量超過掛單剩餘數量。" },
   { sig: "BuyerTaxExceedsMax(uint16,uint16)", msg: "星球買方稅率高於你設定的上限。" },
   { sig: "ChunkAlreadyExplored(bytes32)", msg: "此座標區塊（Chunk）已被探索過，請移動至其他座標。" },
-  { sig: "InvalidCoordHash()", msg: "輸入座標與 salt 雜湊與鏈上艦隊 coordHash 不一致。" },
+  { sig: "InvalidCoordHash()", msg: "輸入座標與鹽值驗證與鏈上艦隊位置不一致。" },
   { sig: "RoundInFuture(uint64)", msg: "drand 隨機數輪次尚未到達，請稍候再試。" },
   { sig: "AlreadyFinalized(bytes32)", msg: "此探索已結算完成。" },
   { sig: "StarterPackAlreadyClaimed(address)", msg: "此地址已領取過新手起始資源包（一地址終身限領一次）。" },
@@ -197,8 +207,8 @@ const ERROR_TRANSLATIONS = [
   { sig: "DeadlineNotReached(uint64,uint64)", msg: "尚未到達結算單逾期 deadline，付款方尚無法退款。" },
   { sig: "OnlyPayerCanRefund(address,address)", msg: "只有結算單付款方可執行逾期退款。" },
   { sig: "UnauthorizedPayeeFleet(address,address)", msg: "指定艦隊並非收款方所有，無法以此艦隊領取結算單。" },
-  { sig: "DeepSpaceTradeForbiddenInMainSector(uint32)", msg: "主星星域禁止深空點對點交易，請改用市場掛單。" },
-  { sig: "CargoTransferForbiddenInMainSector(uint32)", msg: "主星星域禁止艦隊間直接貨艙轉帳。" },
+  { sig: "DeepSpaceTradeForbiddenInMainSector(uint32)", msg: "寂靜港星域禁止深空點對點交易，請改用物資市場掛單。" },
+  { sig: "CargoTransferForbiddenInMainSector(uint32)", msg: "寂靜港星域禁止艦隊間直接貨艙轉帳。" },
   { sig: "CentrifugeFacilityRequired(uint256)", msg: "REC-04 原液轉 FUEL 限於建有中子離心廠的星球執行。" },
   { sig: "HarvestShipSlotsFull(uint256,uint256,uint256,uint256)", msg: "該星球艦數採集槽已滿，無法新增採集艦隊。" },
 ];
@@ -209,14 +219,17 @@ export function translateContractError(err) {
     const name = item.sig.split("(")[0];
     const selector = keccak256(toHex(item.sig)).slice(0, 10).toLowerCase();
     if (raw.includes(name) || raw.toLowerCase().includes(selector)) {
-      return `${item.msg}（原始訊息：${raw}）`;
+      debugLog("contract-error", { selector, raw });
+      return item.msg;
     }
   }
   if (raw.toLowerCase().includes("insufficient allowance")) {
-    return `授權額度不足，請先核准代幣花費。（原始訊息：${raw}）`;
+    debugLog("contract-error", { raw });
+    return "授權額度不足，請先核准代幣花費。";
   }
   if (raw.toLowerCase().includes("insufficient balance")) {
-    return `餘額不足，無法完成交易。（原始訊息：${raw}）`;
+    debugLog("contract-error", { raw });
+    return "餘額不足，無法完成交易。";
   }
   return raw;
 }
@@ -232,6 +245,66 @@ let proofReqCounter = 0;
 
 function el(id) {
   return document.getElementById(id);
+}
+
+const DEBUG_LOG_RING = [];
+function debugLog(category, payload) {
+  const ts = new Date().toISOString();
+  try {
+    console.debug("[lastmoor-debug]", category, payload);
+  } catch {}
+  const line = `[${ts}] [${category}] ${typeof payload === "string" ? payload : JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString() : v))}`;
+  DEBUG_LOG_RING.push(line);
+  if (DEBUG_LOG_RING.length > 40) DEBUG_LOG_RING.shift();
+  const box = el("systemDebugLog");
+  if (box) box.textContent = DEBUG_LOG_RING.join("\n");
+}
+
+function playerLog(target, lines) {
+  const node = typeof target === "string" ? el(target) : target;
+  if (!node) return;
+  const list = Array.isArray(lines) ? lines : [lines];
+  const sysPrefix = t("prefix.system");
+  const copPrefix = t("prefix.copilot");
+  const normalized = list
+    .filter((s) => Boolean(s && String(s).trim()))
+    .map((s) => {
+      const str = String(s).trim();
+      if (str.startsWith(sysPrefix) || str.startsWith(copPrefix)) return str;
+      return `${sysPrefix} ${str}`;
+    });
+  node.textContent = normalized.join("\n");
+}
+
+// Plaintext exposure A-H routing ([輔助駕駛])
+export const EXPOSURE_ACTION_CODES = ["A", "B", "C", "D", "E", "F", "G", "H"];
+export function notifyExposureAction(code, logTarget) {
+  const notice = formatPlaintextExposureNotice(code);
+  if (logTarget) playerLog(logTarget, notice);
+  debugLog("plaintext-exposure", { code, notice });
+  return notice;
+}
+
+const DEFAULT_NEWBIE_ORBIT_SECONDS = 14 * 24 * 3600;
+let newbieOrbitRemainingSeconds = DEFAULT_NEWBIE_ORBIT_SECONDS;
+
+function renderTutorialNarrative(remainingSec = newbieOrbitRemainingSeconds) {
+  newbieOrbitRemainingSeconds = remainingSec;
+  if (el("tutStep1System")) el("tutStep1System").textContent = t("tutorial.step1.system");
+  if (el("tutStep1Monologue")) el("tutStep1Monologue").textContent = t("tutorial.step1.monologue");
+  if (el("tutStep2System")) el("tutStep2System").textContent = t("tutorial.step2.system");
+  if (el("tutStep2TaxNotice")) el("tutStep2TaxNotice").textContent = t("tutorial.step2.taxNotice");
+  if (el("tutStep3System")) el("tutStep3System").textContent = formatTutorialStep3(remainingSec);
+  const step4 = formatTutorialStep4();
+  if (el("tutStep4System")) el("tutStep4System").textContent = step4.system;
+  if (el("tutStep4Copilot")) el("tutStep4Copilot").textContent = step4.copilot;
+  if (el("tutStep4PlainEffect")) el("tutStep4PlainEffect").textContent = step4.plainEffect;
+}
+
+function formatNextRollingWindowTime(baseMs = Date.now()) {
+  const nextReset = new Date(baseMs + 72 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${nextReset.getFullYear()}-${pad(nextReset.getMonth() + 1)}-${pad(nextReset.getDate())} ${pad(nextReset.getHours())}:${pad(nextReset.getMinutes())}`;
 }
 
 function setSrsStatus(ready, loading, text) {
@@ -541,13 +614,15 @@ el("btnConnect").onclick = async () => {
         : "唯讀模式";
       el("walletStatusBadge").className = "badge done";
     }
-    el("connLog").textContent = `已連線 | ${activeDeployment?.name ?? "Chain"} (${activeChainId}) | Block=${parseInt(blockNum, 16)} | Account=${activeAccount ?? "(唯讀)"}`;
+    debugLog("connect", { network: activeDeployment?.name, chainId: activeChainId, blockNumber: parseInt(blockNum, 16), account: activeAccount });
+    playerLog("connLog", t("copilot.connected", { network: activeDeployment?.name ?? "Base Sepolia", blockNumber: parseInt(blockNum, 16) }));
     hydrateLocalFleetFields();
     refreshSaltBackupUi();
     refreshTutorialProgress().catch(() => {});
     startSrsPreload();
   } catch (err) {
-    el("connLog").textContent = "連線失敗: " + translateContractError(err);
+    debugLog("connect-error", String(err));
+    playerLog("connLog", t("error.connectFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -560,34 +635,35 @@ el("btnSyncFleet").onclick = async () => {
     const pingId = BigInt(el("pingId").value.trim());
     const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     hydrateLocalFleetFields();
-    log.textContent = JSON.stringify(
-      {
-        fleetId: fleetId.toString(),
-        owner: fleetInfo.owner,
-        state: Number(fleetInfo.state),
-        sectorId: Number(fleetInfo.sectorId),
-        moveNonce: fleetInfo.moveNonce.toString(),
-        lastActionAt: fleetInfo.lastActionAt.toString(),
-        coordHash: fleetInfo.coordHash,
-        ping: {
-          pingId: pingId.toString(),
-          targetFleetId: ping.targetFleetId.toString(),
-          deadline: ping.deadline.toString(),
-          resolved: ping.resolved,
-        },
+    debugLog("sync-fleet", {
+      fleetId: fleetId.toString(),
+      owner: fleetInfo.owner,
+      state: Number(fleetInfo.state),
+      sectorId: Number(fleetInfo.sectorId),
+      moveNonce: fleetInfo.moveNonce.toString(),
+      lastActionAt: fleetInfo.lastActionAt.toString(),
+      coordHash: fleetInfo.coordHash,
+      ping: {
+        pingId: pingId.toString(),
+        targetFleetId: ping.targetFleetId.toString(),
+        deadline: ping.deadline.toString(),
+        resolved: ping.resolved,
       },
-      null,
-      2
-    );
+    });
+    playerLog(log, [
+      formatPlaintextExposureNotice("C"),
+      t("copilot.pingSynced", { fleetId: fleetId.toString(), pingId: pingId.toString() }),
+    ]);
   } catch (err) {
-    log.textContent = "讀取鏈上狀態失敗: " + translateContractError(err);
+    debugLog("sync-fleet-error", String(err));
+    playerLog(log, t("error.syncFleetFailed", { reason: translateContractError(err) }));
   }
 };
 
 el("btnProve").onclick = async () => {
   const log = el("proveLog");
   if (!srsReady) {
-    log.textContent = "無法產證：SRS 尚未預載完成，請先連線錢包/RPC 並等待 SRS 就緒。";
+    playerLog(log, t("error.srsNotReady"));
     return;
   }
 
@@ -627,10 +703,10 @@ el("btnProve").onclick = async () => {
 
     const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     if (ping.resolved) {
-      throw new Error(`Ping #${pingId} 已結算 (resolved=true)`);
+      throw new Error(t("error.pingAlreadyResolved", { pingId: pingId.toString() }));
     }
     if (ping.targetFleetId !== fleetId) {
-      throw new Error(`Ping #${pingId} 目標艦隊為 #${ping.targetFleetId}，非 #${fleetId}`);
+      throw new Error(t("error.pingTargetMismatch", { pingId: pingId.toString(), actualFleetId: ping.targetFleetId.toString(), fleetId: fleetId.toString() }));
     }
 
     const lastActionAt = BigInt(fleetInfo.lastActionAt);
@@ -643,7 +719,8 @@ el("btnProve").onclick = async () => {
       let elapsedSec = targetTs - lastActionAt;
       if (elapsedSec <= 0n) elapsedSec = 1n;
 
-      log.textContent = `[Attempt ${attempt}] 正在計算真實 UltraHonk Proof (targetTs=${targetTs}, elapsedSec=${elapsedSec})...`;
+      debugLog("zk-prove", { engine: "UltraHonk", attempt, targetTs: targetTs.toString(), elapsedSec: elapsedSec.toString() });
+      playerLog(log, t("copilot.pingProving", { attempt }));
       let proofRes = await proveInWorker({
         expectedOldCoordHash: fleetInfo.coordHash,
         sectorId: sectorId.toString(),
@@ -663,7 +740,8 @@ el("btnProve").onclick = async () => {
       if (latestCheck.timestamp > targetTs) {
         targetTs = latestCheck.timestamp + 1n;
         elapsedSec = targetTs - lastActionAt;
-        log.textContent = `[Attempt ${attempt}] 預測時間戳已過期，重新產證 (targetTs=${targetTs}, elapsedSec=${elapsedSec})...`;
+        debugLog("zk-prove-retry", { attempt, targetTs: targetTs.toString(), elapsedSec: elapsedSec.toString() });
+        playerLog(log, t("copilot.pingProvingRetry", { attempt }));
         proofRes = await proveInWorker({
           expectedOldCoordHash: fleetInfo.coordHash,
           sectorId: sectorId.toString(),
@@ -711,26 +789,27 @@ el("btnProve").onclick = async () => {
       });
     }
 
-    log.textContent = JSON.stringify(
-      {
-        status: outcome.receipt.status,
-        txHash: outcome.txHash,
-        blockNumber: parseInt(outcome.receipt.blockNumber, 16),
-        gasUsed: parseInt(outcome.receipt.gasUsed, 16),
-        retriedOnDrift: retried,
-        targetTs: outcome.targetTs.toString(),
-        actualTs: outcome.actualTs.toString(),
-        elapsedSec: outcome.elapsedSec.toString(),
-        witnessMs: outcome.proofRes.witnessMs,
-        proveMs: outcome.proofRes.proveMs,
-        totalMs: outcome.proofRes.totalMs,
-        newCoordHash: outcome.proofRes.newCoordHash,
-      },
-      null,
-      2
-    );
+    debugLog("zk-prove-result", {
+      status: outcome.receipt.status,
+      txHash: outcome.txHash,
+      blockNumber: parseInt(outcome.receipt.blockNumber, 16),
+      gasUsed: parseInt(outcome.receipt.gasUsed, 16),
+      retriedOnDrift: retried,
+      targetTs: outcome.targetTs.toString(),
+      actualTs: outcome.actualTs.toString(),
+      elapsedSec: outcome.elapsedSec.toString(),
+      witnessMs: outcome.proofRes.witnessMs,
+      proveMs: outcome.proofRes.proveMs,
+      totalMs: outcome.proofRes.totalMs,
+      newCoordHash: outcome.proofRes.newCoordHash,
+    });
+    playerLog(log, [
+      formatPlaintextExposureNotice("C"),
+      t("copilot.pingResponded", { pingId: pingId.toString() }),
+    ]);
   } catch (err) {
-    log.textContent = "產證或送鏈失敗: " + translateContractError(err);
+    debugLog("zk-prove-error", String(err));
+    playerLog(log, t("error.proveFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -752,7 +831,7 @@ el("btnExplore").onclick = async () => {
     }
 
     const exploreCost = 55n * 10n ** 18n;
-    log.textContent = "正在檢查 FUEL 授權與送出 exploreChunk...";
+    playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreCheckingAuth")]);
     await ensureFuelAllowance(fuelAddr, activeAccount, explorationAddr, exploreCost);
 
     const exploreData = encodeFunctionData({
@@ -763,7 +842,8 @@ el("btnExplore").onclick = async () => {
     const exploreTxHash = await sendTx(explorationAddr, exploreData, "0x927c0");
     const exploreReceipt = await waitForReceipt(exploreTxHash);
     if (exploreReceipt.status !== "0x1") {
-      throw new Error(`exploreChunk 交易失敗 (tx=${exploreTxHash})`);
+      debugLog("explore-reverted", { txHash: exploreTxHash });
+      throw new Error(t("error.exploreTxReverted"));
     }
 
     let chunkId = null;
@@ -800,17 +880,19 @@ el("btnExplore").onclick = async () => {
       targetRound = commit[3];
     }
 
-    log.textContent = `exploreChunk 已上鏈 (tx=${exploreTxHash})，等待 drand Quicknet 第 ${targetRound} 輪簽名...`;
+    debugLog("explore-submitted", { txHash: exploreTxHash, chunkId, targetRound: targetRound.toString() });
+    playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreWaitingBeacon", { remainingSec: 3 })]);
     const { beaconProof } = await waitForDrandProof(targetRound, {
       apiBase: DRAND_QUICKNET_API_BASE,
       pollIntervalMs: 1000,
       timeoutMs: 45_000,
       onTick: ({ targetRound: r, remainingSec }) => {
-        log.textContent = `exploreChunk 已上鏈 (tx=${exploreTxHash})\n等待 drand Quicknet 第 ${r} 輪簽名中（倒數約 ${remainingSec} 秒）...`;
+        playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreWaitingBeacon", { remainingSec })]);
       },
     });
 
-    log.textContent = `已取得 drand 第 ${targetRound} 輪簽名並轉為 128-byte EIP-2537 格式，正在送出 finalizeExplore...`;
+    debugLog("explore-beacon-ready", { targetRound: targetRound.toString() });
+    playerLog(log, t("copilot.exploreFinalizing"));
     const finalizeData = encodeFunctionData({
       abi: EXPLORATION_ABI,
       functionName: "finalizeExplore",
@@ -843,23 +925,24 @@ el("btnExplore").onclick = async () => {
       localStorage.setItem(`aether:tut:explored:${activeChainId}:${activeAccount.toLowerCase()}`, "1");
       refreshTutorialProgress().catch(() => {});
     }
-    log.textContent = JSON.stringify(
-      {
-        chunkId,
-        targetRound: targetRound.toString(),
-        exploreTxHash,
-        exploreGasUsed: parseInt(exploreReceipt.gasUsed, 16),
-        finalizeTxHash,
-        finalizeStatus: finalizeReceipt.status,
-        finalizeGasUsed: parseInt(finalizeReceipt.gasUsed, 16),
-        spawned,
-        planetId: planetId.toString(),
-      },
-      null,
-      2
-    );
+    debugLog("explore-finalized", {
+      chunkId,
+      targetRound: targetRound.toString(),
+      exploreTxHash,
+      exploreGasUsed: parseInt(exploreReceipt.gasUsed, 16),
+      finalizeTxHash,
+      finalizeStatus: finalizeReceipt.status,
+      finalizeGasUsed: parseInt(finalizeReceipt.gasUsed, 16),
+      spawned,
+      planetId: planetId.toString(),
+    });
+    const outcomeLine = spawned
+      ? t("copilot.step3ExploredSpawned", { planetId: planetId.toString() })
+      : t("copilot.step3ExploredEmpty");
+    playerLog(log, [formatPlaintextExposureNotice("B"), outcomeLine]);
   } catch (err) {
-    log.textContent = "探索失敗: " + translateContractError(err);
+    debugLog("explore-error", String(err));
+    playerLog(log, t("error.exploreFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1029,7 +1112,7 @@ async function refreshTutorialProgress() {
     } catch {}
   }
   if (!activeAccount || !pioneerAddr) {
-    log.textContent = "請先連線錢包並填入已部署的 PioneerShipNFT 合約地址。";
+    playerLog(log, t("error.walletOrContractMissing"));
     return;
   }
 
@@ -1096,21 +1179,21 @@ async function refreshTutorialProgress() {
     }
     refreshSaltBackupUi();
 
-    log.textContent = JSON.stringify(
-      {
-        account: activeAccount,
-        step1_starterClaimed: step1Done,
-        step2_pioneerFleetId: pioneerFleetId.toString(),
-        step3_firstExploreDone: step3Done,
-        step4_stealthOrResponded: step4Done,
-        fleetState: fleetStateNum,
-        moveNonce: fleetMoveNonce.toString(),
-      },
-      null,
-      2
-    );
+    renderTutorialNarrative(newbieOrbitRemainingSeconds);
+    debugLog("tutorial-sync", {
+      account: activeAccount,
+      step1_starterClaimed: step1Done,
+      step2_pioneerFleetId: pioneerFleetId.toString(),
+      step3_firstExploreDone: step3Done,
+      step4_stealthOrResponded: step4Done,
+      fleetState: fleetStateNum,
+      moveNonce: fleetMoveNonce.toString(),
+      step3Hours: computeNewbieOrbitRemainingHours(newbieOrbitRemainingSeconds),
+    });
+    playerLog(log, t("copilot.tutorialSynced", { completed: tut.completedCount, total: tut.totalSteps, percent: tut.percent }));
   } catch (err) {
-    log.textContent = "同步新手教學進度失敗: " + translateContractError(err);
+    debugLog("tutorial-sync-error", String(err));
+    playerLog(log, t("error.tutorialSyncFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1123,10 +1206,12 @@ el("btnClaimStarter").onclick = async () => {
     const data = encodeFunctionData({ abi: PIONEER_ABI, functionName: "claimStarterPack" });
     const txHash = await sendTx(pioneerAddr, data, "0x493e0");
     const receipt = await waitForReceipt(txHash);
-    log.textContent = `Step 1 領取起始資源交易已確認 (tx=${txHash}, status=${receipt.status})`;
+    debugLog("claim-starter", { txHash, status: receipt.status });
     await refreshTutorialProgress();
+    playerLog(log, [t("tutorial.step1.system"), t("copilot.step1Claimed")]);
   } catch (err) {
-    log.textContent = "領取起始資源失敗: " + translateContractError(err);
+    debugLog("claim-starter-error", String(err));
+    playerLog(log, t("error.claimStarterFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1193,10 +1278,13 @@ el("btnMintPioneer").onclick = async () => {
       el("exploreFleetId").value = pioneerFleetId.toString();
       hydrateLocalFleetFields();
     }
-    log.textContent = `Step 2 開拓者號鑄造已確認 (tx=${txHash}, status=${receipt.status}, coordHash=${coordHash})`;
+    debugLog("mint-pioneer", { txHash, status: receipt.status, coordHash, walId: mintWalEntry.id });
+    const mintedFleetId = el("fleetId")?.value || "1";
     await refreshTutorialProgress();
+    playerLog(log, [t("tutorial.step2.system"), t("tutorial.step2.taxNotice"), t("copilot.step2Minted", { fleetId: mintedFleetId })]);
   } catch (err) {
-    log.textContent = "鑄造開拓者號失敗: " + translateContractError(err);
+    debugLog("mint-pioneer-error", String(err));
+    playerLog(log, t("error.mintPioneerFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1213,10 +1301,13 @@ el("btnEnterStealth").onclick = async () => {
     });
     const txHash = await sendTx(radarAddr, data, "0x493e0");
     const receipt = await waitForReceipt(txHash);
-    log.textContent = `Step 4 進入隱匿並註冊雷達清單已確認 (tx=${txHash}, status=${receipt.status})`;
+    debugLog("enter-stealth", { txHash, status: receipt.status, fleetId: fleetId.toString() });
     await refreshTutorialProgress();
+    const s4 = formatTutorialStep4();
+    playerLog(log, [s4.system, s4.copilot, t("copilot.step4Stealth", { fleetId: fleetId.toString() })]);
   } catch (err) {
-    log.textContent = "進入隱匿失敗: " + translateContractError(err);
+    debugLog("enter-stealth-error", String(err));
+    playerLog(log, t("error.enterStealthFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1347,7 +1438,7 @@ if (el("btnTutGoExplore")) {
   el("btnTutGoExplore").onclick = () => {
     hydrateLocalFleetFields();
     el("cardExplore")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    el("exploreLog").textContent = "已自動帶入首支開拓者號艦隊 ID、座標與 salt，請點擊上方「探索並自動等待 drand 結算」完成 Step 3。";
+    playerLog("exploreLog", t("copilot.step3Ready"));
   };
 }
 
@@ -1551,7 +1642,7 @@ if (el("btnListDeed")) {
       const deedMarketAddr = getContract("deedMarket");
       const deedNftAddr = getContract("deedNft");
       const deedTokenId = BigInt(el("deedTokenId").value.trim());
-      const priceFuel = BigInt(el("deedPriceWei").value.trim());
+      const priceFuel = parseFuel((el("deedPriceFuel")?.value || el("deedPriceWei")?.value || "1000").trim());
       if (!deedMarketAddr || !deedNftAddr) throw new Error("請先填入 PlanetDeedMarket 與 PlanetDeedNFT 合約地址");
 
       log.textContent = `正在核准 PlanetDeedNFT #${deedTokenId} 給二級市場...`;
@@ -1572,9 +1663,11 @@ if (el("btnListDeed")) {
       });
       const txHash = await sendTx(deedMarketAddr, listData, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = formatCopilotNotice("copilot.operationSuccess", { detail: `星球開發特許狀 #${deedTokenId} 掛單已確認`, txHash });
+      debugLog("list-deed", { deedTokenId: deedTokenId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.charterListed", { tokenId: deedTokenId.toString() }));
     } catch (err) {
-      log.textContent = "星球開發特許狀掛單失敗: " + translateContractError(err);
+      debugLog("list-deed-error", String(err));
+      playerLog(log, t("error.charterListFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1639,10 +1732,12 @@ if (el("btnBuyDeed")) {
       });
       const txHash = await sendTx(deedMarketAddr, buyData, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = formatCopilotNotice("copilot.operationSuccess", { detail: `吃單買入星球開發特許狀 #${l.deedTokenId} 已確認`, txHash });
+      debugLog("buy-deed", { listingId: listingId.toString(), deedTokenId: l.deedTokenId.toString(), txHash, status: receipt.status });
+      playerLog(log, [formatPlaintextExposureNotice("H"), t("copilot.charterBought", { tokenId: l.deedTokenId.toString() })]);
       queryLensDeedValuation().catch(() => {});
     } catch (err) {
-      log.textContent = "星球開發特許狀吃單失敗: " + translateContractError(err);
+      debugLog("buy-deed-error", String(err));
+      playerLog(log, t("error.charterBuyFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1661,9 +1756,11 @@ if (el("btnCancelDeed")) {
       });
       const txHash = await sendTx(deedMarketAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `撤銷掛單 #${listingId} 已確認 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("cancel-deed", { listingId: listingId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.charterCanceled", { listingId: listingId.toString() }));
     } catch (err) {
-      log.textContent = "撤銷星球開發特許狀掛單失敗: " + translateContractError(err);
+      debugLog("cancel-deed-error", String(err));
+      playerLog(log, t("error.charterCancelFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1677,7 +1774,7 @@ if (el("btnCreateEscrow")) {
       const fuelAddr = getContract("fuel");
       const payee = el("escrowPayee").value.trim();
       const targetPlanetId = BigInt(el("escrowTargetPlanet").value.trim());
-      const amountFuel = BigInt(el("escrowAmountWei").value.trim());
+      const amountFuel = parseFuel((el("escrowAmountFuel")?.value || el("escrowAmountWei")?.value || "100").trim());
       const deadlineOffsetSec = BigInt(el("escrowDeadlineSec").value.trim());
       if (!escrowAddr || !fuelAddr || !payee) throw new Error("請填入 PaymentEscrow、FuelToken 與收款方地址");
       if (!activeAccount) {
@@ -1697,9 +1794,11 @@ if (el("btnCreateEscrow")) {
       });
       const txHash = await sendTx(escrowAddr, data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `結算單已建立 (tx=${txHash}, status=${receipt.status}, deadline=${deadline})`;
+      debugLog("create-escrow", { targetPlanetId: targetPlanetId.toString(), txHash, status: receipt.status, deadline: deadline.toString() });
+      playerLog(log, [formatPlaintextExposureNotice("E"), t("copilot.escrowCreated", { planetId: targetPlanetId.toString() })]);
     } catch (err) {
-      log.textContent = "建立結算單失敗: " + translateContractError(err);
+      debugLog("create-escrow-error", String(err));
+      playerLog(log, t("error.escrowCreateFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1750,9 +1849,11 @@ if (el("btnReleaseEscrow")) {
       });
       const txHash = await sendTx(escrowAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `結算單 #${escrowId} 已依停泊目標星釋放款項 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("release-escrow", { escrowId: escrowId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.escrowReleased", { escrowId: escrowId.toString() }));
     } catch (err) {
-      log.textContent = "釋放結算單失敗: " + translateContractError(err);
+      debugLog("release-escrow-error", String(err));
+      playerLog(log, t("error.escrowReleaseFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1771,9 +1872,11 @@ if (el("btnRefundEscrow")) {
       });
       const txHash = await sendTx(escrowAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `結算單 #${escrowId} 逾期退款已確認 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("refund-escrow", { escrowId: escrowId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.escrowRefunded", { escrowId: escrowId.toString() }));
     } catch (err) {
-      log.textContent = "逾期退款失敗: " + translateContractError(err);
+      debugLog("refund-escrow-error", String(err));
+      playerLog(log, t("error.escrowRefundFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1999,7 +2102,7 @@ function drawInteractiveRadar() {
     ctx.beginPath(); ctx.arc(w * 0.25, h * 0.5, 7, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#bae6fd";
     ctx.font = "11px monospace";
-    ctx.fillText("主星 #1", w * 0.25 + 10, h * 0.5 + 4);
+    ctx.fillText("寂靜港 #1", w * 0.25 + 10, h * 0.5 + 4);
   }
   // Self ship layer
   const curX = Number(el("ox")?.value || DEFAULT_TUTORIAL_COORDS.x);
@@ -2105,11 +2208,11 @@ if (el("btnQuickZkLaunch")) {
       if (el("ez")) el("ez").value = String(radarSelectedTarget.z);
       if (el("esalt")) el("esalt").value = derived.saltDecimal;
       renderWalLog();
-      if (log) {
-        log.textContent = `快捷出航已寫入 WAL (id=${derived.walEntry.id})，已自動同步目標座標與 EIP-712 鹽值至探索面板。`;
-      }
+      debugLog("quick-launch", { walId: derived.walEntry.id, target: radarSelectedTarget, coordHash: derived.coordHash });
+      playerLog(log, [formatPlaintextExposureNotice("C"), t("copilot.quickLaunchReady")]);
     } catch (err) {
-      if (log) log.textContent = "快捷出航失敗: " + translateContractError(err);
+      debugLog("quick-launch-error", String(err));
+      playerLog(log, t("error.quickLaunchFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2130,7 +2233,7 @@ if (el("btnSyncEconomy")) {
       const tradFuel = decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: tradRaw });
       if (el("splitFuelSummary")) {
         el("splitFuelSummary").textContent =
-          `綁定餘額：${formatFuel(boundFuel)}｜可交易餘額：${formatFuel(tradFuel)}（優先扣綁定燃料）`;
+          `配給餘額：${formatFuel(boundFuel)}｜可交易餘額：${formatFuel(tradFuel)}（優先扣配給燃料）`;
       }
       const view = buildNewbieOrbitView({
         accountAgeDays: 1,
@@ -2141,15 +2244,20 @@ if (el("btnSyncEconomy")) {
       const pct = Math.min(100, Math.round(Number((boundFuel * 100n) / (800n * 10n ** 18n))));
       if (el("newbieOrbitBar")) el("newbieOrbitBar").style.width = `${pct}%`;
       if (el("newbieOrbitText")) {
-        el("newbieOrbitText").textContent = `新手軌道：已領 ${formatFuel(boundFuel)} / 800 $FUEL（${pct}%）`;
+        el("newbieOrbitText").textContent = `新手軌道：已領 ${formatFuel(boundFuel)} / 800 FUEL（${pct}%）`;
       }
       if (el("newbieOrbitWarn")) {
         el("newbieOrbitWarn").style.display = view.warningsZh.length ? "block" : "none";
         el("newbieOrbitWarn").textContent = view.warningsZh.join("；");
       }
-      if (log) log.textContent = `經濟狀態已同步｜總可用燃料 ${formatFuel(boundFuel + tradFuel)}`;
+      renderTutorialNarrative(newbieOrbitRemainingSeconds);
+      playerLog(log, [
+        t("copilot.economySynced", { totalFuel: formatFuel(boundFuel + tradFuel) }),
+        formatRollingWindowNotice(formatNextRollingWindowTime()),
+      ]);
     } catch (err) {
-      if (log) log.textContent = "同步經濟狀態失敗: " + translateContractError(err);
+      debugLog("economy-sync-error", String(err));
+      playerLog(log, t("error.economySyncFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2166,9 +2274,15 @@ if (el("btnDockMainPlanet")) {
       });
       const txHash = await sendTx(getContract("docking"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已停泊主星 Planet #1 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("dock-silent-harbor", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      playerLog(log, [
+        formatPlaintextExposureNotice("A"),
+        t("copilot.dockedSilentHarbor", { fleetId: fleetId.toString() }),
+        formatRollingWindowNotice(formatNextRollingWindowTime()),
+      ]);
     } catch (err) {
-      if (log) log.textContent = "停泊主星失敗: " + translateContractError(err);
+      debugLog("dock-error", String(err));
+      playerLog(log, t("error.dockFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2181,9 +2295,11 @@ if (el("btnStartMainPool")) {
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "startMining", args: [fleetId] });
       const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已開始主池採礦 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("start-main-pool", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.mainPoolStarted", { fleetId: fleetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "開始主池採礦失敗: " + translateContractError(err);
+      debugLog("start-main-pool-error", String(err));
+      playerLog(log, t("error.startMainPoolFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2195,9 +2311,11 @@ if (el("btnClaimMainPool")) {
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "claimTriSplitReward" });
       const txHash = await sendTx(getContract("mainPool"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已領取主池產出 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("claim-main-pool", { txHash, status: receipt.status });
+      playerLog(log, t("copilot.mainPoolClaimed"));
     } catch (err) {
-      if (log) log.textContent = "領取主池產出失敗: " + translateContractError(err);
+      debugLog("claim-main-pool-error", String(err));
+      playerLog(log, t("error.claimMainPoolFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2209,9 +2327,11 @@ if (el("btnStopMainPool")) {
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "stopMining" });
       const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已停止主池採礦 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("stop-main-pool", { txHash, status: receipt.status });
+      playerLog(log, t("copilot.mainPoolStopped"));
     } catch (err) {
-      if (log) log.textContent = "停止主池採礦失敗: " + translateContractError(err);
+      debugLog("stop-main-pool-error", String(err));
+      playerLog(log, t("error.stopMainPoolFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2230,9 +2350,11 @@ if (el("btnOneClickUnload")) {
       });
       const txHash = await sendTx(getContract("ledger"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `一鍵卸貨完成（資源 #${resourceId} x ${amount}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("unload-cargo", { fleetId: fleetId.toString(), resourceId, amount: amount.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.cargoUnloaded", { resourceName: formatResourceName(resourceId), amount: amount.toString() }));
     } catch (err) {
-      if (log) log.textContent = "一鍵卸貨失敗: " + translateContractError(err);
+      debugLog("unload-cargo-error", String(err));
+      playerLog(log, t("error.unloadFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2250,9 +2372,11 @@ if (el("btnExecuteRefine")) {
       });
       const txHash = await sendTx(getContract("recipeEngine"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `REC-0${recipeId} 精煉完成 (batch=${batch}, tx=${txHash}, status=${receipt.status})`;
+      debugLog("refine", { recipeId, batch: batch.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.refineSuccess", { recipeId, batch: batch.toString() }));
     } catch (err) {
-      if (log) log.textContent = "REC 精煉失敗: " + translateContractError(err);
+      debugLog("refine-error", String(err));
+      playerLog(log, t("error.refineFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2270,9 +2394,11 @@ if (el("btnStartOuterHarvest")) {
       });
       const txHash = await sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已於星球 #${planetId} 開始外星採集 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("start-outer-harvest", { fleetId: fleetId.toString(), planetId: planetId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.outerHarvestStarted", { fleetId: fleetId.toString(), planetId: planetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "開始外星採集失敗: " + translateContractError(err);
+      debugLog("start-outer-harvest-error", String(err));
+      playerLog(log, t("error.outerHarvestStartFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2290,9 +2416,11 @@ if (el("btnClaimOuterHarvest")) {
       });
       const txHash = await sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已領取星球 #${planetId} 採集產出 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("claim-outer-harvest", { fleetId: fleetId.toString(), planetId: planetId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.outerHarvestClaimed", { planetId: planetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "領取外星採集失敗: " + translateContractError(err);
+      debugLog("claim-outer-harvest-error", String(err));
+      playerLog(log, t("error.outerHarvestClaimFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2445,9 +2573,14 @@ if (el("btnTogglePlanetPublic")) {
       const data = encodeFunctionData({ abi: INFRA_VIS_U08_ABI, functionName: "setPlanetCoordsPublic", args: [planetId, isPublic] });
       const txHash = await sendTx(getContract("infra"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = formatCopilotNotice("copilot.planetVisibilityChanged", { planetId, mode: isPublic ? t("ui.planet.public") : t("ui.planet.hidden"), txHash });
+      debugLog("toggle-planet-public", { planetId: planetId.toString(), isPublic, txHash, status: receipt.status });
+      const lines = [];
+      if (isPublic) lines.push(formatPlaintextExposureNotice("G"));
+      lines.push(formatCopilotNotice("copilot.planetVisibilityChanged", { planetId: planetId.toString(), mode: isPublic ? t("ui.planet.public") : t("ui.planet.hidden") }));
+      playerLog(log, lines);
     } catch (err) {
-      if (log) log.textContent = "切換公開狀態失敗: " + translateContractError(err);
+      debugLog("toggle-planet-public-error", String(err));
+      playerLog(log, t("error.visibilityToggleFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2461,9 +2594,11 @@ if (el("btnBuildOrUpgradeShipyard")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildOrUpgradeShipyard", args: [planetId, tier] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `星球 #${planetId} 船廠已達 Lv.${tier} (tx=${txHash}, status=${receipt.status})`;
+      debugLog("shipyard-upgrade", { planetId: planetId.toString(), tier, txHash, status: receipt.status });
+      playerLog(log, t("copilot.shipyardUpgraded", { planetId: planetId.toString(), tier }));
     } catch (err) {
-      if (log) log.textContent = "建造／升級船廠失敗: " + translateContractError(err);
+      debugLog("shipyard-upgrade-error", String(err));
+      playerLog(log, t("error.shipyardBuildFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2478,9 +2613,11 @@ if (el("btnShipyardBuildShip")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShipAtShipyard", args: [planetId, fleetId, hullModelId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `船廠造船完成（型號 #${hullModelId} 入編艦隊 #${fleetId}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("shipyard-build", { planetId: planetId.toString(), fleetId: fleetId.toString(), hullModelId, txHash, status: receipt.status });
+      playerLog(log, t("copilot.shipBuilt", { hullModelId, fleetId: fleetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "船廠造船失敗: " + translateContractError(err);
+      debugLog("shipyard-build-error", String(err));
+      playerLog(log, t("error.shipBuildFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2494,9 +2631,11 @@ if (el("btnDismantleShip")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "dismantleShip", args: [fleetId, unitId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `拆船完成（unitId=${unitId}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("dismantle-ship", { fleetId: fleetId.toString(), unitId: unitId.toString(), txHash, status: receipt.status });
+      playerLog(log, formatCopilotNotice("copilot.dismantleSuccess", { shipNo: unitId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "拆船失敗: " + translateContractError(err);
+      debugLog("dismantle-ship-error", String(err));
+      playerLog(log, t("error.dismantleFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2509,9 +2648,11 @@ if (el("btnMothballFleet")) {
       const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballFleet", args: [fleetId] });
       const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = formatCopilotNotice("copilot.mothballSuccess", { fleetId, txHash });
+      debugLog("mothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      playerLog(log, formatCopilotNotice("copilot.mothballSuccess", { fleetId: fleetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "封存艦隊失敗: " + translateContractError(err);
+      debugLog("mothball-fleet-error", String(err));
+      playerLog(log, t("error.mothballFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2524,9 +2665,11 @@ if (el("btnUnmothballFleet")) {
       const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "unmothballFleet", args: [fleetId] });
       const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `艦隊 #${fleetId} 已解封 (tx=${txHash}, status=${receipt.status})`;
+      debugLog("unmothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      playerLog(log, formatCopilotNotice("copilot.unmothballSuccess", { fleetId: fleetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "解封艦隊失敗: " + translateContractError(err);
+      debugLog("unmothball-fleet-error", String(err));
+      playerLog(log, t("error.unmothballFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2540,9 +2683,11 @@ if (el("btnFillOrder")) {
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "fillOrder", args: [orderId, fillAmt, 1500] });
       const txHash = await sendTx(getContract("market"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `吃單成交（Order #${orderId} x ${fillAmt}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("fill-order", { orderId: orderId.toString(), fillAmt: fillAmt.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.orderFilled", { orderId: orderId.toString(), amount: fillAmt.toString() }));
     } catch (err) {
-      if (log) log.textContent = "吃單失敗: " + translateContractError(err);
+      debugLog("fill-order-error", String(err));
+      playerLog(log, t("error.orderFillFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2555,9 +2700,11 @@ if (el("btnCancelOrder")) {
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "cancelOrder", args: [orderId] });
       const txHash = await sendTx(getContract("market"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已撤銷掛單 #${orderId} (tx=${txHash}, status=${receipt.status})`;
+      debugLog("cancel-order", { orderId: orderId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.orderCanceled", { orderId: orderId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "撤單失敗: " + translateContractError(err);
+      debugLog("cancel-order-error", String(err));
+      playerLog(log, t("error.orderCancelFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2572,9 +2719,11 @@ if (el("btnListShip")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShip", args: [fleetId, unitId, priceWei] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `船艦掛單成功（unitId=${unitId}, 售價 ${formatFuel(priceWei)}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("list-ship", { fleetId: fleetId.toString(), unitId: unitId.toString(), price: formatFuel(priceWei), txHash, status: receipt.status });
+      playerLog(log, t("copilot.shipListed", { shipNo: unitId.toString(), price: formatFuel(priceWei) }));
     } catch (err) {
-      if (log) log.textContent = "船艦掛單失敗: " + translateContractError(err);
+      debugLog("list-ship-error", String(err));
+      playerLog(log, t("error.shipListFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2588,9 +2737,11 @@ if (el("btnBuyShip")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buyShip", args: [listingId, buyerFleetId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `船艦成交（Listing #${listingId} → 艦隊 #${buyerFleetId}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("buy-ship", { listingId: listingId.toString(), buyerFleetId: buyerFleetId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.shipBought", { listingId: listingId.toString(), fleetId: buyerFleetId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "船艦購買失敗: " + translateContractError(err);
+      debugLog("buy-ship-error", String(err));
+      playerLog(log, t("error.shipBuyFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2603,9 +2754,11 @@ if (el("btnCancelShipListing")) {
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "cancelShipListing", args: [listingId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已撤銷船艦掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+      debugLog("cancel-ship-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.shipListingCanceled", { listingId: listingId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "撤銷船艦掛單失敗: " + translateContractError(err);
+      debugLog("cancel-ship-listing-error", String(err));
+      playerLog(log, t("error.shipCancelFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2619,9 +2772,11 @@ if (el("btnListPlanet")) {
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "listPlanet", args: [planetId, priceWei] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `星球 #${planetId} 非託管掛單完成（售價 ${formatFuel(priceWei)}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("list-planet", { planetId: planetId.toString(), price: formatFuel(priceWei), txHash, status: receipt.status });
+      playerLog(log, t("copilot.planetListed", { planetId: planetId.toString(), price: formatFuel(priceWei) }));
     } catch (err) {
-      if (log) log.textContent = "星球掛單失敗: " + translateContractError(err);
+      debugLog("list-planet-error", String(err));
+      playerLog(log, t("error.planetListFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2635,9 +2790,11 @@ if (el("btnBuyPlanet")) {
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "buyPlanet", args: [listingId, minLevel] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `星球整包成交（Listing #${listingId}, minShipyardLv=${minLevel}, tx=${txHash}, status=${receipt.status}）`;
+      debugLog("buy-planet", { listingId: listingId.toString(), minLevel, txHash, status: receipt.status });
+      playerLog(log, t("copilot.planetBought", { listingId: listingId.toString(), minLevel }));
     } catch (err) {
-      if (log) log.textContent = "星球購買失敗: " + translateContractError(err);
+      debugLog("buy-planet-error", String(err));
+      playerLog(log, t("error.planetBuyFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2650,9 +2807,11 @@ if (el("btnCancelPlanetListing")) {
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "cancelPlanetListing", args: [listingId] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已撤銷星球掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+      debugLog("cancel-planet-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.planetListingCanceled", { listingId: listingId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "撤銷星球掛單失敗: " + translateContractError(err);
+      debugLog("cancel-planet-listing-error", String(err));
+      playerLog(log, t("error.planetCancelFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2665,9 +2824,11 @@ if (el("btnPrunePlanetListing")) {
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "pruneListing", args: [listingId] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `已清理殭屍掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+      debugLog("prune-planet-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
+      playerLog(log, formatCopilotNotice("copilot.zombiePruned", { listingId: listingId.toString() }));
     } catch (err) {
-      if (log) log.textContent = "清理殭屍單失敗: " + translateContractError(err);
+      debugLog("prune-planet-listing-error", String(err));
+      playerLog(log, t("error.planetPruneFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2679,14 +2840,29 @@ if (el("btnPrunePlanetListing")) {
 
 refreshAllActionGuards();
 
-// --- S-16: zh-TW.json DOM hydration & [輔助駕駛] plaintext exposure / outcome helpers ---
+// --- S-16: zh-TW.json DOM hydration & [輔助駕駛] plaintext exposure (A-H) / rolling window helpers ---
 (function hydrateS16Strings() {
   if (typeof document === "undefined") return;
   document.querySelectorAll("[data-i18n]").forEach((node) => {
     const key = node.getAttribute("data-i18n");
     if (key) node.textContent = t(key);
   });
+  renderTutorialNarrative(DEFAULT_NEWBIE_ORBIT_SECONDS);
   if (typeof window !== "undefined") {
-    window.lastmoorStrings = { t, formatCopilotNotice, formatPlaintextExposureNotice, formatTutorialStep4 };
+    window.lastmoorStrings = {
+      t,
+      formatCopilotNotice,
+      formatSystemNotice,
+      formatPlaintextExposureNotice,
+      formatRollingWindowNotice,
+      formatTutorialStep3,
+      formatTutorialStep4,
+      formatResourceName,
+      computeNewbieOrbitRemainingHours,
+      notifyExposureAction,
+      triggerCombatLockNotice: (target = "proveLog") => notifyExposureAction("D", target),
+      triggerEmergencyTowNotice: (target = "economyLog") => notifyExposureAction("F", target),
+      EXPOSURE_ACTION_CODES,
+    };
   }
 })();

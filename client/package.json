@@ -23,8 +23,9 @@
     "test:u08a": "esbuild scripts/test-u08a.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08a.mjs && node dist/test-u08a.mjs",
     "test:u08b": "esbuild scripts/test-u08b.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08b.mjs && node dist/test-u08b.mjs",
     "test:u08c": "esbuild scripts/test-u08c.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08c.mjs && node dist/test-u08c.mjs",
-    "check:narrative": "esbuild scripts/check-narrative-ci.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/check-narrative-ci.mjs && node dist/check-narrative-ci.mjs",
-    "test:s16": "esbuild scripts/test-s16.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s16.mjs && node dist/test-s16.mjs"
+    "check:narrative": "node scripts/check-narrative.mjs",
+    "test:s16": "esbuild scripts/test-s16.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s16.mjs && node dist/test-s16.mjs",
+    "test:e2e:narrative": "node scripts/e2e-narrative.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",
@@ -33,6 +34,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
-    "esbuild": "^0.27.2"
+    "esbuild": "^0.27.2",
+    "playwright-core": "^1.49.1"
   }
 }

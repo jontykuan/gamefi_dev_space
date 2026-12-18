@@ -57,10 +57,10 @@ export const DEFAULT_TUTORIAL_COORDS = {
 } as const;
 
 export const TACTICAL_HINTS_ZH = {
-  step1: "領取綁定起始補給 100 $FUEL，作為鑄造開拓者號與首次深空探索的啟動燃料。",
-  step2: "開拓者號永久豁免報廢；預設座標已自動帶入，直接鑄造即可啟航。",
-  step3: "鎖定目前座標雜湊發起探索，結算後有機會發現新星球或獲返還燃料。",
-  step4: "進入隱匿狀態隱藏座標，並以 EIP-712 派生鹽值回應重力波雷達掃描。",
+  step1: "領取配給起始補給 100 FUEL，作為整備開拓者號與首次深空探索的啟動燃料。",
+  step2: "開拓者號永久豁免報廢；預設座標已自動帶入，直接整備即可啟航。",
+  step3: "鎖定目前座標發起探索，結算後有機會發現新星球或獲返還燃料。",
+  step4: "進入靜默模式隱藏座標，並於深空航行中維持訊號靜默。",
 } as const;
 
 export async function loadDeploymentsManifest(

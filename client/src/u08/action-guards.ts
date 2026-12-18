@@ -1,6 +1,6 @@
 // U-08c: Unified Button Disabled Conditions & Plain-Chinese Blocking Reasons
 // Covers Shipyard (Lv.1-3, Build, Dismantle, Mothball), Coord Visibility,
-// Orderbook (Place/Fill), Ship Market (List/Buy), and PlanetMarket (List/Buy).
+// Commodity Market (Place/Fill), Ship Market (List/Buy), and Planet Market (List/Buy).
 
 import { formatFuel } from "./fuel-units.ts";
 
@@ -21,9 +21,9 @@ export function guardCoordVisibilityToggle(ctx: {
   targetPublic: boolean;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetOwner) return block("權限不足：只有星球 NFT 擁有者可切換公開星球／隱藏星球。");
+  if (!ctx.isPlanetOwner) return block("權限不足：只有星球擁有者可切換公開星球／隱藏星球。");
   if (!ctx.targetPublic && ctx.hasActivePlanetListing) {
-    return block("星球掛單期間禁止切回隱藏星球，請先撤銷 PlanetMarket 掛單。");
+    return block("星球掛單期間禁止切回隱藏星球，請先撤銷星球市場掛單。");
   }
   return OK;
 }
@@ -66,7 +66,7 @@ export function guardShipyardBuildShip(ctx: {
   if (!ctx.isDockedAtShipyard) return block("艦隊尚未停泊於船廠星球，無法造船入編。");
   if (ctx.fleetShipCount >= 10) return block("艦隊已達 10 艘編制上限，請先拆編或新建艦隊。");
   if (!ctx.materialsSufficient) {
-    return block(`造船材料不足：${ctx.missingMaterialDesc || "請補足矽鐵／合金／$FUEL"}。`);
+    return block(`造船材料不足：${ctx.missingMaterialDesc || "請補足矽鐵／海克斯鋼／FUEL"}。`);
   }
   return OK;
 }
@@ -83,8 +83,8 @@ export function guardDismantleShip(ctx: {
   if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可執行拆船。");
   if (!ctx.isDocked) return block("艦隊須停泊於星球或船廠方可拆解船隻。");
   if (ctx.isPioneer) return block("開拓者號為靈魂綁定新手艦，禁止拆解。");
-  if (ctx.isBoundFirstPurchase) return block("首購綁定船（Bound）禁止拆解防套利。");
-  if (ctx.isListed) return block("該艦隻（unitId）正於市場掛單鎖定中，請先撤單再拆解。");
+  if (ctx.isBoundFirstPurchase) return block("首購配給船禁止拆解防套利。");
+  if (ctx.isListed) return block("該艦船編號正於市場掛單鎖定中，請先撤單再拆解。");
   return OK;
 }
 
@@ -95,9 +95,9 @@ export function guardMothballFleet(ctx: {
   isLockedOrInTransit: boolean;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可封存艦隊。");
+  if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可執行停機封存。");
   if (ctx.isMothballed) return block("該艦隊已處於停機封存中，免計累進維護費。");
-  if (ctx.isLockedOrInTransit) return block("航行中或交戰／扣押鎖定艦隊無法封存。");
+  if (ctx.isLockedOrInTransit) return block("航行中或交戰／扣押鎖定艦隊無法停機封存。");
   return OK;
 }
 
@@ -108,11 +108,11 @@ export function guardUnmothballFleet(ctx: {
   remainingLockSec: number;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可解封艦隊。");
-  if (!ctx.isMothballed) return block("該艦隊尚未封存。");
+  if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可解除停機封存。");
+  if (!ctx.isMothballed) return block("該艦隊尚未進入停機封存。");
   if (ctx.remainingLockSec > 0) {
     const hrs = Math.ceil(ctx.remainingLockSec / 3600);
-    return block(`封存鎖定期未滿 24 小時（尚餘約 ${hrs} 小時），暫時無法解封。`);
+    return block(`停機封存鎖定期未滿 24 小時（尚餘約 ${hrs} 小時），暫時無法解除。`);
   }
   return OK;
 }
@@ -125,7 +125,7 @@ export function guardOrderbookPlace(ctx: {
   resourceAvail: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），不開放區域 Orderbook 掛單。");
+  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），不開放物資市場掛單。");
   if (ctx.infraLevel < 1) return block("星球基建等級為 Lv.0（每日配額 0），請先升級至 Lv.1 以上。");
   if (ctx.amount < 5n) return block("掛單數量低於防塵埃最小成交門檻（5 單位）。");
   if (ctx.resourceAvail < ctx.amount) {
@@ -143,13 +143,13 @@ export function guardOrderbookFill(ctx: {
   totalCostWei: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），無法於區域 Orderbook 吃單。");
+  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），無法於物資市場吃單。");
   if (ctx.fillAmount < 5n) return block("吃單數量低於防塵埃下限（須 >= 5 單位）。");
   if (ctx.fillAmount > ctx.remainingAmount) {
     return block(`吃單數量超過掛單剩餘量（剩餘 ${ctx.remainingAmount}）。`);
   }
   if (ctx.buyerFuelWei < ctx.totalCostWei) {
-    return block(`$FUEL 餘額不足：含稅總價 ${formatFuel(ctx.totalCostWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
+    return block(`FUEL 餘額不足：含稅總價 ${formatFuel(ctx.totalCostWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
   }
   return OK;
 }
@@ -166,10 +166,10 @@ export function guardShipMarketList(ctx: {
   if (!ctx.isConnected) return block("請先連線錢包。");
   if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可掛單出售船艦。");
   if (ctx.isPioneer) return block("開拓者號為靈魂綁定新手艦，不可交易。");
-  if (ctx.isBoundFirstPurchase) return block("首購綁定船不可掛單轉移。");
+  if (ctx.isBoundFirstPurchase) return block("首購配給船不可掛單轉移。");
   if (ctx.isScrapped) return block("此船已達維修上限強制報廢，禁止掛單（請改走拆船回收）。");
-  if (ctx.isAlreadyListed) return block("此船隻 unitId 已處於掛單鎖定中，禁止重複掛單。");
-  if (ctx.priceFuelWei <= 0n) return block("請輸入大於 0 的 $FUEL 售價。");
+  if (ctx.isAlreadyListed) return block("此艦船編號已處於掛單鎖定中，禁止重複掛單。");
+  if (ctx.priceFuelWei <= 0n) return block("請輸入大於 0 的 FUEL 售價。");
   return OK;
 }
 
@@ -184,7 +184,7 @@ export function guardShipMarketBuy(ctx: {
   if (!ctx.isListingActive) return block("該船艦掛單已成交或已撤銷。");
   if (ctx.isSelfListing) return block("不可購買自己掛出的船艦掛單。");
   if (ctx.buyerFuelWei < ctx.priceFuelWei) {
-    return block(`$FUEL 餘額不足：需 ${formatFuel(ctx.priceFuelWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
+    return block(`FUEL 餘額不足：需 ${formatFuel(ctx.priceFuelWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
   }
   return OK;
 }
@@ -197,12 +197,12 @@ export function guardPlanetMarketList(ctx: {
   priceFuelWei: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (ctx.planetId === 1n) return block("主星（Planet #1）為公共星域，永久禁止掛單出售。");
-  if (!ctx.isPlanetOwner) return block("權限不足：只有星球 NFT 擁有者可掛單出售。");
+  if (ctx.planetId === 1n) return block("寂靜港（Planet #1）為公共星域，永久禁止掛單出售。");
+  if (!ctx.isPlanetOwner) return block("權限不足：只有星球擁有者可掛單出售。");
   if (!ctx.isPlanetCoordsPublic) {
     return block("星球尚未公開（隱藏星球禁掛）：請先於「工業船廠」切換為公開星球再掛單。");
   }
-  if (ctx.priceFuelWei <= 0n) return block("請輸入大於 0 的 $FUEL 售價。");
+  if (ctx.priceFuelWei <= 0n) return block("請輸入大於 0 的 FUEL 售價。");
   return OK;
 }
 
@@ -216,13 +216,13 @@ export function guardPlanetMarketBuy(ctx: {
   priceFuelWei: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isListingValid) return block("掛單已失效（賣家已易主或撤銷授權），可點選清理殭屍單。");
+  if (!ctx.isListingValid) return block("掛單已失效（賣家已易主或撤銷授權），可點選廢棄單退回。");
   if (!ctx.isPlanetCoordsPublic) return block("星球目前非公開狀態，無法成交。");
   if (ctx.actualShipyardLevel < ctx.minShipyardLevel) {
     return block(`船廠等級不足（目前 Lv.${ctx.actualShipyardLevel} < 要求 Lv.${ctx.minShipyardLevel}），防搶跑拆空殼保護已阻擋。`);
   }
   if (ctx.buyerFuelWei < ctx.priceFuelWei) {
-    return block(`$FUEL 餘額不足：需 ${formatFuel(ctx.priceFuelWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
+    return block(`FUEL 餘額不足：需 ${formatFuel(ctx.priceFuelWei)}，目前僅有 ${formatFuel(ctx.buyerFuelWei)}。`);
   }
   return OK;
 }

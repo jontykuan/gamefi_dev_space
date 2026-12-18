@@ -62,7 +62,7 @@ async function main() {
   assert.equal(firstScreenHtml.includes("btnExportCliDaemon"), false);
   assert.equal(firstScreenHtml.includes("btnModeTerminal"), false);
   assert.equal(html.includes("STORY_PLACEHOLDER"), false, "STORY_PLACEHOLDER must be replaced with tactical hints");
-  assert.ok(firstScreenHtml.includes(TACTICAL_HINTS_ZH.step1));
+  assert.ok(firstScreenHtml.includes("data-i18n=\"tutorial.step1.system\""));
 
   // System tab MUST house mode/T_ping/CLI/deployments
   assert.ok(systemTabHtml.includes("btnModeTactical"));
