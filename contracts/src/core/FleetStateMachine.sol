@@ -69,6 +69,10 @@ contract FleetStateMachine is IFleetState, Ownable {
     mapping(address => bool) public authorizedModules;
     /// @notice S-09a: last timestamp when hover fuel was lazily settled for a fleet.
     mapping(uint256 => uint64) public lastHoverSettleAt;
+    // S-12g2: Mothball Hangar (exempt from progressive fleet-size maintenance while docked & locked >= 24h)
+    mapping(uint256 => bool) public isFleetMothballed;
+    mapping(uint256 => uint64) public mothballedAt;
+    uint64 public mothballMinLockDuration = 24 hours;
     /// @notice S-09a: optional per-fleet fuelBurnBps override (0 => read from roster/hull or default 10_000).
     mapping(uint256 => uint16) public fleetFuelBurnBpsOverride;
 
@@ -82,6 +86,13 @@ contract FleetStateMachine is IFleetState, Ownable {
     event FleetBuildFuelCostUpdated(uint256 newCost);
     event MoveFuelPerUnitUpdated(uint256 newCost);
     event HoverFuelPerHourUpdated(uint256 newRate);
+    error FleetMustBeDockedToMothball(uint256 fleetId);
+    error FleetIsMothballed(uint256 fleetId);
+    error FleetNotMothballed(uint256 fleetId);
+    error MothballLockActive(uint256 fleetId, uint64 unlockAt);
+
+    event FleetMothballed(uint256 indexed fleetId, uint256 indexed planetId, uint64 unlockAt);
+    event FleetUnmothballed(uint256 indexed fleetId, uint64 timestamp);
     event HoverFuelSettled(uint256 indexed fleetId, address indexed owner, uint256 burned, uint256 shortfall);
 
     constructor() Ownable(msg.sender) {}
@@ -155,6 +166,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function getFleetScaleMaintenanceBps(uint256 fleetId) public view returns (uint256) {
+        if (isFleetMothballed[fleetId]) return 0;
         uint256 ships = getFleetShipCount(fleetId);
         if (ships <= SCALE_TIER1_MAX_SHIPS) return BPS_DENOMINATOR;
         if (ships <= SCALE_TIER2_MAX_SHIPS) return fleetScaleMidBps;
@@ -280,7 +292,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     function pendingHoverFuel(uint256 fleetId) public view returns (uint256) {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) return 0;
-        if (f.dockedPlanetId != 0 || f.state == FleetState.InTransit || f.state == FleetState.Derelict) {
+        if (isFleetMothballed[fleetId] || f.dockedPlanetId != 0 || f.state == FleetState.InTransit || f.state == FleetState.Derelict) {
             return 0;
         }
         uint64 lastTs = lastHoverSettleAt[fleetId];
@@ -293,6 +305,35 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     /// @notice S-09a: Lazily settles hover FUEL burn for `fleetId`.
     ///         Drains available FUEL to 0 and NEVER reverts when out of fuel.
+    /// @notice S-12g2: Places a docked fleet into Mothball Hangar (0 progressive maintenance; locked from actions >= 24h).
+    function mothballFleet(uint256 fleetId) external {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
+        if (f.dockedPlanetId == 0) revert FleetMustBeDockedToMothball(fleetId);
+        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
+
+        isFleetMothballed[fleetId] = true;
+        uint64 nowTs = uint64(block.timestamp);
+        mothballedAt[fleetId] = nowTs;
+        emit FleetMothballed(fleetId, f.dockedPlanetId, uint64(uint256(nowTs) + uint256(mothballMinLockDuration)));
+    }
+
+    /// @notice S-12g2: Releases a mothballed fleet after minimum 24h lock, immediately restoring progressive maintenance tier.
+    function unmothballFleet(uint256 fleetId) external {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
+        if (!isFleetMothballed[fleetId]) revert FleetNotMothballed(fleetId);
+
+        uint64 unlockAt = uint64(uint256(mothballedAt[fleetId]) + uint256(mothballMinLockDuration));
+        if (block.timestamp < unlockAt) revert MothballLockActive(fleetId, unlockAt);
+
+        isFleetMothballed[fleetId] = false;
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        emit FleetUnmothballed(fleetId, uint64(block.timestamp));
+    }
+
     function settleHoverFuel(uint256 fleetId) public returns (uint256 burned, uint256 shortfall) {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
@@ -564,6 +605,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function transitionState(uint256 fleetId, FleetState to) external override onlyModuleOrOwner {
+        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         FleetState from = f.state;
@@ -598,6 +640,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setDockedPlanet(uint256 fleetId, uint256 planetId) external override onlyModuleOrOwner {
+        if (isFleetMothballed[fleetId] && planetId == 0) revert FleetIsMothballed(fleetId);
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         uint256 prevPlanet = f.dockedPlanetId;

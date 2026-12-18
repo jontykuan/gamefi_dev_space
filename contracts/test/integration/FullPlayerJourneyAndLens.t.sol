@@ -156,14 +156,14 @@ contract FullPlayerJourneyAndLensTest is Test {
         deploy.tokens().mint(bob, 7, 50);
         vm.stopPrank();
 
-        // Stage 5: Shipyard T1 Warships (Assault 101 + Shield 201 -> roster len 3, cap 3200)
+        // Stage 5: Shipyard T1 Warships (Pioneer 400 + Assault 600 + Shield 1600 -> roster len 3, cap 2600)
         vm.startPrank(alice);
         (uint256 len1, uint256 cap1) = deploy.shipyard().buildShip(ctx.aliceFleet, 101);
         assertEq(len1, 2);
-        assertEq(cap1, 1600);
+        assertEq(cap1, 1000);
         (uint256 len2, uint256 cap2) = deploy.shipyard().buildShip(ctx.aliceFleet, 201);
         assertEq(len2, 3);
-        assertEq(cap2, 3200);
+        assertEq(cap2, 2600);
         vm.stopPrank();
 
         vm.startPrank(bob);
@@ -344,7 +344,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         assertGt(bal.tradableBalances[0], 0);
         assertEq(fleets.length, 3);
         assertEq(fleets[0].units.length, 3);
-        assertEq(fleets[0].maxCapacity, 3200);
+        assertEq(fleets[0].maxCapacity, 2600);
         assertTrue(fleets[0].hasTow);
         assertFalse(fleets[0].towImpounded);
         assertTrue(fleets[0].isDocked);

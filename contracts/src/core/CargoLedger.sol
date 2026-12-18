@@ -65,6 +65,8 @@ contract CargoLedger is ICargoLedger, Ownable {
     // S-11e: Parameterized storage decay switch (default OFF)
     bool public storageDecayEnabled = false;
     uint256 public storageDecayBpsPerDay = 100; // 1% / day when enabled
+    // S-12f: Planet vault drastically reduces storage decay (80% reduction by default)
+    uint256 public planetVaultDecayReductionBps = 8_000;
     mapping(uint256 => mapping(uint16 => uint64)) public lastCargoDecayAt;
 
     event GameConfigUpdated(address indexed gameConfig);
@@ -607,6 +609,26 @@ contract CargoLedger is ICargoLedger, Ownable {
     }
 
     /// @notice S-11e: Settles accrued storage decay on a cargo slot (no-op when `storageDecayEnabled == false`).
+    /// @notice S-12f: Owner updates planet vault storage decay reduction in bps (50%-95%, default 80%).
+    function setPlanetVaultDecayReductionBps(uint256 reductionBps) external onlyOwner {
+        require(reductionBps >= 5_000 && reductionBps <= 9_500, "invalid vault reduction bps");
+        planetVaultDecayReductionBps = reductionBps;
+    }
+
+    /// @notice S-12f: Quotes storage decay for open fleet cargo vs planet vault over `elapsedSeconds`.
+    /// @notice S-12f: Effective planet-vault decay reduction bps; strictly 0 when `storageDecayEnabled == false` (zero push force).
+    function effectiveVaultDecayReductionBps() external view returns (uint256) {
+        if (!storageDecayEnabled || storageDecayBpsPerDay == 0) return 0;
+        return planetVaultDecayReductionBps;
+    }
+
+    function computeVaultStorageDecay(uint256 balance, uint256 elapsedSeconds) public view returns (uint256) {
+        if (!storageDecayEnabled || storageDecayBpsPerDay == 0 || balance == 0 || elapsedSeconds == 0) return 0;
+        uint256 effectiveBps = (storageDecayBpsPerDay * (10_000 - planetVaultDecayReductionBps)) / 10_000;
+        uint256 decayed = (balance * effectiveBps * elapsedSeconds) / (10_000 * 1 days);
+        return decayed > balance ? balance : decayed;
+    }
+
     function settleStorageDecay(uint256 fleetId, uint16 resourceId) external returns (uint256 decayed) {
         if (!storageDecayEnabled) return 0;
         uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];

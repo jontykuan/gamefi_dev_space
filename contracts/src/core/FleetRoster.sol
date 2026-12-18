@@ -90,6 +90,7 @@ contract FleetRoster is IFleetRoster, Ownable {
     );
     event ShipForceScrapped(uint256 indexed fleetId, uint256 indexed shipIndex, uint256 repairCount);
     event ShipUnitTransferred(uint256 indexed sourceFleetId, uint256 indexed targetFleetId, uint16 indexed hullModelId, bool boundAtTarget);
+    event ShipUnitRemoved(uint256 indexed fleetId, uint16 indexed hullModelId, uint256 shipIndex);
 
     constructor(address _fleetState) Ownable(msg.sender) {
         fleetState = IFleetState(_fleetState);
@@ -273,6 +274,36 @@ contract FleetRoster is IFleetRoster, Ownable {
             isFirstPurchaseBoundShip[targetFleetId][targetIndex] = true;
         }
         emit ShipUnitTransferred(sourceFleetId, targetFleetId, movedHull, bindAtTarget);
+    }
+
+    /// @notice S-12d: Permanently removes a non-soulbound ship unit from `fleetId` (used by Shipyard dismantle).
+    function removeShipUnit(uint256 fleetId, uint256 shipIndex) external returns (uint16 removedHull) {
+        if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        uint256 len = _rosters[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        removedHull = _rosterHullModels[fleetId][shipIndex];
+        if (removedHull == HULL_PIONEER) revert CannotSplitSoulboundShip(fleetId, removedHull);
+        if (address(shipHullRegistry) != address(0)) {
+            if (shipHullRegistry.getShipHull(removedHull).isSoulbound) {
+                revert CannotSplitSoulboundShip(fleetId, removedHull);
+            }
+        }
+        for (uint256 i = shipIndex; i + 1 < len; ++i) {
+            _rosters[fleetId][i] = _rosters[fleetId][i + 1];
+            _rosterHullModels[fleetId][i] = _rosterHullModels[fleetId][i + 1];
+            isFirstPurchaseBoundShip[fleetId][i] = isFirstPurchaseBoundShip[fleetId][i + 1];
+            shipRepairCount[fleetId][i] = shipRepairCount[fleetId][i + 1];
+            shipScrapped[fleetId][i] = shipScrapped[fleetId][i + 1];
+        }
+        delete isFirstPurchaseBoundShip[fleetId][len - 1];
+        delete shipRepairCount[fleetId][len - 1];
+        delete shipScrapped[fleetId][len - 1];
+        _rosters[fleetId].pop();
+        _rosterHullModels[fleetId].pop();
+        emit ShipUnitRemoved(fleetId, removedHull, shipIndex);
     }
 
     function getFleetRoster(uint256 fleetId) external view override returns (CombatMath.ShipUnit[] memory) {

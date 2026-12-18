@@ -54,6 +54,9 @@ contract FacilityRegistry is Ownable {
     /// @notice S-11c: Cumulative extraction multiplier where vein regen reaches 0 (default 3x initial cap).
     uint256 public veinDepletionCapFactor = 3;
     mapping(uint256 => mapping(uint16 => uint256)) public veinCumulativeExtracted;
+    // S-12b: Planet-bound industrial refinery (requires own planet, survives deed transfer & vein depletion)
+    mapping(uint256 => bool) public hasRefinery;
+    mapping(uint256 => bool) public hasCentrifuge;
 
     struct FacilityDef {
         uint8 facilityType;
@@ -142,6 +145,7 @@ contract FacilityRegistry is Ownable {
     error InstanceNotActive(uint256 instanceId);
     error UnauthorizedPlanetOperator(address caller, uint256 planetId);
     error OnlyPlanetOwner(address caller, uint256 planetId);
+    error RefineryAlreadyBuilt(uint256 planetId);
     error OnlyPlanetOwnerCanDemolish(address caller, uint256 planetId);
     error UnauthorizedVeinConsumer(address caller);
     error InvalidCommRelayNumber(uint8 relayNumber);
@@ -176,6 +180,7 @@ contract FacilityRegistry is Ownable {
         uint256 settledYield,
         uint256 fuelBurned
     );
+    event RefineryBuilt(uint256 indexed planetId, address indexed owner);
     event CommFacilityBuilt(uint256 indexed planetId, uint8 activeCommCount, uint8 commSlotCap);
     event CommFacilityDemolished(uint256 indexed planetId, uint8 activeCommCount);
     event MaintenancePaid(
@@ -803,6 +808,34 @@ contract FacilityRegistry is Ownable {
         } else {
             resourceTokens.burn(user, uint256(resourceId), amount);
         }
+    }
+
+    /// @notice S-12b: Builds a planet-bound Refinery (requires planet ownership; survives deed transfer & vein depletion).
+    function buildRefinery(uint256 planetId) external {
+        if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
+        if (hasRefinery[planetId]) revert RefineryAlreadyBuilt(planetId);
+        hasRefinery[planetId] = true;
+        emit RefineryBuilt(planetId, msg.sender);
+    }
+
+    /// @notice S-12b: Returns live industrial hub status — industrial facilities remain operational even after vein depletion
+    ///         and dynamically follow current PlanetNFT ownership after deed/planet transfers.
+    function getIndustrialHubStatus(uint256 planetId, uint16 resourceId)
+        external
+        view
+        returns (
+            address currentOwner,
+            bool refineryActive,
+            bool centrifugeActive,
+            bool veinDepleted,
+            bool hubOperational
+        )
+    {
+        currentOwner = planets.ownerOf(planetId);
+        refineryActive = hasRefinery[planetId];
+        centrifugeActive = hasCentrifuge[planetId];
+        veinDepleted = getVeinRemaining(planetId, resourceId) == 0 && effectiveVeinRegenBps(planetId, resourceId) == 0;
+        hubOperational = refineryActive || centrifugeActive;
     }
 
     function _isOwnerOrRenter(uint256 planetId, address caller) internal view returns (bool) {

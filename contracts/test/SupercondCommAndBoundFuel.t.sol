@@ -282,7 +282,7 @@ contract SupercondCommAndBoundFuelTest is Test {
 
     function testS03_HullCapacitiesV58AndBonusFields() public {
         // v5.8 Table 3: Pioneer 1,000, Assault 600, Shield 1,600, Disruptor 800; all bonus fields default 10,000
-        assertEq(hulls.getCargoCapacity(0), 1_000);
+        assertEq(hulls.getCargoCapacity(0), 400); // S-12e
         assertEq(hulls.getCargoCapacity(101), 600);
         assertEq(hulls.getCargoCapacity(201), 1_600);
         assertEq(hulls.getCargoCapacity(301), 800);
@@ -290,7 +290,7 @@ contract SupercondCommAndBoundFuelTest is Test {
         uint16[4] memory ids = [uint16(0), uint16(101), uint16(201), uint16(301)];
         for (uint256 i = 0; i < ids.length; ++i) {
             ShipHullRegistry.ShipHull memory h = hulls.getShipHull(ids[i]);
-            assertEq(h.miningBonusBps, 10_000);
+            assertEq(h.miningBonusBps, ids[i] == 0 ? 5_000 : 10_000); // S-12e
             assertEq(h.salvageRecoveryBps, 10_000);
         }
 

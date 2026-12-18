@@ -164,6 +164,7 @@ contract GameLens {
         uint256 claimFuelFee;
     }
 
+
     struct FleetDurabilityOverview {
         uint256 fleetId;
         uint256 totalDurability;
@@ -233,6 +234,24 @@ contract GameLens {
         out = new PlanetPanel[](n);
         for (uint256 i = 0; i < n; i++) {
             out[i] = _readPlanetPanel(planetIds[i]);
+        }
+    }
+
+    /// @notice S-12g/S-12r3: Returns panels ONLY for public planets (`isPlanetCoordsPublic == true`), omitting private stealth bases.
+    function getPublicPlanetPanels(uint256[] calldata planetIds) external view returns (PlanetPanel[] memory out) {
+        uint256 n = planetIds.length;
+        uint256 count;
+        for (uint256 i = 0; i < n; i++) {
+            if (planetInfra.isPlanetCoordsPublic(planetIds[i])) {
+                count++;
+            }
+        }
+        out = new PlanetPanel[](count);
+        uint256 idx;
+        for (uint256 i = 0; i < n; i++) {
+            if (planetInfra.isPlanetCoordsPublic(planetIds[i])) {
+                out[idx++] = _readPlanetPanel(planetIds[i]);
+            }
         }
     }
 
@@ -413,6 +432,9 @@ contract GameLens {
 
     function _readPlanetPanel(uint256 planetId) internal view returns (PlanetPanel memory pv) {
         pv.planetId = planetId;
+        if (!planetInfra.isPlanetCoordsPublic(planetId)) {
+            return pv;
+        }
         try planets.ownerOf(planetId) returns (address o) {
             pv.owner = o;
         } catch {
@@ -483,5 +505,11 @@ contract GameLens {
         ov.unitWeight = o.unitWeight;
         ov.active = o.active;
         ov.isExpired = !o.active || block.number > o.expiryBlock;
+    }
+
+    /// @notice S-12h: Exposes total minted planet supply only; active-player ratio & alerts are computed off-chain by simulation.
+    function getTotalPlanetSupply() external view returns (uint256) {
+        uint256 nextId = planets.nextPlanetId();
+        return nextId > 1 ? nextId - 1 : 0;
     }
 }

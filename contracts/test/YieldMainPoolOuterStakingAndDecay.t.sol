@@ -166,8 +166,8 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         vm.warp(block.timestamp + 7 days);
         assertEq(mainPool.currentPoolReserve(), 10_000_000e18);
 
-        // Fill Pioneer cargo hold to 990 / 1,000 weight (495 Silicon * w2 = 990) -> 10 weight left
-        ledger.creditFleetCargo(fAlice, 1, 495);
+        // Fill Pioneer cargo hold to 390 / 400 weight (195 Silicon * w2 = 390) -> 10 weight left (S-12e)
+        ledger.creditFleetCargo(fAlice, 1, 195);
         vm.warp(block.timestamp + 10 hours);
         vm.prank(alice);
         (uint256 f2, uint256 s2, uint256 c2) = mainPool.claimTriSplitReward();
@@ -176,7 +176,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         assertEq(s2, 5);
         assertEq(c2, 0);
 
-        // Fill cargo 100% (1,000 / 1,000 weight) -> claim still succeeds with 0 minerals + full bound FUEL
+        // Fill cargo 100% (400 / 400 weight) -> claim still succeeds with 0 minerals + full bound FUEL
         ledger.creditFleetCargo(fAlice, 2, 10);
         vm.warp(block.timestamp + 2 hours);
         vm.prank(alice);
@@ -207,7 +207,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
 
         (uint256 fOut, uint256 sOut, uint256 cOut, uint256 poolUnits) = mainPool.pendingTriSplitReward(alice);
         assertLe(poolUnits, 10_000_000e18);
-        assertLe(sOut * 2 + cOut, 1_000);
+        assertLe(sOut * 2 + cOut, 400);
 
         vm.prank(alice);
         (uint256 cf, uint256 cs, uint256 cc) = mainPool.claimTriSplitReward();

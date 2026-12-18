@@ -144,6 +144,8 @@ contract PlanetDocking is Ownable {
     uint64 public constant MINING_TAX_TIMELOCK = 24 hours;
     mapping(uint256 => MiningTaxSchedule) public planetMiningTax;
     mapping(uint256 => uint256) public fleetLockedMiningTaxBps;
+    // S-12e: Pioneer-only fleets harvest at 50% efficiency vs 100% mass-produced warships
+    uint256 public pioneerMiningEfficiencyBps = 5_000;
 
     error UnauthorizedFleetOwner();
     error AlreadyDocked(uint256 fleetId, uint256 planetId);
@@ -158,6 +160,7 @@ contract PlanetDocking is Ownable {
     error GlobalDispatchedMinerCapReached(address player, uint8 activeCount, uint8 cap);
     error InvalidDockingDuration();
     error BlacklistedByPlanet(uint256 planetId, address user);
+    error PlanetNotPublic(uint256 planetId);
     error DockingFeeExceedsMax(uint256 planetId, uint256 currentFeePerHour, uint256 maxFeePerHour);
     error BoundFuelForbiddenForDockingFee(address payer, uint256 required, uint256 unboundBalance, uint256 boundBalance);
     error FuelTokenNotConfigured();
@@ -514,6 +517,7 @@ contract PlanetDocking is Ownable {
         if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(planetId, msg.sender)) {
             revert BlacklistedByPlanet(planetId, msg.sender);
         }
+        _requirePlanetPublicOrOwner(planetId, msg.sender);
         _dockCore(fleetId, planetId, evictCandidateId, 0, 0);
     }
 
@@ -708,11 +712,7 @@ contract PlanetDocking is Ownable {
             simAcc += (stakerPool * ACC_PRECISION) / pool.totalStakedShips;
         }
 
-        uint256 ships = fleetMiningShips[fleetId];
-        if (ships == 0) ships = 1;
-        uint256 accumulated = (ships * simAcc) / ACC_PRECISION;
-        uint256 debt = fleetRewardDebt[fleetId];
-        amount = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        amount = _computePendingFleetAmount(fleetId, simAcc);
 
         if (address(facilityRegistry) != address(0)) {
             uint256 rem = facilityRegistry.getVeinRemaining(s.planetId, resourceId);
@@ -734,15 +734,7 @@ contract PlanetDocking is Ownable {
         if (!s.active) revert HarvestSessionNotActive(fleetId);
         if (info.dockedPlanetId != s.planetId) revert FleetNotDocked(fleetId);
 
-        _updatePlanetPool(s.planetId);
-        PlanetHarvestPool storage pool = _planetPools[s.planetId];
-        uint256 ships = fleetMiningShips[fleetId];
-        if (ships == 0) ships = 1;
-        uint256 accumulated = (ships * pool.accYieldPerShip) / ACC_PRECISION;
-        uint256 debt = fleetRewardDebt[fleetId];
-        amount = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
-        fleetPendingSaved[fleetId] = 0;
-        fleetRewardDebt[fleetId] = accumulated;
+        amount = _settleFleetHarvestAmount(fleetId, s.planetId);
 
         (, uint16 resourceId,,) = planets.planetData(s.planetId);
         if (address(facilityRegistry) != address(0)) {
@@ -885,12 +877,22 @@ contract PlanetDocking is Ownable {
         if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(planetId, msg.sender)) {
             revert BlacklistedByPlanet(planetId, msg.sender);
         }
+        _requirePlanetPublicOrOwner(planetId, msg.sender);
 
         (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(planetId, durationHours, maxFeePerHour);
         uint64 paidUntil = uint64(block.timestamp + durationHours * 1 hours);
 
         _dockCore(fleetId, planetId, evictCandidateId, paidUntil, feePerHour);
         emit FleetDockedPrepaid(planetId, fleetId, paidUntil, feePerHour, totalFee);
+    }
+
+    function _requirePlanetPublicOrOwner(uint256 planetId, address caller) internal view {
+        if (address(planetInfra) == address(0)) return;
+        if (planetInfra.isPlanetCoordsPublic(planetId)) return;
+        if (address(planets) != address(0)) {
+            if (planets.ownerOf(planetId) == caller || planets.userOf(planetId) == caller) return;
+        }
+        revert PlanetNotPublic(planetId);
     }
 
     function _collectDockingFee(uint256 planetId, uint256 durationHours, uint256 maxFeePerHour)
@@ -1031,6 +1033,27 @@ contract PlanetDocking is Ownable {
         emit DockedHarvestStopped(pid, fleetId);
     }
 
+    function _computePendingFleetAmount(uint256 fleetId, uint256 simAcc) internal view returns (uint256) {
+        uint256 ships = fleetMiningShips[fleetId];
+        if (ships == 0) ships = 1;
+        uint256 accumulated = (ships * simAcc) / ACC_PRECISION;
+        uint256 debt = fleetRewardDebt[fleetId];
+        uint256 raw = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        return (raw * getFleetHarvestEfficiencyBps(fleetId)) / BPS_DENOMINATOR;
+    }
+
+    function _settleFleetHarvestAmount(uint256 fleetId, uint256 planetId) internal returns (uint256 amount) {
+        _updatePlanetPool(planetId);
+        uint256 ships = fleetMiningShips[fleetId];
+        if (ships == 0) ships = 1;
+        uint256 accumulated = (ships * _planetPools[planetId].accYieldPerShip) / ACC_PRECISION;
+        uint256 debt = fleetRewardDebt[fleetId];
+        uint256 raw = fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        fleetPendingSaved[fleetId] = 0;
+        fleetRewardDebt[fleetId] = accumulated;
+        amount = (raw * getFleetHarvestEfficiencyBps(fleetId)) / BPS_DENOMINATOR;
+    }
+
     function _updatePlanetPool(uint256 planetId) internal {
         if (address(planets) == address(0)) return;
         PlanetHarvestPool storage pool = _planetPools[planetId];
@@ -1057,6 +1080,22 @@ contract PlanetDocking is Ownable {
             ? gameConfig.getConfig().extractorBaseRatePerHour
             : DEFAULT_HARVEST_BASE_RATE;
         return (elapsedSeconds * baseRate * scale) / 1 hours;
+    }
+
+    /// @notice S-12e: Returns harvest efficiency bps for `fleetId` (5000 bps if Pioneer-only, 10000 bps with mass-produced ships).
+    function getFleetHarvestEfficiencyBps(uint256 fleetId) public view returns (uint256) {
+        if (address(fleetRoster) == address(0)) return BPS_DENOMINATOR;
+        try fleetRoster.getFleetRoster(fleetId) returns (CombatMath.ShipUnit[] memory units) {
+            if (units.length == 0) return BPS_DENOMINATOR;
+            for (uint256 i = 0; i < units.length; ++i) {
+                if (units[i].shipClass != IFleetState.ShipClass.Civilian) {
+                    return BPS_DENOMINATOR;
+                }
+            }
+            return pioneerMiningEfficiencyBps;
+        } catch {
+            return BPS_DENOMINATOR;
+        }
     }
 
     function _fleetShipCount(uint256 fleetId) internal view returns (uint256) {

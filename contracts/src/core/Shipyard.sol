@@ -10,6 +10,8 @@ import {ShipHullRegistry} from "./ShipHullRegistry.sol";
 import {FleetRoster} from "./FleetRoster.sol";
 import {CargoLedger} from "./CargoLedger.sol";
 import {FuelToken} from "./FuelToken.sol";
+import {DirectionTokens} from "./DirectionTokens.sol";
+import {PlanetNFT} from "../world/PlanetNFT.sol";
 
 /// @title Shipyard
 /// @notice S-04a T1 warship construction & fleet merging entry point (`hullModelId` 101/201/301).
@@ -49,8 +51,19 @@ contract Shipyard is Ownable {
 
     struct ProShipyard {
         bool built;
+        uint8 level;
         address operator;
         uint64 paidUntil;
+    }
+
+    struct ProShipyardTierSpec {
+        uint256 totalFuelCost;
+        uint256 totalSiliconCost;
+        uint256 totalHexSteelCost;
+        uint256 totalCrystalCost;
+        uint256 maintFuelPerDay;
+        uint256 maintSiliconPerDay;
+        uint256 discountBps;
     }
 
     IFleetState public immutable fleetState;
@@ -70,14 +83,28 @@ contract Shipyard is Ownable {
     uint256 public constant MAX_SHIP_TRADE_TAX_BPS = 500; // 5%
     uint256 public shipTradeTaxBps = 300; // 3% default
     FuelToken public fuelToken;
+    PlanetNFT public planets;
+    DirectionTokens public resourceTokens;
+
+    // S-12d: Ship dismantle & strict <65% total recovery cap (anti-arbitrage invariant)
+    uint256 public constant MAX_TOTAL_RECOVERY_BPS = 6_499; // strictly < 65% of original build cost
+    uint256 public baseDismantleRecoveryBps = 1_500; // 15% general recovery
+    uint256 public proLv1DismantleRecoveryBps = 3_500; // 35%
+    uint256 public proLv2DismantleRecoveryBps = 4_500; // 45%
+    uint256 public proLv3DismantleRecoveryBps = 5_500; // 55% (< 65% Lv.3 build cost => zero arbitrage)
+    uint256 public dismantleOwnerTaxBps = 1_000; // 10% of recovered output to planet owner
     uint256 public nextShipListingId = 1;
     mapping(uint256 => ShipListing) public shipListings;
     mapping(address => bool) public hasPurchasedShip;
 
-    // S-11g: Pro Shipyard Facility (high sunk cost + daily maintenance -> 30%-40% mass-production discount, default 35%)
+    // S-12c (supersedes S-11g flat 35%, NO stacking): Three-tier Pro Shipyard discounts 8% / 20% / 35%.
+    // Tier 3 discount is strictly capped at 35% (min effective build cost 65%), preserving the
+    // S-12d anti-arbitrage invariant: MAX_TOTAL_RECOVERY_BPS (6,499) < min build cost (6,500).
     uint256 public constant MIN_PRO_DISCOUNT_BPS = 3_000; // 30%
-    uint256 public constant MAX_PRO_DISCOUNT_BPS = 4_000; // 40%
-    uint256 public proShipyardDiscountBps = 3_500; // 35% cheaper than retail
+    uint256 public constant MAX_PRO_DISCOUNT_BPS = 3_500; // 35% hard ceiling (no stacking with S-11g)
+    uint256 public proShipyardDiscountBps = 3_500; // Tier 3 discount (supersedes S-11g 35%, non-stacking)
+    uint256 public proShipyardTier1DiscountBps = 800;  // Tier 1: 8% (within 5%-10%)
+    uint256 public proShipyardTier2DiscountBps = 2_000; // Tier 2: 20%
     uint256 public proBuildFuelCost = 2_000e18;
     uint256 public proBuildSiliconCost = 500;
     uint256 public proBuildHexSteelCost = 250;
@@ -103,6 +130,9 @@ contract Shipyard is Ownable {
     error ProShipyardAlreadyBuilt(uint256 planetId);
     error ProShipyardNotBuilt(uint256 planetId);
     error InvalidMaintenanceDays();
+    error OnlyPlanetOwner(address caller, uint256 planetId);
+    error InvalidProShipyardTargetLevel(uint8 currentLevel, uint8 targetLevel);
+    error RecoveryCapExceeded(uint256 requestedBps, uint256 maxAllowedBps);
 
     event RepairBayProviderUpdated(address indexed provider);
     event MainPlanetIdUpdated(uint256 indexed mainPlanetId);
@@ -125,6 +155,16 @@ contract Shipyard is Ownable {
     event ShipTradeTaxUpdated(uint256 newTaxBps);
     event ProShipyardDiscountUpdated(uint256 newDiscountBps);
     event ProShipyardBuilt(uint256 indexed planetId, address indexed operator, uint64 paidUntil);
+    event ProShipyardUpgraded(uint256 indexed planetId, address indexed operator, uint8 oldLevel, uint8 newLevel, uint64 paidUntil);
+    event ShipDismantled(
+        uint256 indexed fleetId,
+        address indexed owner,
+        uint256 indexed planetId,
+        uint16 hullModelId,
+        uint256 recoveryBps,
+        uint256 playerFuel,
+        uint256 ownerTaxFuel
+    );
     event ProShipyardMaintained(uint256 indexed planetId, address indexed payer, uint256 numDays, uint64 newPaidUntil);
     event ShipListedForSale(
         uint256 indexed listingId,
@@ -233,6 +273,105 @@ contract Shipyard is Ownable {
         fuelToken = FuelToken(_fuelToken);
     }
 
+    function setPlanets(address _planets) external onlyOwner {
+        planets = PlanetNFT(_planets);
+    }
+
+    function setResourceTokens(address _resourceTokens) external onlyOwner {
+        resourceTokens = DirectionTokens(_resourceTokens);
+    }
+
+    function setDismantleRecoveryRates(uint256 baseBps, uint256 proLv3Bps, uint256 ownerTaxBps) external onlyOwner {
+        if (baseBps > MAX_TOTAL_RECOVERY_BPS) revert RecoveryCapExceeded(baseBps, MAX_TOTAL_RECOVERY_BPS);
+        if (proLv3Bps > MAX_TOTAL_RECOVERY_BPS) revert RecoveryCapExceeded(proLv3Bps, MAX_TOTAL_RECOVERY_BPS);
+        if (ownerTaxBps > 3_000) revert RecoveryCapExceeded(ownerTaxBps, 3_000);
+        baseDismantleRecoveryBps = baseBps;
+        proLv3DismantleRecoveryBps = proLv3Bps;
+        dismantleOwnerTaxBps = ownerTaxBps;
+    }
+
+    /// @notice S-12d: Quotes ship dismantle recovery at `planetId` (strictly < 65% total recovery cap).
+    function quoteDismantle(uint256 planetId, uint16 hullModelId)
+        public
+        view
+        returns (
+            uint256 recoveryBps,
+            uint256 playerFuel,
+            uint256 ownerTaxFuel,
+            uint256 playerSilicon,
+            uint256 playerHexSteel,
+            uint256 playerCrystal
+        )
+    {
+        if (isProShipyardActive(planetId)) {
+            uint8 lv = proShipyards[planetId].level;
+            recoveryBps = lv == 3 ? proLv3DismantleRecoveryBps : (lv == 2 ? proLv2DismantleRecoveryBps : proLv1DismantleRecoveryBps);
+        } else {
+            recoveryBps = baseDismantleRecoveryBps;
+        }
+        if (recoveryBps > MAX_TOTAL_RECOVERY_BPS) {
+            recoveryBps = MAX_TOTAL_RECOVERY_BPS;
+        }
+
+        ShipBuildCost memory cost = _buildCosts[hullModelId];
+        uint256 baseFuel = cost.fuelCost != 0 ? cost.fuelCost : gameConfig.getConfig().fleetBuildFuelCost;
+        uint256 grossFuel = (baseFuel * recoveryBps) / BPS_DENOMINATOR;
+        uint256 grossSil = (cost.siliconCost * recoveryBps) / BPS_DENOMINATOR;
+        uint256 grossHex = (cost.hexSteelCost * recoveryBps) / BPS_DENOMINATOR;
+        uint256 grossCry = (cost.crystalCost * recoveryBps) / BPS_DENOMINATOR;
+
+        bool hasOuterOwner = planetId != mainPlanetId && address(planets) != address(0);
+        uint256 taxBps = hasOuterOwner ? dismantleOwnerTaxBps : 0;
+
+        ownerTaxFuel = (grossFuel * taxBps) / BPS_DENOMINATOR;
+        playerFuel = grossFuel - ownerTaxFuel;
+        playerSilicon = grossSil - (grossSil * taxBps) / BPS_DENOMINATOR;
+        playerHexSteel = grossHex - (grossHex * taxBps) / BPS_DENOMINATOR;
+        playerCrystal = grossCry - (grossCry * taxBps) / BPS_DENOMINATOR;
+    }
+
+    /// @notice S-12d: Dismantles a non-Pioneer ship unit, recovering materials strictly < 65% of retail cost.
+    function dismantleShip(uint256 fleetId, uint256 shipIndex)
+        external
+        returns (uint256 playerFuel, uint256 ownerTaxFuel)
+    {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        uint256 planetId = info.dockedPlanetId;
+        if (planetId == 0) revert FleetMustBeDocked(fleetId);
+
+        uint16 hullModelId = fleetRoster.removeShipUnit(fleetId, shipIndex);
+        uint256 recoveryBps;
+        uint256 pSil;
+        uint256 pHex;
+        uint256 pCry;
+        (recoveryBps, playerFuel, ownerTaxFuel, pSil, pHex, pCry) = quoteDismantle(planetId, hullModelId);
+
+        if (address(fuelToken) != address(0) && fuelToken.minters(address(this))) {
+            if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
+            if (ownerTaxFuel > 0 && address(planets) != address(0)) {
+                fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
+            }
+        }
+        if (address(resourceTokens) != address(0)) {
+            if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
+            if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);
+            if (pCry > 0) resourceTokens.mint(msg.sender, RES_CRYSTAL, pCry);
+        }
+
+        fleetState.touchAction(fleetId);
+        emit ShipDismantled(fleetId, msg.sender, planetId, hullModelId, recoveryBps, playerFuel, ownerTaxFuel);
+    }
+
+    /// @notice S-12b: Dynamic owner of a planet's Pro Shipyard follows current PlanetNFT ownership (survives deed transfer).
+    function getProShipyardOwner(uint256 planetId) external view returns (address) {
+        if (!proShipyards[planetId].built) return address(0);
+        if (address(planets) != address(0)) {
+            return planets.ownerOf(planetId);
+        }
+        return proShipyards[planetId].operator;
+    }
+
     function setShipTradeTaxBps(uint256 newTaxBps) external onlyOwner {
         if (newTaxBps < MIN_SHIP_TRADE_TAX_BPS || newTaxBps > MAX_SHIP_TRADE_TAX_BPS) {
             revert InvalidShipTradeTaxBps(newTaxBps);
@@ -249,27 +388,108 @@ contract Shipyard is Ownable {
         emit ProShipyardDiscountUpdated(newDiscountBps);
     }
 
-    /// @notice S-11g: Builds a Pro Shipyard Facility on `planetId` (high sunk cost + 1d initial maintenance).
-    function buildProShipyard(uint256 planetId) external {
-        if (proShipyards[planetId].built) revert ProShipyardAlreadyBuilt(planetId);
-        if (proBuildFuelCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, proBuildFuelCost);
-        if (proBuildSiliconCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, proBuildSiliconCost);
-        if (proBuildHexSteelCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_HEX_STEEL, proBuildHexSteelCost);
-        if (proBuildCrystalCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_CRYSTAL, proBuildCrystalCost);
-
-        uint64 paidUntil = uint64(block.timestamp + 1 days);
-        proShipyards[planetId] = ProShipyard({built: true, operator: msg.sender, paidUntil: paidUntil});
-        emit ProShipyardBuilt(planetId, msg.sender, paidUntil);
+    /// @notice S-12c: Returns cumulative cost, daily maintenance, and discount for Pro Shipyard tier 1..3.
+    function getProShipyardTierSpec(uint8 level) public view returns (ProShipyardTierSpec memory spec) {
+        if (level == 1) {
+            return ProShipyardTierSpec({
+                totalFuelCost: 300e18,
+                totalSiliconCost: 100,
+                totalHexSteelCost: 40,
+                totalCrystalCost: 15,
+                maintFuelPerDay: 20e18,
+                maintSiliconPerDay: 10,
+                discountBps: proShipyardTier1DiscountBps
+            });
+        }
+        if (level == 2) {
+            return ProShipyardTierSpec({
+                totalFuelCost: 900e18,
+                totalSiliconCost: 260,
+                totalHexSteelCost: 120,
+                totalCrystalCost: 45,
+                maintFuelPerDay: 50e18,
+                maintSiliconPerDay: 25,
+                discountBps: proShipyardTier2DiscountBps
+            });
+        }
+        if (level == 3) {
+            return ProShipyardTierSpec({
+                totalFuelCost: proBuildFuelCost,
+                totalSiliconCost: proBuildSiliconCost,
+                totalHexSteelCost: proBuildHexSteelCost,
+                totalCrystalCost: proBuildCrystalCost,
+                maintFuelPerDay: proMaintFuelPerDay,
+                maintSiliconPerDay: proMaintSiliconPerDay,
+                discountBps: proShipyardDiscountBps
+            });
+        }
+        revert InvalidProShipyardTargetLevel(0, level);
     }
 
-    /// @notice S-11g: Pays daily maintenance for a Pro Shipyard Facility so its 30%-40% mass-production discount stays active.
+    /// @notice S-12c: Quotes exact incremental upgrade cost from current tier to `targetLevel` (pays difference only).
+    function quoteProShipyardUpgradeCost(uint256 planetId, uint8 targetLevel)
+        public
+        view
+        returns (uint256 fuelDelta, uint256 siliconDelta, uint256 hexSteelDelta, uint256 crystalDelta)
+    {
+        uint8 curLevel = proShipyards[planetId].level;
+        if (targetLevel == 0 || targetLevel > 3 || targetLevel <= curLevel) {
+            revert InvalidProShipyardTargetLevel(curLevel, targetLevel);
+        }
+        ProShipyardTierSpec memory target = getProShipyardTierSpec(targetLevel);
+        if (curLevel == 0) {
+            return (target.totalFuelCost, target.totalSiliconCost, target.totalHexSteelCost, target.totalCrystalCost);
+        }
+        ProShipyardTierSpec memory cur = getProShipyardTierSpec(curLevel);
+        fuelDelta = target.totalFuelCost - cur.totalFuelCost;
+        siliconDelta = target.totalSiliconCost - cur.totalSiliconCost;
+        hexSteelDelta = target.totalHexSteelCost - cur.totalHexSteelCost;
+        crystalDelta = target.totalCrystalCost - cur.totalCrystalCost;
+    }
+
+    /// @notice S-12c: Builds or upgrades a Pro Shipyard to `targetLevel` (1..3), paying only the incremental difference.
+    function buildOrUpgradeProShipyard(uint256 planetId, uint8 targetLevel) public {
+        if (address(planets) != address(0) && planets.ownerOf(planetId) != msg.sender) {
+            revert OnlyPlanetOwner(msg.sender, planetId);
+        }
+        ProShipyard storage ps = proShipyards[planetId];
+        uint8 curLevel = ps.level;
+        (uint256 fDelta, uint256 sDelta, uint256 hDelta, uint256 cDelta) =
+            quoteProShipyardUpgradeCost(planetId, targetLevel);
+
+        if (fDelta > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, fDelta);
+        if (sDelta > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, sDelta);
+        if (hDelta > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_HEX_STEEL, hDelta);
+        if (cDelta > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_CRYSTAL, cDelta);
+
+        uint64 minPaidUntil = uint64(block.timestamp + 1 days);
+        uint64 newPaidUntil = ps.paidUntil > minPaidUntil ? ps.paidUntil : minPaidUntil;
+        ps.built = true;
+        ps.level = targetLevel;
+        ps.operator = msg.sender;
+        ps.paidUntil = newPaidUntil;
+
+        if (curLevel == 0) {
+            emit ProShipyardBuilt(planetId, msg.sender, newPaidUntil);
+        }
+        emit ProShipyardUpgraded(planetId, msg.sender, curLevel, targetLevel, newPaidUntil);
+    }
+
+    /// @notice S-11g/S-12c: Direct Lv.3 Pro Shipyard build entrypoint (backwards compatible with S-11g/S-12a/S-12b).
+    function buildProShipyard(uint256 planetId) external {
+        if (proShipyards[planetId].built) revert ProShipyardAlreadyBuilt(planetId);
+        buildOrUpgradeProShipyard(planetId, 3);
+    }
+
+    /// @notice S-11g/S-12c: Pays tier-scaled daily maintenance so Pro Shipyard discount stays active.
     function payProShipyardMaintenance(uint256 planetId, uint256 numDays) external {
         ProShipyard storage ps = proShipyards[planetId];
         if (!ps.built) revert ProShipyardNotBuilt(planetId);
         if (numDays == 0) revert InvalidMaintenanceDays();
 
-        cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, proMaintFuelPerDay * numDays);
-        cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, proMaintSiliconPerDay * numDays);
+        ProShipyardTierSpec memory spec = getProShipyardTierSpec(ps.level);
+        cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, spec.maintFuelPerDay * numDays);
+        cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, spec.maintSiliconPerDay * numDays);
 
         uint64 baseTs = ps.paidUntil > uint64(block.timestamp) ? ps.paidUntil : uint64(block.timestamp);
         ps.paidUntil = uint64(uint256(baseTs) + numDays * 1 days);
@@ -278,10 +498,10 @@ contract Shipyard is Ownable {
 
     function isProShipyardActive(uint256 planetId) public view returns (bool) {
         ProShipyard memory ps = proShipyards[planetId];
-        return ps.built && block.timestamp <= ps.paidUntil;
+        return ps.built && ps.level > 0 && block.timestamp <= ps.paidUntil;
     }
 
-    /// @notice S-11g: Quotes effective build cost on `planetId` (30%-40% cheaper when Pro Shipyard is built & maintained).
+    /// @notice S-12c: Quotes effective build cost on `planetId` applying single active tier discount (8%/20%/35%); supersedes S-11g 35% with zero stacking.
     function quoteEffectiveBuildCost(uint256 planetId, uint16 hullModelId)
         public
         view
@@ -296,7 +516,8 @@ contract Shipyard is Ownable {
         ShipBuildCost memory cost = _buildCosts[hullModelId];
         uint256 baseFuel = cost.fuelCost != 0 ? cost.fuelCost : gameConfig.getConfig().fleetBuildFuelCost;
         if (isProShipyardActive(planetId)) {
-            uint256 mult = BPS_DENOMINATOR - proShipyardDiscountBps;
+            uint256 disc = getProShipyardTierSpec(proShipyards[planetId].level).discountBps;
+            uint256 mult = BPS_DENOMINATOR - disc;
             fuelCost = (baseFuel * mult) / BPS_DENOMINATOR;
             siliconCost = (cost.siliconCost * mult) / BPS_DENOMINATOR;
             hexSteelCost = (cost.hexSteelCost * mult) / BPS_DENOMINATOR;

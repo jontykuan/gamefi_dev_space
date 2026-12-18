@@ -47,6 +47,7 @@ contract OrderbookMarket {
     mapping(uint256 => Order) public orders;
 
     error BlacklistedByPlanet(uint256 planetId, address user);
+    error PlanetNotPublic(uint256 planetId);
     error OrderInactiveOrExpired(uint256 orderId);
     error BuyerTaxExceedsMax(uint16 currentTaxBps, uint16 maxBuyerTaxBps);
     error InsufficientOrderAmount(uint256 remaining, uint256 requested);
@@ -118,6 +119,7 @@ contract OrderbookMarket {
     ) external returns (uint256 orderId) {
         if (amount == 0 || pricePerUnitFuel == 0 || expiryBlock <= block.number) revert InvalidOrderParams();
         if (infra.isBlacklisted(planetId, msg.sender)) revert BlacklistedByPlanet(planetId, msg.sender);
+        if (!infra.isPlanetCoordsPublic(planetId)) revert PlanetNotPublic(planetId);
 
         uint256 unitW = infra.getUnitWeight(resourceId);
         (, uint256 placedDay) = infra.consumeDailyQuota(planetId, msg.sender, resourceId, amount);
@@ -168,6 +170,7 @@ contract OrderbookMarket {
         Order storage o = orders[orderId];
         if (!o.active || block.number > o.expiryBlock) revert OrderInactiveOrExpired(orderId);
         if (infra.isBlacklisted(o.planetId, msg.sender)) revert BlacklistedByPlanet(o.planetId, msg.sender);
+        if (!infra.isPlanetCoordsPublic(o.planetId)) revert PlanetNotPublic(o.planetId);
         if (fillAmount == 0 || fillAmount > o.remainingAmount) {
             revert InsufficientOrderAmount(o.remainingAmount, fillAmount);
         }
@@ -285,6 +288,29 @@ contract OrderbookMarket {
             resourceTokens.mint(msg.sender, uint256(o.resourceId), rem);
         }
         emit OrderCancelled(orderId);
+    }
+
+    /// @notice S-12f: Quotes regional outer-planet orderbook tax vs main-planet high tax.
+    ///         Outer-planet regional orderbooks avoid the 70% main-planet high tax completely.
+    function quoteRegionalOrderTax(uint256 planetId, bool isBoundOrder)
+        external
+        view
+        returns (
+            uint256 baseTaxBps,
+            uint256 planetTaxBps,
+            uint256 mainPlanetHighTaxBps,
+            bool avoidsMainPlanetHighTax
+        )
+    {
+        baseTaxBps = _marketBaseTaxBps();
+        planetTaxBps = infra.planetTaxBps(planetId);
+        if (planetId == mainPlanetId && isBoundOrder && _isMainPlanetTradeEnabled()) {
+            mainPlanetHighTaxBps = _mainPlanetTradeTaxBps();
+            avoidsMainPlanetHighTax = false;
+        } else {
+            mainPlanetHighTaxBps = 0;
+            avoidsMainPlanetHighTax = planetId != mainPlanetId;
+        }
     }
 
     function _marketBaseTaxBps() internal view returns (uint256) {

@@ -73,8 +73,8 @@ contract ShipHullRegistry is Ownable {
                 attack: 20,
                 speedBps: 10_000,
                 fuelBurnBps: 10_000,
-                cargoCapacity: 1_000,
-                miningBonusBps: DEFAULT_BONUS_BPS,
+                cargoCapacity: 400, // S-12e: strictly below mass-produced warships (600/800/1600)
+                miningBonusBps: 5_000, // S-12e: 50% unit mining efficiency vs 100% mass-produced ships
                 salvageRecoveryBps: DEFAULT_BONUS_BPS,
                 isSoulbound: true,
                 enabled: true,
@@ -183,6 +183,20 @@ contract ShipHullRegistry is Ownable {
         ShipHull storage h = _hulls[modelId];
         if (!h.exists) revert HullModelNotRegistered(modelId);
         return h.isSoulbound;
+    }
+
+    /// @notice S-12e: Returns per-hull harvest slot capacity (Pioneer=1 < mass-produced warships=2).
+    function getHarvestSlotAllowance(uint16 modelId) external view returns (uint8) {
+        ShipHull storage h = _hulls[modelId];
+        if (!h.exists) revert HullModelNotRegistered(modelId);
+        return modelId == HULL_PIONEER ? 1 : 2;
+    }
+
+    /// @notice S-12e: Returns per-hull mining FUEL/harvest efficiency in bps (Pioneer=5000 < warships=10000).
+    function getMiningEfficiencyBps(uint16 modelId) external view returns (uint16) {
+        ShipHull storage h = _hulls[modelId];
+        if (!h.exists) revert HullModelNotRegistered(modelId);
+        return h.miningBonusBps;
     }
 
     function getCargoCapacity(uint16 modelId) external view returns (uint256) {

@@ -27,7 +27,10 @@ contract PlanetInfra is Ownable {
 
     mapping(address => bool) public authorizedMarkets;
     mapping(uint16 => uint256) public resourceUnitWeight;
-    mapping(uint256 => uint8) public infraLevel; // 0..3
+    mapping(uint256 => uint8) public infraLevel;
+    // S-12g/S-12r2: Planet public commercial-port toggle (on-chain coords remain readable;
+    // false = stealth base: hidden from GameLens, blocks external docking & Orderbook).
+    mapping(uint256 => bool) private _planetHidden;
     mapping(uint256 => uint16) public planetTaxBps;
     mapping(uint256 => uint256) public planetDockingFeePerHour;
 
@@ -36,6 +39,8 @@ contract PlanetInfra is Ownable {
     // planetId => day => user => used CargoWeight
     mapping(uint256 => mapping(uint256 => mapping(address => uint256))) public dailyQuotaUsed;
 
+    error OnlyPlanetOwner(address caller, uint256 planetId);
+    error MainPlanetAlwaysPublic();
     error UnauthorizedPlanetOwner();
     error UnauthorizedQuotaCaller(address caller);
     error InvalidInfraLevel(uint8 level);
@@ -49,6 +54,7 @@ contract PlanetInfra is Ownable {
     event ResourceRegistryUpdated(address indexed resourceRegistry);
     event FacilityRegistryUpdated(address indexed facilityRegistry);
     event InfraUpgraded(uint256 indexed planetId, uint8 level);
+    event PlanetCoordVisibilityUpdated(uint256 indexed planetId, bool isPublic);
     event PlanetTaxUpdated(uint256 indexed planetId, uint16 taxBps);
     event PlanetDockingFeeUpdated(uint256 indexed planetId, uint256 feePerHour);
     event BlacklistUpdated(uint256 indexed planetId, uint256 indexed epoch, address indexed user, bool blocked);
@@ -238,6 +244,20 @@ contract PlanetInfra is Ownable {
         if (level > 3) revert InvalidInfraLevel(level);
         infraLevel[planetId] = level;
         emit InfraUpgraded(planetId, level);
+    }
+
+    /// @notice S-12g/S-12r2: True when planet is open as a public commercial port (listed in GameLens, open for external docking & Orderbook).
+    function isPlanetCoordsPublic(uint256 planetId) public view returns (bool) {
+        if (planetId == mainPlanetId) return true;
+        return !_planetHidden[planetId];
+    }
+
+    /// @notice S-12g/S-12r2: Planet owner toggles between public commercial port (true) and private stealth base (false).
+    function setPlanetCoordsPublic(uint256 planetId, bool isPublic) external {
+        if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
+        if (planetId == mainPlanetId && !isPublic) revert MainPlanetAlwaysPublic();
+        _planetHidden[planetId] = !isPublic;
+        emit PlanetCoordVisibilityUpdated(planetId, isPublic);
     }
 
     function setPlanetTaxBps(uint256 planetId, uint16 taxBps) external {

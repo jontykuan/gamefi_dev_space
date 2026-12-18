@@ -131,9 +131,9 @@ contract ShipyardAndRosterMergeTest is Test {
         docking.dockAtPlanet(fAlice, mainPlanetId, 0);
         vm.stopPrank();
 
-        // Pioneer alone has 1,000 cargo capacity
+        // Pioneer alone has 400 cargo capacity (S-12e)
         (,,, uint256 initCap) = ledger.getCargoUsage(fAlice);
-        assertEq(initCap, 1_000);
+        assertEq(initCap, 400);
 
         // Fund Alice with mixed bound + unbound FUEL and Table 3 minerals for 101 + 201 + 301
         // Total needed: 450e18 FUEL (80e18 bound + 370e18 unbound), 190 Silicon (100 bound + 90 unbound), 95 Hex Steel, 50 Crystal
@@ -150,17 +150,17 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shipyard.HullNotBuildableInShipyard.selector, 0));
         shipyard.buildShip(fAlice, 0);
 
-        // 1. Build 101 Assault (+600 cap) -> auto-seeds Pioneer (0, 1000) + Assault (101, 600) = 1,600
+        // 1. Build 101 Assault (+600 cap) -> auto-seeds Pioneer (0, 400) + Assault (101, 600) = 1,000
         (uint256 len1, uint256 cap1) = shipyard.buildShip(fAlice, 101);
         assertEq(len1, 2);
-        assertEq(cap1, 1_600);
+        assertEq(cap1, 1_000);
         assertEq(ledger.getBoundBalance(alice, 0), 0); // 80e18 bound FUEL consumed first
         assertEq(ledger.getBoundBalance(alice, 1), 40); // 60 of 100 bound Silicon consumed first
 
-        // 2. Build 201 Shield (+1,600 cap) -> total 3,200
+        // 2. Build 201 Shield (+1,600 cap) -> total 2,600
         (uint256 len2, uint256 cap2) = shipyard.buildShip(fAlice, 201);
         assertEq(len2, 3);
-        assertEq(cap2, 3_200);
+        assertEq(cap2, 2_600);
 
         // 3. Undock and dock at outer planet WITHOUT repair bay -> reverts PlanetLacksRepairBay
         docking.undock(fAlice);
@@ -168,17 +168,17 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shipyard.PlanetLacksRepairBay.selector, outerNoBay));
         shipyard.buildShip(fAlice, 301);
 
-        // 4. Move to outer planet WITH repair bay -> Build 301 Disruptor (+800 cap) -> total 4,000
+        // 4. Move to outer planet WITH repair bay -> Build 301 Disruptor (+800 cap) -> total 3,400
         docking.undock(fAlice);
         docking.dockAtPlanet(fAlice, outerWithBay, 0);
         (uint256 len3, uint256 cap3) = shipyard.buildShip(fAlice, 301);
         assertEq(len3, 4);
-        assertEq(cap3, 4_000);
+        assertEq(cap3, 3_400);
         vm.stopPrank();
 
-        // Verify CargoLedger dynamic capacity reflects merged roster (4,000) and FleetRoster ShipUnit[] entries
+        // Verify CargoLedger dynamic capacity reflects merged roster (3,400) and FleetRoster ShipUnit[] entries
         (,,, uint256 liveCap) = ledger.getCargoUsage(fAlice);
-        assertEq(liveCap, 4_000);
+        assertEq(liveCap, 3_400);
 
         uint16[] memory models = roster.getFleetHullModels(fAlice);
         assertEq(models.length, 4);

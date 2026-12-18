@@ -54,8 +54,8 @@ contract ShipHullRegistryTest is Test {
         assertEq(uint8(h0.shipClass), uint8(IFleetState.ShipClass.Civilian));
         assertEq(h0.tier, 0);
         assertEq(h0.moduleSlots, 1);
-        assertEq(h0.cargoCapacity, 1_000);
-        assertEq(h0.miningBonusBps, 10_000);
+        assertEq(h0.cargoCapacity, 400); // S-12e
+        assertEq(h0.miningBonusBps, 5_000); // S-12e
         assertEq(h0.salvageRecoveryBps, 10_000);
         assertTrue(h0.isSoulbound);
         assertTrue(h0.enabled);

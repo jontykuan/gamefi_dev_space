@@ -66,6 +66,11 @@ contract ShipRepair is Ownable {
     uint256 public repairFuelPerDurability = 5e18;
     uint16 public repairBayDiscountBps = 8_000; // 80% (8折)
 
+    // S-12g: Deep-space emergency repair (3x cost, max 25% missing durability restored) & Refuel Station tax (5%)
+    uint256 public constant DEEP_SPACE_COST_MULTIPLIER_BPS = 30_000; // 3x cost
+    uint256 public constant DEEP_SPACE_RECOVERY_BPS = 2_500; // only 25% of missing durability restored
+    uint16 public refuelStationTaxBps = 500; // 5% service tax to planet owner
+
     error UnauthorizedFleetOwner(uint256 fleetId);
     error FleetInTransitCannotRepair(uint256 fleetId);
     error FleetMustBeDocked(uint256 fleetId);
@@ -74,9 +79,17 @@ contract ShipRepair is Ownable {
     error InvalidRepairBayLevel(uint8 level);
     error InvalidRepairDiscountBps(uint16 discountBps);
     error ShipForcedScrapped(uint256 fleetId, uint256 shipIndex, uint256 repairCount, uint256 maxRepairs);
+    error FleetMustBeUndockedForDeepSpaceRepair(uint256 fleetId);
+    error ZeroRefuelAmount();
 
     event RepairBayProviderUpdated(address indexed provider);
     event RepairUnitCostsUpdated(uint256 siliconPerDurability, uint256 fuelPerDurability, uint16 bayDiscountBps);
+    event DeepSpaceEmergencyRepaired(
+        uint256 indexed fleetId, uint256 indexed shipIndex, uint256 restoredPoints, uint256 fuelBurned, uint256 siliconUsed
+    );
+    event StationRefueled(
+        uint256 indexed planetId, uint256 indexed fleetId, address indexed payer, uint256 fuelAmount, uint256 ownerTaxFuel
+    );
     event ShipRepaired(
         uint256 indexed fleetId,
         uint256 indexed shipIndex,
@@ -214,6 +227,64 @@ contract ShipRepair is Ownable {
             q.hexSteelCost,
             q.aetheriumCost
         );
+    }
+
+    /// @notice S-12g: Deep-space emergency repair — extremely poor efficiency (3x unit cost, max 25% missing durability restored).
+    function deepSpaceEmergencyRepair(uint256 fleetId, uint256 shipIndex)
+        external
+        returns (uint256 restoredPoints, uint256 fuelBurned, uint256 siliconUsed)
+    {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        if (info.state == IFleetState.FleetState.InTransit) revert FleetInTransitCannotRepair(fleetId);
+        if (info.dockedPlanetId != 0) revert FleetMustBeUndockedForDeepSpaceRepair(fleetId);
+
+        if (fleetRoster.shipScrapped(fleetId, shipIndex)) {
+            revert ShipForcedScrapped(
+                fleetId, shipIndex, fleetRoster.shipRepairCount(fleetId, shipIndex), fleetRoster.maxRepairCount()
+            );
+        }
+        (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
+        if (unit.hp >= unit.maxHp) revert ShipAlreadyFullHp(fleetId, shipIndex);
+
+        uint256 missing = unit.maxHp - unit.hp;
+        restoredPoints = (missing * DEEP_SPACE_RECOVERY_BPS) / BPS_DENOMINATOR;
+        if (restoredPoints == 0) restoredPoints = 1;
+
+        fuelBurned = (restoredPoints * repairFuelPerDurability * DEEP_SPACE_COST_MULTIPLIER_BPS) / BPS_DENOMINATOR;
+        siliconUsed = (restoredPoints * repairSiliconPerDurability * DEEP_SPACE_COST_MULTIPLIER_BPS) / BPS_DENOMINATOR;
+
+        if (fuelBurned > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, fuelBurned);
+        if (siliconUsed > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, siliconUsed);
+
+        (, bool scrapped) = fleetRoster.recordShipRepair(fleetId, shipIndex);
+        if (!scrapped) {
+            fleetRoster.setShipHp(fleetId, shipIndex, unit.hp + restoredPoints);
+        }
+        fleetState.touchAction(fleetId);
+        emit DeepSpaceEmergencyRepaired(fleetId, shipIndex, restoredPoints, fuelBurned, siliconUsed);
+    }
+
+    /// @notice S-12g: Refuel Station service at an outer planet with a Repair Bay, paying service tax to planet owner.
+    function refuelAtStation(uint256 fleetId, uint256 fuelAmount) external returns (uint256 ownerTaxFuel) {
+        if (fuelAmount == 0) revert ZeroRefuelAmount();
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        uint256 planetId = info.dockedPlanetId;
+        if (planetId == 0) revert FleetMustBeDocked(fleetId);
+
+        (uint8 bayLevel, bool isMainFree) = _effectiveBayLevel(planetId);
+        if (bayLevel == 0) revert NoRepairBayOnPlanet(planetId);
+
+        address planetOwner = planets.ownerOf(planetId);
+        if (!isMainFree && planetOwner != msg.sender) {
+            ownerTaxFuel = (fuelAmount * refuelStationTaxBps) / BPS_DENOMINATOR;
+            if (ownerTaxFuel > 0) {
+                fuelToken.transferFrom(msg.sender, planetOwner, ownerTaxFuel);
+            }
+        }
+        fleetState.touchAction(fleetId);
+        emit StationRefueled(planetId, fleetId, msg.sender, fuelAmount, ownerTaxFuel);
     }
 
     function _effectiveBayLevel(uint256 planetId) internal view returns (uint8 bayLevel, bool isMainFree) {
