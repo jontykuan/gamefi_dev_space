@@ -41,6 +41,7 @@ export const FORBIDDEN_RULES = [
   { id: "alias-escrow-old2", pattern: /通訊結算/g, reason: "禁用「通訊結算」，請改用「遠程結算」" },
   { id: "tech-coordhash", pattern: /\bcoordHash\b/g, reason: "玩家文案禁止露出 coordHash，請移至除錯區" },
   { id: "tech-ultrahonk", pattern: /\bUltraHonk\b/g, reason: "玩家文案禁止露出 UltraHonk，請移至除錯區" },
+  { id: "ui-fn-name-parens", pattern: /（[a-z][A-Za-z0-9]*(?:\s*(?:→|->)\s*[a-z][A-Za-z0-9]*)*）/g, reason: "玩家介面禁止露出括號英文合約函式名稱" },
 ];
 
 const UI_DEED_ENGLISH_RULE = {

@@ -56,6 +56,13 @@
     details.advanced-box { margin-top: 8px; border: 1px dashed #334155; border-radius: 6px; padding: 8px 10px; background: #070b14; }
     details.advanced-box summary { cursor: pointer; font-size: 0.8rem; color: #94a3b8; user-select: none; }
     pre { background: #020617; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; color: #a7f3d0; max-height: 220px; white-space: pre-wrap; margin: 8px 0 0 0; }
+    .u08-hud {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      font-size: 0.78rem; color: #cbd5e1; background: #0b1220;
+      border: 1px solid #2c3e5e; border-radius: 999px; padding: 4px 12px;
+    }
+    .u08-hud strong { color: #7dd3fc; font-weight: 600; }
+    .u08-hud .hud-sep { color: #475569; }
   </style>
 </head>
 <body>
@@ -63,6 +70,13 @@
     <div class="u08-brand">
       <h1 class="pixel-shell" data-i18n="app.brand">最後錨點 Lastmoor</h1>
       <span id="netBadge" class="badge active">自動載入 deployments.json...</span>
+    </div>
+    <div id="bridgeHudBar" class="u08-hud" role="status" aria-label="艦隊常駐狀態列">
+      <span>目前艦隊：<strong id="hudFleetId">--</strong></span>
+      <span class="hud-sep">｜</span>
+      <span>停泊狀態：<strong id="hudDockStatus">未連線</strong></span>
+      <span class="hud-sep">｜</span>
+      <span>配給 <strong id="hudBoundFuel">-- FUEL</strong>／可交易 <strong id="hudTradableFuel">-- FUEL</strong></span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="walletStatusBadge" class="badge">未連線</span>
@@ -185,7 +199,7 @@
               <div><label>卸貨資源</label><select id="unloadResourceId"><option value="1">矽鐵</option><option value="2">振晶</option><option value="3">精華</option><option value="4">海克斯鋼</option></select></div>
               <div><label>卸貨數量</label><input id="unloadAmount" type="number" value="10" /></div>
             </div>
-            <button id="btnOneClickUnload" type="button" class="btn-ok">一鍵卸貨至錢包（unloadCargo）</button>
+            <button id="btnOneClickUnload" type="button" class="btn-ok">一鍵卸貨至錢包</button>
           </div>
 
           <div class="sub-panel">
@@ -199,7 +213,7 @@
             </select>
             <div class="row">
               <div><label>批次／原液投入量</label><input id="recBatchCount" type="number" value="10" /></div>
-              <div><button id="btnExecuteRefine" type="button">執行 REC 精煉（refine）</button></div>
+              <div><button id="btnExecuteRefine" type="button">執行配方精煉</button></div>
             </div>
             <div id="recQuotePreview" class="tactical-hint">REC-04 需星球建有中子離心廠，否則按鈕將自動反灰提示。</div>
           </div>
@@ -254,23 +268,28 @@
             <div><label>Fleet ID</label><input id="fleetId" type="number" value="1" /></div>
             <div><label>Ping ID</label><input id="pingId" type="number" value="1" /></div>
           </div>
-          <button id="btnSyncFleet" type="button">讀取鏈上 FleetInfo 與 Ping</button>
+          <button id="btnSyncFleet" type="button">同步艦隊與雷達訊號</button>
 
-          <label>目前私有座標 (oldX, oldY, oldZ) 與 oldSalt</label>
+          <label>目前私有座標 (X, Y, Z)</label>
           <div class="row">
-            <input id="ox" type="number" placeholder="oldX" />
-            <input id="oy" type="number" placeholder="oldY" />
-            <input id="oz" type="number" placeholder="oldZ" />
+            <input id="ox" type="number" placeholder="目前 X" />
+            <input id="oy" type="number" placeholder="目前 Y" />
+            <input id="oz" type="number" placeholder="目前 Z" />
           </div>
-          <input id="osalt" placeholder="oldSalt（自動載入或由 EIP-712 還原）" />
 
-          <label>新私有座標 (newX, newY, newZ)</label>
+          <label>新私有座標 (X, Y, Z)</label>
           <div class="row">
-            <input id="nx" type="number" placeholder="newX" />
-            <input id="ny" type="number" placeholder="newY" />
-            <input id="nz" type="number" placeholder="newZ" />
+            <input id="nx" type="number" placeholder="新 X" />
+            <input id="ny" type="number" placeholder="新 Y" />
+            <input id="nz" type="number" placeholder="新 Z" />
           </div>
-          <input id="nsalt" placeholder="由 EIP-712 自動派生（無須手填）" readonly />
+          <details id="radarSaltAdvanced" class="advanced-box">
+            <summary>進階：金鑰鹽值（自動派生，一般無須手動輸入）</summary>
+            <label>目前座標鹽值</label>
+            <input id="osalt" placeholder="自動載入或由 EIP-712 還原" />
+            <label>新座標鹽值</label>
+            <input id="nsalt" placeholder="由 EIP-712 自動派生（無須手填）" readonly />
+          </details>
           <div class="warn">移動與回應雷達訊號會自動透過確定性金鑰簽名保護座標並安全保存紀錄。</div>
 
           <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法產生真實 ZK proof">回應雷達訊號（產證送出）</button>
@@ -285,8 +304,10 @@
             <div><label>Y</label><input id="ey" type="number" placeholder="y" /></div>
             <div><label>Z</label><input id="ez" type="number" placeholder="z" /></div>
           </div>
-          <label>Salt（自動帶入 EIP-712 派生鹽值）</label>
-          <input id="esalt" placeholder="salt" />
+          <details id="exploreSaltAdvanced" class="advanced-box">
+            <summary>進階：探索鹽值（自動帶入）</summary>
+            <input id="esalt" placeholder="由 EIP-712 自動帶入" />
+          </details>
           <button id="btnExplore" type="button">探索並等待隨機數結算</button>
           <pre id="exploreLog">[系統] 星域探索模組待命。</pre>
         </div>
@@ -327,7 +348,7 @@
             </div>
           </div>
           <div class="tactical-hint">公開後將開放外來艦停泊與物資市場掛單；掛單中禁止切回隱藏星球。</div>
-          <button id="btnTogglePlanetPublic" type="button">切換星球公開狀態（setPlanetCoordsPublic）</button>
+          <button id="btnTogglePlanetPublic" type="button">切換星球公開狀態</button>
           <div id="reasonTogglePlanetPublic" class="disabled-reason"></div>
         </div>
 
@@ -358,7 +379,7 @@
             </div>
             <div><label>入編艦隊 ID</label><input id="shipBuildFleetId" type="number" value="1" /></div>
           </div>
-          <button id="btnShipyardBuildShip" type="button">於船廠量產造船（buildShipAtShipyard）</button>
+          <button id="btnShipyardBuildShip" type="button">於船廠量產造船</button>
           <div id="reasonBuildShip" class="disabled-reason"></div>
           <pre id="industryLog">[系統] 船廠與設施待命（連線錢包後自動檢查所有權與材料條件）。</pre>
         </div>
@@ -371,7 +392,7 @@
               <div><label>艦隊 ID</label><input id="dismantleFleetId" type="number" value="1" /></div>
               <div><label>艦船編號</label><input id="dismantleUnitId" type="number" value="1" /></div>
             </div>
-            <button id="btnDismantleShip" type="button" class="btn-warn">拆解船艦（dismantleShip）</button>
+            <button id="btnDismantleShip" type="button" class="btn-warn">拆解船艦</button>
             <div id="reasonDismantleShip" class="disabled-reason"></div>
           </div>
 
@@ -406,14 +427,14 @@
           </div>
           <button id="btnCheckInfra" type="button">檢查星球基建等級與今日配額</button>
           <div id="infraGuide" class="warn" style="display:none;"></div>
-          <button id="btnUpgradeInfra" type="button" class="btn-warn" style="display:none;">一鍵升級星球基建至 Lv.1（setInfraLevel）</button>
+          <button id="btnUpgradeInfra" type="button" class="btn-warn" style="display:none;">一鍵升級星球基建至 Lv.1</button>
           <div class="row">
             <div><label>掛單數量 (Amount)</label><input id="orderAmount" type="number" value="10" /></div>
             <div><label>單價 (FUEL)</label><input id="orderPriceFuel" value="1" /></div>
           </div>
           <label>有效區塊數（目前區塊 + offset）</label>
           <input id="orderExpiryOffset" type="number" value="200" />
-          <button id="btnPlaceOrder" type="button">送出市場掛單（placeOrder）</button>
+          <button id="btnPlaceOrder" type="button">送出市場掛單</button>
           <div id="reasonPlaceOrder" class="disabled-reason"></div>
           <div class="sub-panel">
             <div class="sub-panel-title"><span>吃單買入 / 撤銷掛單（防塵埃最小成交量 &gt;= 5，稅額 ceil 進位）</span></div>
@@ -423,11 +444,11 @@
             </div>
             <div class="row">
               <div>
-                <button id="btnFillOrder" type="button" class="btn-ok">吃單買入（fillOrder）</button>
+                <button id="btnFillOrder" type="button" class="btn-ok">吃單買入</button>
                 <div id="reasonFillOrder" class="disabled-reason"></div>
               </div>
               <div>
-                <button id="btnCancelOrder" type="button" class="btn-warn">撤銷掛單（cancelOrder）</button>
+                <button id="btnCancelOrder" type="button" class="btn-warn">撤銷掛單</button>
               </div>
             </div>
           </div>
@@ -441,7 +462,7 @@
             <div><label>艦船編號</label><input id="shipListUnitId" type="number" value="1" /></div>
             <div><label>掛單售價 (FUEL)</label><input id="shipListPriceFuel" value="50" /></div>
           </div>
-          <button id="btnListShip" type="button">掛單出售船艦（listShip）</button>
+          <button id="btnListShip" type="button">掛單出售船艦</button>
           <div id="reasonListShip" class="disabled-reason"></div>
 
           <div class="row" style="margin-top:8px;">
@@ -450,7 +471,7 @@
           </div>
           <div class="row">
             <div>
-              <button id="btnBuyShip" type="button" class="btn-ok">吃單買入船艦（buyShip）</button>
+              <button id="btnBuyShip" type="button" class="btn-ok">吃單買入船艦</button>
               <div id="reasonBuyShip" class="disabled-reason"></div>
             </div>
             <div>
@@ -466,7 +487,7 @@
             <div><label>星球 Planet ID</label><input id="pmPlanetId" type="number" value="2" /></div>
             <div><label>掛單售價 (FUEL)</label><input id="pmPriceFuel" value="500" /></div>
           </div>
-          <button id="btnListPlanet" type="button">授權並掛單星球（approve → listPlanet）</button>
+          <button id="btnListPlanet" type="button">授權並掛單星球</button>
           <div id="reasonListPlanet" class="disabled-reason"></div>
 
           <div class="row" style="margin-top:8px;">
@@ -475,10 +496,10 @@
           </div>
           <div class="row">
             <div>
-              <button id="btnBuyPlanet" type="button" class="btn-ok">吃單買入整包星球（buyPlanet）</button>
+              <button id="btnBuyPlanet" type="button" class="btn-ok">吃單買入整包星球</button>
               <div id="reasonBuyPlanet" class="disabled-reason"></div>
             </div>
-            <div><button id="btnCancelPlanetListing" type="button" class="btn-warn">撤單（cancelPlanetListing）</button></div>
+            <div><button id="btnCancelPlanetListing" type="button" class="btn-warn">撤銷星球掛單</button></div>
             <div><button id="btnPrunePlanetListing" type="button">廢棄單退回</button></div>
           </div>
           <pre id="planetMarketLog" data-i18n="ui.market.planetMarketReady">[系統] 非託管掛單（所有權不變）；寂靜港與隱藏星球禁止掛單，失效單可執行廢棄單退回。</pre>

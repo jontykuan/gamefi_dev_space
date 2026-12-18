@@ -285,6 +285,80 @@ export function notifyExposureAction(code, logTarget) {
   return notice;
 }
 
+const bridgeHudState = {
+  fleetId: "--",
+  dockStatus: "未連線",
+  boundFuelText: "-- FUEL",
+  tradableFuelText: "-- FUEL",
+};
+
+function renderBridgeHud() {
+  if (el("hudFleetId")) el("hudFleetId").textContent = bridgeHudState.fleetId;
+  if (el("hudDockStatus")) el("hudDockStatus").textContent = bridgeHudState.dockStatus;
+  if (el("hudBoundFuel")) el("hudBoundFuel").textContent = bridgeHudState.boundFuelText;
+  if (el("hudTradableFuel")) el("hudTradableFuel").textContent = bridgeHudState.tradableFuelText;
+}
+
+function updateBridgeHud(partial = {}) {
+  if (partial.fleetId !== undefined) bridgeHudState.fleetId = String(partial.fleetId);
+  if (partial.dockStatus !== undefined) bridgeHudState.dockStatus = String(partial.dockStatus);
+  if (partial.boundFuelWei !== undefined) bridgeHudState.boundFuelText = formatFuel(partial.boundFuelWei);
+  if (partial.tradableFuelWei !== undefined) bridgeHudState.tradableFuelText = formatFuel(partial.tradableFuelWei);
+  renderBridgeHud();
+}
+
+function describeDockStatusFromFleetInfo(info) {
+  const dockedId = BigInt(info?.dockedPlanetId ?? 0n);
+  const stateNum = Number(info?.state ?? 0);
+  if (dockedId === 1n) return "停泊寂靜港";
+  if (dockedId > 1n) return `停泊星球 #${dockedId}`;
+  if (stateNum === 1) return "靜默深空";
+  return "深空航行";
+}
+
+async function syncBridgeHudFromChain() {
+  if (!activeAccount) {
+    updateBridgeHud({ fleetId: "--", dockStatus: "未連線" });
+    return;
+  }
+  const updates = {};
+  try {
+    const ledgerAddr = getContract("ledger");
+    if (ledgerAddr) {
+      const boundRaw = await ethCall(
+        ledgerAddr,
+        encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [activeAccount, 0] })
+      );
+      updates.boundFuelWei = decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", data: boundRaw });
+    }
+  } catch {}
+  try {
+    const fuelAddr = getContract("fuel");
+    if (fuelAddr) {
+      const tradRaw = await ethCall(
+        fuelAddr,
+        encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [activeAccount] })
+      );
+      updates.tradableFuelWei = decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: tradRaw });
+    }
+  } catch {}
+  try {
+    const fsmAddr = getContract("fsm");
+    const fleetVal = el("econFleetId")?.value?.trim() || el("fleetId")?.value?.trim();
+    if (fsmAddr && fleetVal && BigInt(fleetVal) > 0n) {
+      const fid = BigInt(fleetVal);
+      const infoRaw = await ethCall(
+        fsmAddr,
+        encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fid] })
+      );
+      const info = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: infoRaw });
+      updates.fleetId = `#${fid}`;
+      updates.dockStatus = describeDockStatusFromFleetInfo(info);
+    }
+  } catch {}
+  updateBridgeHud(updates);
+}
+
 const DEFAULT_NEWBIE_ORBIT_SECONDS = 14 * 24 * 3600;
 let newbieOrbitRemainingSeconds = DEFAULT_NEWBIE_ORBIT_SECONDS;
 
@@ -619,6 +693,7 @@ el("btnConnect").onclick = async () => {
     hydrateLocalFleetFields();
     refreshSaltBackupUi();
     refreshTutorialProgress().catch(() => {});
+    syncBridgeHudFromChain().catch(() => {});
     startSrsPreload();
   } catch (err) {
     debugLog("connect-error", String(err));
@@ -1147,6 +1222,8 @@ async function refreshTutorialProgress() {
       fleetStateNum = Number(info.state);
       fleetMoveNonce = BigInt(info.moveNonce);
       step4Done = fleetStateNum === 1 || fleetMoveNonce >= 1n;
+      if (el("econFleetId")) el("econFleetId").value = pioneerFleetId.toString();
+      updateBridgeHud({ fleetId: `#${pioneerFleetId}`, dockStatus: describeDockStatusFromFleetInfo(info) });
     }
 
     const tut = computeTutorialStepStates({
@@ -2231,6 +2308,7 @@ if (el("btnSyncEconomy")) {
         encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [activeAccount] })
       );
       const tradFuel = decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: tradRaw });
+      updateBridgeHud({ boundFuelWei: boundFuel, tradableFuelWei: tradFuel });
       if (el("splitFuelSummary")) {
         el("splitFuelSummary").textContent =
           `配給餘額：${formatFuel(boundFuel)}｜可交易餘額：${formatFuel(tradFuel)}（優先扣配給燃料）`;
@@ -2275,6 +2353,8 @@ if (el("btnDockMainPlanet")) {
       const txHash = await sendTx(getContract("docking"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("dock-silent-harbor", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      updateBridgeHud({ fleetId: `#${fleetId}`, dockStatus: "停泊寂靜港" });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, [
         formatPlaintextExposureNotice("A"),
         t("copilot.dockedSilentHarbor", { fleetId: fleetId.toString() }),
@@ -2312,6 +2392,7 @@ if (el("btnClaimMainPool")) {
       const txHash = await sendTx(getContract("mainPool"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("claim-main-pool", { txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.mainPoolClaimed"));
     } catch (err) {
       debugLog("claim-main-pool-error", String(err));
@@ -2351,6 +2432,7 @@ if (el("btnOneClickUnload")) {
       const txHash = await sendTx(getContract("ledger"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("unload-cargo", { fleetId: fleetId.toString(), resourceId, amount: amount.toString(), txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.cargoUnloaded", { resourceName: formatResourceName(resourceId), amount: amount.toString() }));
     } catch (err) {
       debugLog("unload-cargo-error", String(err));
@@ -2848,6 +2930,13 @@ refreshAllActionGuards();
     if (key) node.textContent = t(key);
   });
   renderTutorialNarrative(DEFAULT_NEWBIE_ORBIT_SECONDS);
+  renderBridgeHud();
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      renderBridgeHud();
+      if (activeAccount) syncBridgeHudFromChain().catch(() => {});
+    });
+  });
   if (typeof window !== "undefined") {
     window.lastmoorStrings = {
       t,

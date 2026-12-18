@@ -430,6 +430,36 @@ async function main() {
       assert.ok(!tabsText.includes(bad), `Visible player UI (Tabs 1-5) leaked forbidden term "${bad}"`);
     }
 
+    // 7b. Assert zero parenthesized English contract function names in Tabs 1-5
+    const fnParensMatch = tabsText.match(/（[a-z][A-Za-z0-9]*(?:\s*(?:→|->)\s*[a-z][A-Za-z0-9]*)*）/g);
+    assert.equal(fnParensMatch, null, `Player UI leaked parenthesized function names: ${fnParensMatch}`);
+
+    // 7c. Assert Radar & Explore Salt fields are collapsed inside <details>
+    const saltCollapsed = await page.evaluate(() => ({
+      radarExists: Boolean(document.getElementById("radarSaltAdvanced")),
+      radarOpen: Boolean(document.getElementById("radarSaltAdvanced")?.open),
+      exploreExists: Boolean(document.getElementById("exploreSaltAdvanced")),
+      exploreOpen: Boolean(document.getElementById("exploreSaltAdvanced")?.open),
+    }));
+    assert.equal(saltCollapsed.radarExists, true);
+    assert.equal(saltCollapsed.radarOpen, false, "Radar Salt details must start collapsed");
+    assert.equal(saltCollapsed.exploreExists, true);
+    assert.equal(saltCollapsed.exploreOpen, false, "Explore Salt details must start collapsed");
+
+    // 7d. Assert persistent topbar HUD synced across tabs
+    const hudSnap = await page.evaluate(() => ({
+      visible: Boolean(document.getElementById("bridgeHudBar")?.offsetParent !== null),
+      fleet: document.getElementById("hudFleetId")?.textContent?.trim(),
+      dock: document.getElementById("hudDockStatus")?.textContent?.trim(),
+      bound: document.getElementById("hudBoundFuel")?.textContent?.trim(),
+      tradable: document.getElementById("hudTradableFuel")?.textContent?.trim(),
+    }));
+    assert.equal(hudSnap.visible, true, "Persistent HUD must be visible in topbar");
+    assert.equal(hudSnap.fleet, "#1", `HUD fleet expected #1, got ${hudSnap.fleet}`);
+    assert.ok(hudSnap.dock && hudSnap.dock !== "未連線", `HUD dock status should be synced, got ${hudSnap.dock}`);
+    assert.equal(hudSnap.bound, "100 FUEL", `HUD bound FUEL expected 100 FUEL, got ${hudSnap.bound}`);
+    assert.equal(hudSnap.tradable, "100 FUEL", `HUD tradable FUEL expected 100 FUEL, got ${hudSnap.tradable}`);
+
     // 8. Verify technical telemetry WAS routed to Tab 6 #systemDebugLog
     const debugText = await page.locator("#systemDebugLog").textContent();
     assert.ok(debugText.includes("txHash") && debugText.includes("coordHash"), "System debug log should capture technical telemetry");
