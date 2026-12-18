@@ -38,7 +38,14 @@ contract S12a_DeployShipyardSmokeTest is Test {
         deployed.tokens().mint(seller, 2, 1_000);
         deployed.tokens().mint(seller, 4, 1_000);
 
-        uint256 mainPlanetId = 1;
+        vm.startPrank(deployed.planets().owner());
+        uint256 mainPlanetId = deployed.planets().mintPlanet(seller, 2, 1, 10_000, 2);
+        vm.stopPrank();
+        vm.startPrank(seller);
+        deployed.infra().setInfraLevel(mainPlanetId, 2);
+        deployed.fuel().approve(address(deployed.ledger()), type(uint256).max);
+        deployed.planetVaultAndRepairBay().buildOrUpgradeRepairBay(mainPlanetId);
+        vm.stopPrank();
 
         // Create fleets for seller & buyer
         vm.startPrank(deployed.fsm().owner());

@@ -42,6 +42,7 @@ contract Exploration {
         uint32 zoneId;
         uint32 sectorId;
         uint64 targetRound;
+        bytes32 coordHash;
         bool finalized;
     }
 
@@ -143,6 +144,7 @@ contract Exploration {
             zoneId: zoneId,
             sectorId: info.sectorId,
             targetRound: targetRound,
+            coordHash: info.coordHash,
             finalized: false
         });
 
@@ -178,7 +180,15 @@ contract Exploration {
             uint16 resourceId = uint16((uint256(rand) % 16) + 1);
             uint256 reserves = 10_000 + (uint256(rand >> 16) % 90_000);
             uint8 maxScale = uint8((uint256(rand >> 32) % 3) + 1);
-            planetId = planets.mintPlanet(c.explorer, c.zoneId, resourceId, reserves, maxScale);
+            planetId = planets.mintPlanetWithCoordHash(
+                c.explorer,
+                c.zoneId,
+                c.sectorId,
+                resourceId,
+                reserves,
+                maxScale,
+                c.coordHash
+            );
             if (!firstDiscoveryBonusPaid[planetId]) {
                 firstDiscoveryBonusPaid[planetId] = true;
                 uint256 bonus = computeFirstDiscoveryBonus();

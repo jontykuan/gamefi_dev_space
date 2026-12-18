@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {PlanetDeedNFT} from "./PlanetDeedNFT.sol";
+import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 
 /// @title PlanetNFT
 /// @notice ERC-721 + ERC-4907 rentable Planet NFT for Project Aether (T-201, T-203, T-204, G-05).
@@ -43,9 +44,19 @@ contract PlanetNFT is ERC721, Ownable {
     mapping(uint256 => PlanetCoord) public planetCoord;
     mapping(bytes32 => bool) public occupiedCoord;
     mapping(uint256 => uint256) public blacklistEpoch;
+    // S-13b: Exploration-minted planets lock their private coordinate commitment hash immutably (no post-hoc coordinate picking).
+    mapping(uint256 => bytes32) public planetCoordHash;
+    mapping(bytes32 => bool) public occupiedCoordHash;
 
     event UpdateUser(uint256 indexed tokenId, address indexed user, uint64 expires);
     event DeedNFTUpdated(address indexed deedNFT);
+    event PlanetMintedWithCoordHash(
+        uint256 indexed planetId,
+        address indexed owner,
+        uint32 zoneId,
+        uint32 sectorId,
+        bytes32 coordHash
+    );
     event PlanetMintedWithDeed(
         uint256 indexed planetId,
         uint256 indexed deedTokenId,
@@ -61,6 +72,10 @@ contract PlanetNFT is ERC721, Ownable {
     error UnauthorizedDeedHolder(uint256 deedTokenId, address caller);
     error DeedAlreadyRedeemed(uint256 deedTokenId);
     error CoordinateAlreadyOccupied(int32 x, int32 y, int32 z);
+    error InvalidCoordHash();
+    error CoordHashAlreadyOccupied(bytes32 coordHash);
+    error CoordHashAlreadyLocked(uint256 planetId);
+    error CoordHashMismatch(uint256 planetId, bytes32 expected, bytes32 actual);
 
     constructor() ERC721("Aether Planet", "PLANET") Ownable(msg.sender) {}
 
@@ -106,6 +121,76 @@ contract PlanetNFT is ERC721, Ownable {
             totalReserves: totalReserves,
             maxScale: maxScale
         });
+    }
+
+    /// @notice S-13b: Mints an explored planet with an immutably locked `coordHash` commitment.
+    ///         Plaintext `(x, y, z)` are NOT stored on-chain (privacy preserved; public toggle governs port access only).
+    function mintPlanetWithCoordHash(
+        address to,
+        uint32 zoneId,
+        uint32 sectorId,
+        uint16 resourceId,
+        uint256 totalReserves,
+        uint8 maxScale,
+        bytes32 coordHash
+    ) external returns (uint256 planetId) {
+        if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
+        if (coordHash == bytes32(0)) revert InvalidCoordHash();
+        if (occupiedCoordHash[coordHash]) revert CoordHashAlreadyOccupied(coordHash);
+
+        occupiedCoordHash[coordHash] = true;
+        planetId = nextPlanetId++;
+        _safeMint(to, planetId);
+        planetData[planetId] = PlanetData({
+            zoneId: zoneId,
+            resourceId: resourceId,
+            totalReserves: totalReserves,
+            maxScale: maxScale
+        });
+        planetCoord[planetId].sectorId = sectorId;
+        planetCoordHash[planetId] = coordHash;
+
+        emit PlanetMintedWithCoordHash(planetId, to, zoneId, sectorId, coordHash);
+    }
+
+    /// @notice S-13b: One-time coordHash lock for legacy planets; strictly reverts once locked (no post-hoc coordinate picking).
+    function lockPlanetCoordHash(uint256 planetId, bytes32 coordHash) external {
+        if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
+        if (planetCoordHash[planetId] != bytes32(0)) revert CoordHashAlreadyLocked(planetId);
+        if (coordHash == bytes32(0)) revert InvalidCoordHash();
+        if (occupiedCoordHash[coordHash]) revert CoordHashAlreadyOccupied(coordHash);
+        occupiedCoordHash[coordHash] = true;
+        planetCoordHash[planetId] = coordHash;
+    }
+
+    /// @notice S-13b: Pure verification of plaintext `(x, y, z, salt)` against the planet's locked `coordHash`.
+    function verifyPlanetCoord(
+        uint256 planetId,
+        int32 x,
+        int32 y,
+        int32 z,
+        bytes32 salt,
+        address coordHasher
+    ) public view returns (bool) {
+        bytes32 locked = planetCoordHash[planetId];
+        if (locked == bytes32(0)) return false;
+        return ICoordHasher(coordHasher).hashCoord(x, y, z, salt) == locked;
+    }
+
+    /// @notice S-13b: Reverts if `(x, y, z, salt)` does not match the planet's immutably locked `coordHash`.
+    function requireValidPlanetCoord(
+        uint256 planetId,
+        int32 x,
+        int32 y,
+        int32 z,
+        bytes32 salt,
+        address coordHasher
+    ) external view {
+        bytes32 locked = planetCoordHash[planetId];
+        bytes32 actual = ICoordHasher(coordHasher).hashCoord(x, y, z, salt);
+        if (locked == bytes32(0) || actual != locked) {
+            revert CoordHashMismatch(planetId, locked, actual);
+        }
     }
 
     /// @notice G-05 Route A: redeems a PlanetDeedNFT at plaintext anchor coordinates `(x, y, z)`.

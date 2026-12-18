@@ -32,6 +32,7 @@ import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {DeepSpaceTrade} from "../src/world/DeepSpaceTrade.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
 import {PlanetDeedMarket} from "../src/world/PlanetDeedMarket.sol";
+import {PlanetMarket} from "../src/world/PlanetMarket.sol";
 import {PaymentEscrow} from "../src/world/PaymentEscrow.sol";
 import {GravityWaveRadar} from "../src/combat/GravityWaveRadar.sol";
 import {SnapshotCombat} from "../src/combat/SnapshotCombat.sol";
@@ -73,6 +74,7 @@ contract DeployAether is Script {
     DeepSpaceTrade public deepSpaceTrade;
     DerelictSalvage public derelictSalvage;
     PlanetDeedMarket public deedMarket;
+    PlanetMarket public planetMarket;
     PaymentEscrow public paymentEscrow;
     GravityWaveRadar public radar;
     SnapshotCombat public combat;
@@ -238,6 +240,7 @@ contract DeployAether is Script {
         planetVaultAndRepairBay.setShipModuleManager(address(shipModuleManager));
         shipyard.setRepairBayProvider(address(planetVaultAndRepairBay));
         shipyard.setFuelToken(address(fuel));
+        shipyard.setPlanets(address(planets));
         shipRepair.setRepairBayProvider(address(planetVaultAndRepairBay));
         combat.setPlanetDocking(address(docking));
         ledger.setAuthorizedModule(address(extractor), true);
@@ -291,6 +294,15 @@ contract DeployAether is Script {
         infra.setMainPlanetCommFloor(mainPlanetId, 2);
         docking.setPublicPlanet(mainPlanetId, true);
 
+        // S-13a Non-custodial PlanetNFT Secondary Market
+        planetMarket = new PlanetMarket(
+            address(planets),
+            address(infra),
+            address(fuel),
+            address(facilityRegistry),
+            address(shipyard)
+        );
+
         // S-07 Read-only GameLens
         gameLens = new GameLens(
             GameLens.LensConfig({
@@ -310,6 +322,7 @@ contract DeployAether is Script {
                 mainPlanetPool: address(mainPool)
             })
         );
+        gameLens.setPlanetMarket(address(planetMarket));
 
         vm.stopBroadcast();
     }

@@ -17,6 +17,7 @@ import {PlanetVaultAndRepairBay} from "../world/PlanetVaultAndRepairBay.sol";
 import {OrderbookMarket} from "../world/OrderbookMarket.sol";
 import {PlanetDeedMarket} from "../world/PlanetDeedMarket.sol";
 import {MainPlanetPool} from "../world/MainPlanetPool.sol";
+import {PlanetMarket} from "../world/PlanetMarket.sol";
 
 /// @title GameLens
 /// @notice S-07 read-only batch aggregator for Project Aether frontend (no off-chain indexer required).
@@ -187,6 +188,18 @@ contract GameLens {
     DirectionTokens public immutable resourceTokens;
     PlanetDeedMarket public immutable deedMarket;
     MainPlanetPool public immutable mainPlanetPool;
+    address public immutable deployer;
+    PlanetMarket public planetMarket;
+
+    struct PlanetListingView {
+        uint256 listingId;
+        uint256 planetId;
+        address seller;
+        uint256 priceFuel;
+        uint64 listedAt;
+        uint8 shipyardLevel;
+        uint256 activeFacilityCount;
+    }
 
     constructor(LensConfig memory cfg) {
         fleetState = FleetStateMachine(cfg.fleetState);
@@ -203,6 +216,7 @@ contract GameLens {
         resourceTokens = DirectionTokens(cfg.resourceTokens);
         deedMarket = PlanetDeedMarket(cfg.deedMarket);
         mainPlanetPool = MainPlanetPool(cfg.mainPlanetPool);
+        deployer = msg.sender;
     }
 
     /// @notice Returns bound and tradable balances for FUEL (0) and resources 1..8.
@@ -511,5 +525,39 @@ contract GameLens {
     function getTotalPlanetSupply() external view returns (uint256) {
         uint256 nextId = planets.nextPlanetId();
         return nextId > 1 ? nextId - 1 : 0;
+    }
+
+    /// @notice S-13a: Wires PlanetMarket address for read-only live listing filtering.
+    function setPlanetMarket(address _planetMarket) external {
+        require(msg.sender == deployer, "GameLens: only deployer");
+        planetMarket = PlanetMarket(_planetMarket);
+    }
+
+    /// @notice S-13a: Live-filters PlanetMarket listings (active && owner == seller && approved && planet public).
+    function getPlanetListings(uint256[] calldata listingIds) external view returns (PlanetListingView[] memory out) {
+        if (address(planetMarket) == address(0)) return new PlanetListingView[](0);
+        uint256 n = listingIds.length;
+        uint256 validCount;
+        for (uint256 i = 0; i < n; i++) {
+            if (planetMarket.isListingValid(listingIds[i])) {
+                validCount++;
+            }
+        }
+        out = new PlanetListingView[](validCount);
+        uint256 idx;
+        for (uint256 i = 0; i < n; i++) {
+            uint256 id = listingIds[i];
+            if (!planetMarket.isListingValid(id)) continue;
+            (uint256 lid, uint256 pid, address seller, uint256 price, uint64 listedAt,) = planetMarket.listings(id);
+            out[idx++] = PlanetListingView({
+                listingId: lid,
+                planetId: pid,
+                seller: seller,
+                priceFuel: price,
+                listedAt: listedAt,
+                shipyardLevel: planetMarket.getPlanetShipyardLevel(pid),
+                activeFacilityCount: planetMarket.getPlanetActiveFacilityCount(pid)
+            });
+        }
     }
 }

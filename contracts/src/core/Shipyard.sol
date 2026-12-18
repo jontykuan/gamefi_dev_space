@@ -105,6 +105,13 @@ contract Shipyard is Ownable {
     uint256 public proShipyardDiscountBps = 3_500; // Tier 3 discount (supersedes S-11g 35%, non-stacking)
     uint256 public proShipyardTier1DiscountBps = 800;  // Tier 1: 8% (within 5%-10%)
     uint256 public proShipyardTier2DiscountBps = 2_000; // Tier 2: 20%
+    // S-13c: Parameterized Pro Shipyard Tier 1 build & maintenance thresholds (pending simulation tuning)
+    uint256 public proLv1BuildFuelCost = 300e18;
+    uint256 public proLv1BuildSiliconCost = 100;
+    uint256 public proLv1BuildHexSteelCost = 40;
+    uint256 public proLv1BuildCrystalCost = 15;
+    uint256 public proLv1MaintFuelPerDay = 20e18;
+    uint256 public proLv1MaintSiliconPerDay = 10;
     uint256 public proBuildFuelCost = 2_000e18;
     uint256 public proBuildSiliconCost = 500;
     uint256 public proBuildHexSteelCost = 250;
@@ -133,6 +140,7 @@ contract Shipyard is Ownable {
     error OnlyPlanetOwner(address caller, uint256 planetId);
     error InvalidProShipyardTargetLevel(uint8 currentLevel, uint8 targetLevel);
     error RecoveryCapExceeded(uint256 requestedBps, uint256 maxAllowedBps);
+    error InvalidProShipyardTier1Costs();
 
     event RepairBayProviderUpdated(address indexed provider);
     event MainPlanetIdUpdated(uint256 indexed mainPlanetId);
@@ -154,6 +162,14 @@ contract Shipyard is Ownable {
     );
     event ShipTradeTaxUpdated(uint256 newTaxBps);
     event ProShipyardDiscountUpdated(uint256 newDiscountBps);
+    event ProShipyardTier1CostsUpdated(
+        uint256 fuelCost,
+        uint256 siliconCost,
+        uint256 hexSteelCost,
+        uint256 crystalCost,
+        uint256 maintFuelPerDay,
+        uint256 maintSiliconPerDay
+    );
     event ProShipyardBuilt(uint256 indexed planetId, address indexed operator, uint64 paidUntil);
     event ProShipyardUpgraded(uint256 indexed planetId, address indexed operator, uint8 oldLevel, uint8 newLevel, uint64 paidUntil);
     event ShipDismantled(
@@ -388,16 +404,40 @@ contract Shipyard is Ownable {
         emit ProShipyardDiscountUpdated(newDiscountBps);
     }
 
+    /// @notice S-13c: Owner-parameterized Tier 1 Pro Shipyard build & maintenance thresholds (strictly <= Tier 2).
+    function setProShipyardTier1Costs(
+        uint256 fuelCost,
+        uint256 siliconCost,
+        uint256 hexSteelCost,
+        uint256 crystalCost,
+        uint256 maintFuel,
+        uint256 maintSilicon
+    ) external onlyOwner {
+        if (
+            fuelCost > 900e18 || siliconCost > 260 || hexSteelCost > 120 || crystalCost > 45
+                || maintFuel > 50e18 || maintSilicon > 25
+        ) {
+            revert InvalidProShipyardTier1Costs();
+        }
+        proLv1BuildFuelCost = fuelCost;
+        proLv1BuildSiliconCost = siliconCost;
+        proLv1BuildHexSteelCost = hexSteelCost;
+        proLv1BuildCrystalCost = crystalCost;
+        proLv1MaintFuelPerDay = maintFuel;
+        proLv1MaintSiliconPerDay = maintSilicon;
+        emit ProShipyardTier1CostsUpdated(fuelCost, siliconCost, hexSteelCost, crystalCost, maintFuel, maintSilicon);
+    }
+
     /// @notice S-12c: Returns cumulative cost, daily maintenance, and discount for Pro Shipyard tier 1..3.
     function getProShipyardTierSpec(uint8 level) public view returns (ProShipyardTierSpec memory spec) {
         if (level == 1) {
             return ProShipyardTierSpec({
-                totalFuelCost: 300e18,
-                totalSiliconCost: 100,
-                totalHexSteelCost: 40,
-                totalCrystalCost: 15,
-                maintFuelPerDay: 20e18,
-                maintSiliconPerDay: 10,
+                totalFuelCost: proLv1BuildFuelCost,
+                totalSiliconCost: proLv1BuildSiliconCost,
+                totalHexSteelCost: proLv1BuildHexSteelCost,
+                totalCrystalCost: proLv1BuildCrystalCost,
+                maintFuelPerDay: proLv1MaintFuelPerDay,
+                maintSiliconPerDay: proLv1MaintSiliconPerDay,
                 discountBps: proShipyardTier1DiscountBps
             });
         }
