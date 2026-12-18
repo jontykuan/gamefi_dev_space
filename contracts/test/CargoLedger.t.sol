@@ -142,9 +142,7 @@ contract CargoLedgerTest is Test {
         CombatMath.ShipUnit[] memory defUnits = new CombatMath.ShipUnit[](1);
         defUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Disruptor, 20, 100, 10, 0);
 
-        vm.prank(bob);
         roster.setFleetRoster(attFleet, attUnits);
-        vm.prank(alice);
         roster.setFleetRoster(fleetId, defUnits);
 
         // Load all 16 lootable slots (16 * 50 = 800 <= 1,000 capacity)

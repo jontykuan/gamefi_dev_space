@@ -42,6 +42,7 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     mapping(address => bool) public authorizedModules;
     mapping(uint256 => bool) private _lootLocked;
+    mapping(uint256 => bool) public isTowImpoundZone;
 
     // fleetId => resourceId => balance
     mapping(uint256 => mapping(uint16 => uint256)) private _fleetCargo;
@@ -224,6 +225,7 @@ contract CargoLedger is ICargoLedger, Ownable {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
         }
         fleetState.setStealthCoord(fleetId, defaultHomeSectorId, defaultHomeCoordHash, info.moveNonce + 1);
+        isTowImpoundZone[fleetId] = true;
         fleetState.setDockedPlanet(fleetId, defaultHomePlanetId);
         fleetState.touchAction(fleetId);
 
@@ -233,6 +235,10 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
 
         emit FleetTowedToHome(fleetId, msg.sender, defaultHomePlanetId, defaultHomeSectorId, towCost);
+    }
+
+    function releaseFromTowImpoundZone(uint256 fleetId) external onlyAuthorized {
+        isTowImpoundZone[fleetId] = false;
     }
 
     /// @notice Free rescue option: voluntarily reveals plaintext coordinates & exposes sector for rescue.

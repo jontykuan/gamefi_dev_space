@@ -33,6 +33,8 @@ contract Extractor is Ownable {
     FacilityRegistry public facilityRegistry;
 
     mapping(uint256 => ExtractorState) public extractors;
+    // S-15d: Snapshotted unclaimed output preserved across maintainExtractor / upgrades
+    mapping(uint256 => uint256) public savedPendingOutput;
     // operator address => resourceId => cumulative auto-production credited to address
     mapping(address => mapping(uint16 => uint256)) public infraAccountBalance;
 
@@ -92,6 +94,10 @@ contract Extractor is Ownable {
         if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
         uint256 ratePerHour = computeRatePerHour(planetId, level);
         uint64 nowTs = uint64(block.timestamp);
+        // S-15d: Preserve any legitimately accrued output before overwriting extractor state
+        if (extractors[planetId].level != 0) {
+            savedPendingOutput[planetId] = pendingOutput(planetId);
+        }
         extractors[planetId] = ExtractorState({
             level: level,
             ratePerHour: ratePerHour,
@@ -110,19 +116,26 @@ contract Extractor is Ownable {
         if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
         ExtractorState storage ex = extractors[planetId];
         if (ex.level == 0) revert InvalidExtractorLevel(0);
-        ex.lastMaintainAt = uint64(block.timestamp);
-        emit ExtractorMaintained(planetId, msg.sender, ex.lastMaintainAt);
+        // S-15d: Force settle/snapshot accrued output and advance lastClaimAt before updating lastMaintainAt
+        uint64 nowTs = uint64(block.timestamp);
+        savedPendingOutput[planetId] = pendingOutput(planetId);
+        ex.lastClaimAt = nowTs;
+        ex.lastMaintainAt = nowTs;
+        emit ExtractorMaintained(planetId, msg.sender, nowTs);
     }
 
     /// @notice Delayed settlement: output stops accruing once `block.timestamp > lastMaintainAt + dutyCycle`.
     function pendingOutput(uint256 planetId) public view returns (uint256) {
         ExtractorState memory ex = extractors[planetId];
-        if (ex.level == 0) return 0;
+        if (ex.level == 0) return savedPendingOutput[planetId];
         uint64 capTs = ex.lastMaintainAt + dutyCycleSeconds(ex.level);
         uint64 effectiveEnd = block.timestamp < capTs ? uint64(block.timestamp) : capTs;
-        if (effectiveEnd <= ex.lastClaimAt) return 0;
-        uint256 elapsed = uint256(effectiveEnd - ex.lastClaimAt);
-        return (elapsed * ex.ratePerHour) / 1 hours;
+        uint256 live = 0;
+        if (effectiveEnd > ex.lastClaimAt) {
+            uint256 elapsed = uint256(effectiveEnd - ex.lastClaimAt);
+            live = (elapsed * ex.ratePerHour) / 1 hours;
+        }
+        return savedPendingOutput[planetId] + live;
     }
 
     /// @notice Planet infrastructure auto-production: credits directly to planet owner or ERC-4907 renter address
@@ -133,6 +146,7 @@ contract Extractor is Ownable {
         if (ex.level == 0) revert InvalidExtractorLevel(0);
 
         uint256 computed = pendingOutput(planetId);
+        savedPendingOutput[planetId] = 0;
         ex.lastClaimAt = uint64(block.timestamp);
 
         (, uint16 resourceId,,) = planets.planetData(planetId);
@@ -165,6 +179,7 @@ contract Extractor is Ownable {
         }
 
         uint256 computed = pendingOutput(planetId);
+        savedPendingOutput[planetId] = 0;
         ExtractorState storage ex = extractors[planetId];
         ex.lastClaimAt = uint64(block.timestamp);
 

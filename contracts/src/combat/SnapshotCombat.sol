@@ -13,6 +13,10 @@ interface ICombatRosterExtended {
     function writeBackCombatHp(uint256 fleetId, uint256[] calldata newHps) external;
 }
 
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 interface IOuterMinerStatusReader {
     function harvestSessions(uint256 fleetId)
         external
@@ -69,6 +73,7 @@ contract SnapshotCombat is Ownable {
     error FleetInTransitImmune(uint256 fleetId);
     error CrippledShipCannotEngage(uint256 fleetId);
     error DispatchedMinerCannotEngage(uint256 fleetId);
+    error CombatSectorMismatch(uint32 attackerSectorId, uint32 defenderSectorId);
 
     event BattleLocked(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event BattleRevealed(uint256 indexed battleId, uint256 lootRatioBps, uint256 snapshotSlots);
@@ -113,6 +118,11 @@ contract SnapshotCombat is Ownable {
         if (att.owner != msg.sender) revert UnauthorizedBattleCaller();
         if (att.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(attackerFleetId);
         if (def.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(defenderFleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(attackerFleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(defenderFleetId);
+        if (att.sectorId != def.sectorId) {
+            revert CombatSectorMismatch(att.sectorId, def.sectorId);
+        }
 
         // S-06: Block actively dispatched outer-planet miners from engaging in combat
         if (_isDispatchedMiner(attackerFleetId)) revert DispatchedMinerCannotEngage(attackerFleetId);

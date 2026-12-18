@@ -304,17 +304,13 @@ contract FacilityRegistry is Ownable {
 
         uint64 nowTs = uint64(block.timestamp);
         uint64 curPaidUntil = maintenancePaidUntil[instanceId];
-        uint64 newPaidUntil;
-        if (curPaidUntil == 0 || nowTs > curPaidUntil) {
-            // Preserve any unclaimed yield accrued prior to delinquency, then resume cleanly from nowTs
-            savedPendingOutput[instanceId] = computedPendingOutput(instanceId);
-            inst.lastClaimAt = nowTs;
-            inst.lastMaintainAt = nowTs;
-            newPaidUntil = uint64(uint256(nowTs) + numDays * MAINT_PERIOD);
-        } else {
-            inst.lastMaintainAt = nowTs;
-            newPaidUntil = uint64(uint256(curPaidUntil) + numDays * MAINT_PERIOD);
-        }
+        // S-15d: Always snapshot accrued output and advance lastClaimAt before updating lastMaintainAt
+        savedPendingOutput[instanceId] = computedPendingOutput(instanceId);
+        inst.lastClaimAt = nowTs;
+        inst.lastMaintainAt = nowTs;
+        uint64 newPaidUntil = (curPaidUntil == 0 || nowTs > curPaidUntil)
+            ? uint64(uint256(nowTs) + numDays * MAINT_PERIOD)
+            : uint64(uint256(curPaidUntil) + numDays * MAINT_PERIOD);
         maintenancePaidUntil[instanceId] = newPaidUntil;
 
         emit MaintenancePaid(instanceId, inst.planetId, msg.sender, numDays, newPaidUntil, siliconCost, fuelCost);
@@ -654,8 +650,12 @@ contract FacilityRegistry is Ownable {
         if (maintainFuelCost > 0) {
             _burnFuelBoundFirst(msg.sender, maintainFuelCost);
         }
-        inst.lastMaintainAt = uint64(block.timestamp);
-        emit ExtractorMaintained(instanceId, inst.planetId, msg.sender, inst.lastMaintainAt);
+        // S-15d: Force settle/snapshot accrued output and advance lastClaimAt before updating lastMaintainAt
+        uint64 nowTs = uint64(block.timestamp);
+        savedPendingOutput[instanceId] = computedPendingOutput(instanceId);
+        inst.lastClaimAt = nowTs;
+        inst.lastMaintainAt = nowTs;
+        emit ExtractorMaintained(instanceId, inst.planetId, msg.sender, nowTs);
     }
 
     /// @notice Raw computed yield for `instanceId` before shared vein cap.

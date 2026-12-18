@@ -49,8 +49,14 @@ contract FleetRoster is IFleetRoster, Ownable {
 
     mapping(uint256 => CombatMath.ShipUnit[]) private _rosters;
     mapping(uint256 => uint16[]) private _rosterHullModels;
+    mapping(uint256 => uint256[]) private _rosterUnitIds;
     mapping(uint256 => bool) private _lockedForCombat;
     mapping(address => bool) public authorizedModules;
+
+    // S-15a: Unique ship unitId, listing lock flag, and unitId-bound repairCount tracking
+    uint256 public nextShipUnitId = 1;
+    mapping(uint256 => bool) public isUnitListed;
+    mapping(uint256 => uint256) public unitRepairCount;
 
     // S-10d: Parameterized durability wear rates (Transit: 1 / 1,000 units; Mining: 1 / hour)
     uint256 public transitWearUnitsPerPoint = 1_000;
@@ -72,6 +78,9 @@ contract FleetRoster is IFleetRoster, Ownable {
     error CannotSplitSoulboundShip(uint256 fleetId, uint16 hullModelId);
     error ShipAlreadyScrapped(uint256 fleetId, uint256 shipIndex);
     error CannotTransferBoundFirstPurchaseShip(uint256 fleetId, uint256 shipIndex);
+    error ShipUnitListedForSale(uint256 unitId);
+    error FleetHasListedShip(uint256 fleetId);
+    error ShipUnitNotFoundInFleet(uint256 fleetId, uint256 unitId);
 
     event ShipUnitAppended(uint256 indexed fleetId, uint16 indexed hullModelId, uint256 newRosterLength);
     event ShipUnitSplit(
@@ -124,7 +133,49 @@ contract FleetRoster is IFleetRoster, Ownable {
         if (msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedRosterCaller(msg.sender);
         }
+        if (locked && hasListedShip(fleetId)) {
+            revert FleetHasListedShip(fleetId);
+        }
         _lockedForCombat[fleetId] = locked;
+    }
+
+    function getShipUnitId(uint256 fleetId, uint256 shipIndex) external view returns (uint256) {
+        uint256 len = _rosterUnitIds[fleetId].length;
+        if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        return _rosterUnitIds[fleetId][shipIndex];
+    }
+
+    function findShipIndexByUnitId(uint256 fleetId, uint256 unitId) public view returns (bool found, uint256 shipIndex) {
+        uint256[] storage ids = _rosterUnitIds[fleetId];
+        uint256 len = ids.length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (ids[i] == unitId) {
+                return (true, i);
+            }
+        }
+        return (false, 0);
+    }
+
+    function hasListedShip(uint256 fleetId) public view returns (bool) {
+        uint256[] storage ids = _rosterUnitIds[fleetId];
+        uint256 len = ids.length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (isUnitListed[ids[i]]) return true;
+        }
+        return false;
+    }
+
+    function setShipUnitListed(uint256 fleetId, uint256 unitId, bool listed) external {
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
+            revert UnauthorizedRosterCaller(msg.sender);
+        }
+        if (listed) {
+            if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+            (bool found,) = findShipIndexByUnitId(fleetId, unitId);
+            if (!found) revert ShipUnitNotFoundInFleet(fleetId, unitId);
+            if (isUnitListed[unitId]) revert ShipUnitListedForSale(unitId);
+        }
+        isUnitListed[unitId] = listed;
     }
 
     function isCombatLocked(uint256 fleetId) external view override returns (bool) {
@@ -133,19 +184,28 @@ contract FleetRoster is IFleetRoster, Ownable {
 
     function setFleetRoster(uint256 fleetId, CombatMath.ShipUnit[] calldata units) external override {
         if (_lockedForCombat[fleetId]) revert RosterLockedForCombat(fleetId);
+        if (hasListedShip(fleetId)) revert FleetHasListedShip(fleetId);
 
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
-        if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
+        // S-15a: Strictly owner() or authorizedModules only — fleet owner cannot mint ships or overwrite bound flags.
+        if (msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedRosterCaller(msg.sender);
         }
         if (units.length == 0) revert EmptyRoster(fleetId);
         if (units.length > maxRosterSize()) revert RosterTooLarge(units.length);
 
+        uint256 oldLen = _rosters[fleetId].length;
+        for (uint256 i = 0; i < oldLen; ++i) {
+            delete isFirstPurchaseBoundShip[fleetId][i];
+            delete shipRepairCount[fleetId][i];
+            delete shipScrapped[fleetId][i];
+        }
         delete _rosters[fleetId];
         delete _rosterHullModels[fleetId];
+        delete _rosterUnitIds[fleetId];
         for (uint256 i = 0; i < units.length; ++i) {
             _rosters[fleetId].push(units[i]);
             _rosterHullModels[fleetId].push(_defaultHullForClass(units[i].shipClass));
+            _rosterUnitIds[fleetId].push(nextShipUnitId++);
         }
     }
 
@@ -160,6 +220,7 @@ contract FleetRoster is IFleetRoster, Ownable {
 
         _rosters[fleetId].push(unit);
         _rosterHullModels[fleetId].push(hullModelId);
+        _rosterUnitIds[fleetId].push(nextShipUnitId++);
         emit ShipUnitAppended(fleetId, hullModelId, nextLen);
     }
 
@@ -194,6 +255,8 @@ contract FleetRoster is IFleetRoster, Ownable {
         if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex]) {
             revert CannotTransferBoundFirstPurchaseShip(sourceFleetId, shipIndex);
         }
+        uint256 movedUnitId = _rosterUnitIds[sourceFleetId][shipIndex];
+        if (isUnitListed[movedUnitId]) revert ShipUnitListedForSale(movedUnitId);
         uint16 removedHull = _rosterHullModels[sourceFleetId][shipIndex];
         if (address(shipHullRegistry) != address(0)) {
             ShipHullRegistry.ShipHull memory hull = shipHullRegistry.getShipHull(removedHull);
@@ -213,19 +276,31 @@ contract FleetRoster is IFleetRoster, Ownable {
         if (dstNextLen > maxRosterSize()) revert RosterTooLarge(dstNextLen);
 
         CombatMath.ShipUnit memory movedUnit = _rosters[sourceFleetId][shipIndex];
+        uint256 movedRepairCount = shipRepairCount[sourceFleetId][shipIndex];
+        bool movedScrapped = shipScrapped[sourceFleetId][shipIndex];
 
         // Order-preserving shift removal (bounded by MAX_ROSTER_SIZE = 10)
         for (uint256 i = shipIndex; i + 1 < len; ++i) {
             _rosters[sourceFleetId][i] = _rosters[sourceFleetId][i + 1];
             _rosterHullModels[sourceFleetId][i] = _rosterHullModels[sourceFleetId][i + 1];
+            _rosterUnitIds[sourceFleetId][i] = _rosterUnitIds[sourceFleetId][i + 1];
             isFirstPurchaseBoundShip[sourceFleetId][i] = isFirstPurchaseBoundShip[sourceFleetId][i + 1];
+            shipRepairCount[sourceFleetId][i] = shipRepairCount[sourceFleetId][i + 1];
+            shipScrapped[sourceFleetId][i] = shipScrapped[sourceFleetId][i + 1];
         }
         delete isFirstPurchaseBoundShip[sourceFleetId][len - 1];
+        delete shipRepairCount[sourceFleetId][len - 1];
+        delete shipScrapped[sourceFleetId][len - 1];
         _rosters[sourceFleetId].pop();
         _rosterHullModels[sourceFleetId].pop();
+        _rosterUnitIds[sourceFleetId].pop();
 
+        uint256 dstIdx = _rosters[targetFleetId].length;
         _rosters[targetFleetId].push(movedUnit);
         _rosterHullModels[targetFleetId].push(removedHull);
+        _rosterUnitIds[targetFleetId].push(movedUnitId);
+        shipRepairCount[targetFleetId][dstIdx] = movedRepairCount;
+        shipScrapped[targetFleetId][dstIdx] = movedScrapped;
 
         emit ShipUnitSplit(sourceFleetId, targetFleetId, removedHull, shipIndex);
     }
@@ -247,6 +322,11 @@ contract FleetRoster is IFleetRoster, Ownable {
         if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex]) {
             revert CannotTransferBoundFirstPurchaseShip(sourceFleetId, shipIndex);
         }
+        if (shipScrapped[sourceFleetId][shipIndex]) {
+            revert ShipAlreadyScrapped(sourceFleetId, shipIndex);
+        }
+        uint256 movedUnitId = _rosterUnitIds[sourceFleetId][shipIndex];
+        if (isUnitListed[movedUnitId]) revert ShipUnitListedForSale(movedUnitId);
         uint16 movedHull = _rosterHullModels[sourceFleetId][shipIndex];
         if (movedHull == HULL_PIONEER) revert CannotSplitSoulboundShip(sourceFleetId, movedHull);
         if (address(shipHullRegistry) != address(0)) {
@@ -258,18 +338,27 @@ contract FleetRoster is IFleetRoster, Ownable {
         if (dstNextLen > maxRosterSize()) revert RosterTooLarge(dstNextLen);
 
         CombatMath.ShipUnit memory movedUnit = _rosters[sourceFleetId][shipIndex];
+        uint256 movedRepairCount = shipRepairCount[sourceFleetId][shipIndex];
         for (uint256 i = shipIndex; i + 1 < len; ++i) {
             _rosters[sourceFleetId][i] = _rosters[sourceFleetId][i + 1];
             _rosterHullModels[sourceFleetId][i] = _rosterHullModels[sourceFleetId][i + 1];
+            _rosterUnitIds[sourceFleetId][i] = _rosterUnitIds[sourceFleetId][i + 1];
             isFirstPurchaseBoundShip[sourceFleetId][i] = isFirstPurchaseBoundShip[sourceFleetId][i + 1];
+            shipRepairCount[sourceFleetId][i] = shipRepairCount[sourceFleetId][i + 1];
+            shipScrapped[sourceFleetId][i] = shipScrapped[sourceFleetId][i + 1];
         }
         delete isFirstPurchaseBoundShip[sourceFleetId][len - 1];
+        delete shipRepairCount[sourceFleetId][len - 1];
+        delete shipScrapped[sourceFleetId][len - 1];
         _rosters[sourceFleetId].pop();
         _rosterHullModels[sourceFleetId].pop();
+        _rosterUnitIds[sourceFleetId].pop();
 
         targetIndex = _rosters[targetFleetId].length;
         _rosters[targetFleetId].push(movedUnit);
         _rosterHullModels[targetFleetId].push(movedHull);
+        _rosterUnitIds[targetFleetId].push(movedUnitId);
+        shipRepairCount[targetFleetId][targetIndex] = movedRepairCount;
         if (bindAtTarget) {
             isFirstPurchaseBoundShip[targetFleetId][targetIndex] = true;
         }
@@ -284,6 +373,8 @@ contract FleetRoster is IFleetRoster, Ownable {
         }
         uint256 len = _rosters[fleetId].length;
         if (shipIndex >= len) revert InvalidShipIndex(fleetId, shipIndex, len);
+        uint256 removedUnitId = _rosterUnitIds[fleetId][shipIndex];
+        if (isUnitListed[removedUnitId]) revert ShipUnitListedForSale(removedUnitId);
         removedHull = _rosterHullModels[fleetId][shipIndex];
         if (removedHull == HULL_PIONEER) revert CannotSplitSoulboundShip(fleetId, removedHull);
         if (address(shipHullRegistry) != address(0)) {
@@ -294,6 +385,7 @@ contract FleetRoster is IFleetRoster, Ownable {
         for (uint256 i = shipIndex; i + 1 < len; ++i) {
             _rosters[fleetId][i] = _rosters[fleetId][i + 1];
             _rosterHullModels[fleetId][i] = _rosterHullModels[fleetId][i + 1];
+            _rosterUnitIds[fleetId][i] = _rosterUnitIds[fleetId][i + 1];
             isFirstPurchaseBoundShip[fleetId][i] = isFirstPurchaseBoundShip[fleetId][i + 1];
             shipRepairCount[fleetId][i] = shipRepairCount[fleetId][i + 1];
             shipScrapped[fleetId][i] = shipScrapped[fleetId][i + 1];
@@ -303,6 +395,7 @@ contract FleetRoster is IFleetRoster, Ownable {
         delete shipScrapped[fleetId][len - 1];
         _rosters[fleetId].pop();
         _rosterHullModels[fleetId].pop();
+        _rosterUnitIds[fleetId].pop();
         emit ShipUnitRemoved(fleetId, removedHull, shipIndex);
     }
 
@@ -524,6 +617,7 @@ contract FleetRoster is IFleetRoster, Ownable {
         }
         newCount = shipRepairCount[fleetId][shipIndex] + 1;
         shipRepairCount[fleetId][shipIndex] = newCount;
+        unitRepairCount[_rosterUnitIds[fleetId][shipIndex]] = newCount;
         if (maxRepairCount > 0 && newCount >= maxRepairCount) {
             shipScrapped[fleetId][shipIndex] = true;
             _rosters[fleetId][shipIndex].hp = 0;

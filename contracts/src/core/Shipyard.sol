@@ -43,6 +43,7 @@ contract Shipyard is Ownable {
         address seller;
         uint256 sellerFleetId;
         uint256 shipIndex;
+        uint256 unitId;
         uint16 hullModelId;
         uint256 planetId;
         uint256 priceFuel;
@@ -137,6 +138,10 @@ contract Shipyard is Ownable {
     error NotListingSeller(uint256 listingId);
     error BuyerNotAtListingPlanet(uint256 expectedPlanetId, uint256 actualPlanetId);
     error FirstPurchaseShipNonTransferable(uint256 fleetId, uint256 shipIndex);
+    error CannotListScrappedShip(uint256 fleetId, uint256 shipIndex);
+    error ShipAlreadyListed(uint256 unitId);
+    error CannotDismantleBoundShip(uint256 fleetId, uint256 shipIndex);
+    error ListedShipNotFound(uint256 fleetId, uint256 unitId);
     error ProShipyardAlreadyBuilt(uint256 planetId);
     error ProShipyardNotBuilt(uint256 planetId);
     error InvalidMaintenanceDays();
@@ -366,6 +371,9 @@ contract Shipyard is Ownable {
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetMustBeDocked(fleetId);
 
+        if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {
+            revert CannotDismantleBoundShip(fleetId, shipIndex);
+        }
         uint16 hullModelId = fleetRoster.removeShipUnit(fleetId, shipIndex);
         uint256 recoveryBps;
         uint256 pSil;
@@ -591,16 +599,26 @@ contract Shipyard is Ownable {
         if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {
             revert FirstPurchaseShipNonTransferable(fleetId, shipIndex);
         }
+        if (fleetRoster.shipScrapped(fleetId, shipIndex)) {
+            revert CannotListScrappedShip(fleetId, shipIndex);
+        }
+        uint256 unitId = fleetRoster.getShipUnitId(fleetId, shipIndex);
+        if (fleetRoster.isUnitListed(unitId)) {
+            revert ShipAlreadyListed(unitId);
+        }
         (, uint16 hullModelId) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
         if (hullModelId == 0 || shipHullRegistry.getShipHull(hullModelId).isSoulbound) {
             revert HullNotBuildableInShipyard(hullModelId);
         }
+
+        fleetRoster.setShipUnitListed(fleetId, unitId, true);
 
         listingId = nextShipListingId++;
         shipListings[listingId] = ShipListing({
             seller: msg.sender,
             sellerFleetId: fleetId,
             shipIndex: shipIndex,
+            unitId: unitId,
             hullModelId: hullModelId,
             planetId: info.dockedPlanetId,
             priceFuel: priceFuel,
@@ -614,11 +632,12 @@ contract Shipyard is Ownable {
         if (!l.active) revert ListingNotActive(listingId);
         if (l.seller != msg.sender) revert NotListingSeller(listingId);
         l.active = false;
+        fleetRoster.setShipUnitListed(l.sellerFleetId, l.unitId, false);
         emit ShipListingCancelled(listingId);
     }
 
-    /// @notice S-11g: Buys a listed ship with universal low tax (2%-5%, NEVER 70% even on main planet).
-    ///         Buyer's very first purchased ship is permanently bound (non-transferable).
+    /// @notice S-11g/S-15a: Buys a listed ship with universal low tax (2%-5%, NEVER 70% even on main planet).
+    ///         Resolves ship by unique `unitId`, unlocks listing flag, and transfers `repairCount` metadata with unit.
     function buyListedShip(uint256 listingId, uint256 buyerFleetId)
         external
         returns (uint256 taxBurned, bool boundAsFirstPurchase)
@@ -633,7 +652,12 @@ contract Shipyard is Ownable {
             revert BuyerNotAtListingPlanet(l.planetId, buyerInfo.dockedPlanetId);
         }
 
+        (bool found, uint256 currentShipIndex) = fleetRoster.findShipIndexByUnitId(l.sellerFleetId, l.unitId);
+        if (!found) revert ListedShipNotFound(l.sellerFleetId, l.unitId);
+
         l.active = false;
+        fleetRoster.setShipUnitListed(l.sellerFleetId, l.unitId, false);
+
         taxBurned = (l.priceFuel * shipTradeTaxBps) / BPS_DENOMINATOR;
         uint256 sellerProceeds = l.priceFuel - taxBurned;
 
@@ -644,7 +668,7 @@ contract Shipyard is Ownable {
         if (boundAsFirstPurchase) {
             hasPurchasedShip[msg.sender] = true;
         }
-        fleetRoster.transferShipUnit(l.sellerFleetId, l.shipIndex, buyerFleetId, boundAsFirstPurchase);
+        fleetRoster.transferShipUnit(l.sellerFleetId, currentShipIndex, buyerFleetId, boundAsFirstPurchase);
 
         emit ShipSold(
             listingId, l.seller, msg.sender, l.planetId, l.hullModelId, l.priceFuel, taxBurned, boundAsFirstPurchase

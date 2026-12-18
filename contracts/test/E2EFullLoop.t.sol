@@ -150,9 +150,7 @@ contract E2EFullLoopTest is Test {
         attUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Assault, 100, 100, 60, 0);
         CombatMath.ShipUnit[] memory defUnits = new CombatMath.ShipUnit[](1);
         defUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Disruptor, 30, 100, 10, 0);
-        vm.prank(alice);
         roster.setFleetRoster(aliceFleet, attUnits);
-        vm.prank(bob);
         roster.setFleetRoster(bobFleet, defUnits);
 
         ledger.creditFleetCargo(bobFleet, 2, 500);

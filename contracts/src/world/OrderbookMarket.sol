@@ -15,6 +15,7 @@ import {PioneerShipNFT} from "../core/PioneerShipNFT.sol";
 contract OrderbookMarket {
     uint256 public constant LISTING_FEE_BURN = 5e18;
     uint256 public constant BPS_DENOM = 10_000;
+    uint256 public minOrderFillAmount = 5;
     uint256 public constant DEFAULT_BASE_TAX_BPS = 200; // R-08: 2% burned
     uint256 public constant DEFAULT_MAIN_PLANET_TAX_BPS = 7_000; // R-08: 70% burned
 
@@ -51,6 +52,7 @@ contract OrderbookMarket {
     error OrderInactiveOrExpired(uint256 orderId);
     error BuyerTaxExceedsMax(uint16 currentTaxBps, uint16 maxBuyerTaxBps);
     error InsufficientOrderAmount(uint256 remaining, uint256 requested);
+    error OrderAmountBelowMin(uint256 amount, uint256 minAmount);
     error UnauthorizedOrderCancel();
     error InvalidOrderParams();
     error BoundAssetForbiddenForOrder(address user, uint16 assetId);
@@ -117,6 +119,7 @@ contract OrderbookMarket {
         uint256 pricePerUnitFuel,
         uint64 expiryBlock
     ) external returns (uint256 orderId) {
+        if (amount < minOrderFillAmount) revert OrderAmountBelowMin(amount, minOrderFillAmount);
         if (amount == 0 || pricePerUnitFuel == 0 || expiryBlock <= block.number) revert InvalidOrderParams();
         if (infra.isBlacklisted(planetId, msg.sender)) revert BlacklistedByPlanet(planetId, msg.sender);
         if (!infra.isPlanetCoordsPublic(planetId)) revert PlanetNotPublic(planetId);
@@ -171,6 +174,7 @@ contract OrderbookMarket {
         if (!o.active || block.number > o.expiryBlock) revert OrderInactiveOrExpired(orderId);
         if (infra.isBlacklisted(o.planetId, msg.sender)) revert BlacklistedByPlanet(o.planetId, msg.sender);
         if (!infra.isPlanetCoordsPublic(o.planetId)) revert PlanetNotPublic(o.planetId);
+        if (fillAmount < minOrderFillAmount) revert OrderAmountBelowMin(fillAmount, minOrderFillAmount);
         if (fillAmount == 0 || fillAmount > o.remainingAmount) {
             revert InsufficientOrderAmount(o.remainingAmount, fillAmount);
         }
@@ -212,16 +216,22 @@ contract OrderbookMarket {
             _requireDockedAtMainPlanet(o.seller);
             _requireDockedAtMainPlanet(msg.sender);
 
-            // S-08 #5: Single-side 70% high tax burned on GOODS quantity only (100 -> 30 delivered, 70 burned)
-            r.mainPlanetAssetTaxBurn = (fillAmount * _mainPlanetTradeTaxBps()) / BPS_DENOM;
-            r.deliveredAmount = fillAmount - r.mainPlanetAssetTaxBurn;
+            // S-08 #5 / S-15c: Ceil-rounded 70% high tax burned on GOODS quantity only (anti-dust)
+            uint256 mainBps = _mainPlanetTradeTaxBps();
+            r.mainPlanetAssetTaxBurn = mainBps > 0 ? (fillAmount * mainBps + BPS_DENOM - 1) / BPS_DENOM : 0;
+            r.deliveredAmount = fillAmount > r.mainPlanetAssetTaxBurn ? fillAmount - r.mainPlanetAssetTaxBurn : 0;
         }
 
-        // S-08 #4 & #5: Buyer pays `deliveredAmount * price` in TRADABLE FUEL only; base tax 2% burned first, then planet tax
+        // S-08 #4 & #5 / S-15c: Ceil-rounded market base tax & planet taxes to block dust-split zero-tax arbitrage
         r.grossFuel = r.deliveredAmount * o.pricePerUnitFuel;
-        r.baseTaxBurn = (r.grossFuel * _marketBaseTaxBps()) / BPS_DENOM;
-        r.sellerTax = (r.grossFuel * o.snapshotSellerTaxBps) / BPS_DENOM;
-        r.buyerTax = (r.grossFuel * currentTaxBps) / BPS_DENOM;
+        uint256 baseBps = _marketBaseTaxBps();
+        r.baseTaxBurn = (r.grossFuel > 0 && baseBps > 0) ? (r.grossFuel * baseBps + BPS_DENOM - 1) / BPS_DENOM : 0;
+        r.sellerTax = (r.grossFuel > 0 && o.snapshotSellerTaxBps > 0)
+            ? (r.grossFuel * o.snapshotSellerTaxBps + BPS_DENOM - 1) / BPS_DENOM
+            : 0;
+        r.buyerTax = (r.grossFuel > 0 && currentTaxBps > 0)
+            ? (r.grossFuel * currentTaxBps + BPS_DENOM - 1) / BPS_DENOM
+            : 0;
 
         if (
             fuel.balanceOf(msg.sender) < r.grossFuel + r.buyerTax && address(cargoLedger) != address(0)

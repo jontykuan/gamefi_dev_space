@@ -6,6 +6,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {CargoLedger} from "../core/CargoLedger.sol";
+
+interface IFleetHoverImpoundReader {
+    function isHoverImpounded(uint256 fleetId) external view returns (bool);
+}
 import {PioneerShipNFT} from "../core/PioneerShipNFT.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
@@ -85,6 +89,7 @@ contract MainPlanetPool is Ownable {
     error NotMiningInMainPool(address player);
     error FleetNotEligibleToMine(uint256 fleetId, IFleetState.FleetState currentState);
     error ActiveFleetsRemaining(address player, uint256 activeCount);
+    error TowImpoundedCannotClaimMainPool(uint256 fleetId);
     error FleetNotDockedAtMainPlanet(uint256 fleetId, uint256 dockedPlanetId, uint256 requiredMainPlanetId);
     error UnauthorizedDockHookCaller(address caller);
     error InvalidWaterThresholds(uint256 lowBps, uint256 highBps);
@@ -394,6 +399,12 @@ contract MainPlanetPool is Ownable {
 
     /// @notice Starts main-pool mining: one ship per wallet, strictly restricted to the caller's Pioneer Ship fleet.
     function startMining(uint256 fleetId) external {
+        if (address(cargoLedger) != address(0) && CargoLedger(address(cargoLedger)).isTowImpoundZone(fleetId)) {
+            revert TowImpoundedCannotClaimMainPool(fleetId);
+        }
+        if (IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(fleetId)) {
+            revert TowImpoundedCannotClaimMainPool(fleetId);
+        }
         if (miners[msg.sender].active) revert AlreadyMiningInMainPool(msg.sender);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
@@ -491,6 +502,12 @@ contract MainPlanetPool is Ownable {
     {
         MinerSession storage s = miners[player];
         if (!s.active) revert NotMiningInMainPool(player);
+        if (address(cargoLedger) != address(0) && CargoLedger(address(cargoLedger)).isTowImpoundZone(s.fleetId)) {
+            revert TowImpoundedCannotClaimMainPool(s.fleetId);
+        }
+        if (IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(s.fleetId)) {
+            revert TowImpoundedCannotClaimMainPool(s.fleetId);
+        }
 
         if (!isEligibleForMainPool(player)) {
             revert MainPoolEligibilityExpired(player);

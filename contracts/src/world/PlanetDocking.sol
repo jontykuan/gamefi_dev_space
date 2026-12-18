@@ -17,6 +17,10 @@ import {FacilityRegistry} from "./FacilityRegistry.sol";
 /// @notice Planet berth capacity, prepaid docking with anti-frontrunning `maxFeePerHour`, O(1) lazy eviction
 ///         to orbital safe zone, docked staking harvest (with R-06 A+B caps, shared vein reserve & 5%+owner tax),
 ///         planet vault, tow-beacon blacklist grandfathering, and R-06 Remote Recall Plan 1 (T-202, G-04a, S-02, R-06).
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 contract PlanetDocking is Ownable {
     struct DockedHarvestSession {
         uint256 planetId;
@@ -639,6 +643,7 @@ contract PlanetDocking is Ownable {
     ///         When `outerStakingLimitsEnabled` is true (R-06 A+B): enforces max 1 fleet per planet per account
     ///         and global `maxDispatchedMiners` (default 3).
     function startDockedHarvest(uint256 fleetId) external {
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (address(planets) == address(0) || address(cargoLedger) == address(0)) {
             revert HarvestModulesNotConfigured();
         }

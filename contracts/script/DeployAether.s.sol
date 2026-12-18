@@ -165,6 +165,8 @@ contract DeployAether is Script {
         shipModuleManager.setFleetRoster(address(roster));
         shipModuleManager.setCoordHasher(address(coordHasher));
         shipModuleManager.setPlanets(address(planets));
+        ledger.setAuthorizedModule(address(fsm), true);
+        fsm.setLockReaders(address(ledger), address(shipModuleManager));
         ledger.setAuthorizedModule(address(shipModuleManager), true);
         tokens.setOperator(address(shipModuleManager), true);
         fuel.setMinter(address(shipModuleManager), true);

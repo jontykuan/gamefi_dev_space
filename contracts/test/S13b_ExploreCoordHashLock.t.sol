@@ -86,7 +86,7 @@ contract S13b_ExploreCoordHashLockTest is Test {
             assertEq(px, 0);
             assertEq(py, 0);
             assertEq(pz, 0);
-            assertEq(pSector, 42);
+            assertEq(pSector, planets.computeSectorId(hitX, BASE_Y, BASE_Z));
         }
 
         // 3. Original exploration coordinates verify cleanly

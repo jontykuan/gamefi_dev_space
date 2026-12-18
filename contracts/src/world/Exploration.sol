@@ -9,6 +9,10 @@ import {FuelToken} from "../core/FuelToken.sol";
 import {CargoLedger} from "../core/CargoLedger.sol";
 import {PlanetNFT} from "./PlanetNFT.sol";
 
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 /// @title Exploration
 /// @notice Two-step exposed exploration & lottery planet generation (T-201).
 ///         Fixes audit finding #4:
@@ -115,6 +119,7 @@ contract Exploration {
         int32 z,
         bytes32 salt
     ) external returns (bytes32 chunkId, uint32 zoneId) {
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedExplorer();
         if (coordHasher.hashCoord(x, y, z, salt) != info.coordHash) {
@@ -123,6 +128,7 @@ contract Exploration {
 
         chunkId = computeChunkId(x, y, z);
         zoneId = computeZoneId(x, y, z);
+        uint32 computedSectorId = planets.computeSectorId(x, y, z);
         if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
 
         if (info.state != IFleetState.FleetState.IdleExposed) {
@@ -142,7 +148,7 @@ contract Exploration {
             explorer: msg.sender,
             fleetId: fleetId,
             zoneId: zoneId,
-            sectorId: info.sectorId,
+            sectorId: computedSectorId,
             targetRound: targetRound,
             coordHash: info.coordHash,
             finalized: false

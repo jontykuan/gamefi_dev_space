@@ -25,6 +25,17 @@ interface IFleetRosterFuelReader {
         returns (uint256 points, uint256 shipsAffected);
 }
 
+interface ILootLockReader {
+    function isLootLocked(uint256 fleetId) external view returns (bool);
+    function authorizedModules(address module) external view returns (bool);
+    function getBoundBalance(address user, uint16 assetId) external view returns (uint256);
+    function debitBound(address user, uint16 assetId, uint256 amount) external;
+}
+
+interface ITowImpoundCheck {
+    function isTowImpounded(uint256 fleetId) external view returns (bool);
+}
+
 
 
 /// @title FleetStateMachine
@@ -62,6 +73,10 @@ contract FleetStateMachine is IFleetState, Ownable {
     uint256 public fleetScaleHighBps = 25_000; // 8-10 ships: 2.5x
     address public fleetRoster;
     address public shipHullRegistry;
+    address public cargoLedger;
+    address public shipModuleManager;
+    mapping(uint256 => bool) public isHoverImpounded;
+    mapping(uint256 => uint256) public hoverFuelDebt;
 
     mapping(uint256 => FleetInfo) private _fleets;
     mapping(uint256 => TransitInfo) private _transits;
@@ -90,10 +105,15 @@ contract FleetStateMachine is IFleetState, Ownable {
     error FleetIsMothballed(uint256 fleetId);
     error FleetNotMothballed(uint256 fleetId);
     error MothballLockActive(uint256 fleetId, uint64 unlockAt);
+    error FleetStateLocked(uint256 fleetId, FleetState currentState);
+    error FleetIsLootLocked(uint256 fleetId);
+    error FleetIsTowImpounded(uint256 fleetId);
 
     event FleetMothballed(uint256 indexed fleetId, uint256 indexed planetId, uint64 unlockAt);
     event FleetUnmothballed(uint256 indexed fleetId, uint64 timestamp);
     event HoverFuelSettled(uint256 indexed fleetId, address indexed owner, uint256 burned, uint256 shortfall);
+    event HoverFuelDebtRepaid(uint256 indexed fleetId, address indexed payer, uint256 amount);
+    error NoHoverFuelDebt(uint256 fleetId);
 
     constructor() Ownable(msg.sender) {}
 
@@ -176,6 +196,41 @@ contract FleetStateMachine is IFleetState, Ownable {
     function setFuelBurnProviders(address _fleetRoster, address _shipHullRegistry) external onlyOwner {
         fleetRoster = _fleetRoster;
         shipHullRegistry = _shipHullRegistry;
+    }
+
+    function setLockReaders(address _cargoLedger, address _shipModuleManager) external onlyOwner {
+        cargoLedger = _cargoLedger;
+        shipModuleManager = _shipModuleManager;
+    }
+
+    /// @notice S-15b: Canonical on-chain 20,000-unit sector ID calculation (forbids arbitrary self-supplied sectorId).
+    function computeSectorId(int32 x, int32 y, int32 z) public pure returns (uint32) {
+        uint64 width = SECTOR_HALF_SPAN * 2;
+        uint64 sx = uint64(int64(x) + int64(OFFSET_2_31)) / width;
+        uint64 sy = uint64(int64(y) + int64(OFFSET_2_31)) / width;
+        uint64 sz = uint64(int64(z) + int64(OFFSET_2_31)) / width;
+        return uint32(uint256(keccak256(abi.encodePacked(sx, sy, sz))));
+    }
+
+    /// @notice S-15b: Unified lock guard blocking InBattle/CombatLocked/LootLocked/Mothballed/TowImpounded/Derelict fleets.
+    function requireActiveAndNotLocked(uint256 fleetId) public view {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (
+            f.state == FleetState.InBattle || f.state == FleetState.CombatLocked || f.state == FleetState.Derelict
+        ) {
+            revert FleetStateLocked(fleetId, f.state);
+        }
+        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
+        if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isLootLocked(fleetId)) {
+            revert FleetIsLootLocked(fleetId);
+        }
+        if (
+            isHoverImpounded[fleetId]
+                || (shipModuleManager != address(0) && ITowImpoundCheck(shipModuleManager).isTowImpounded(fleetId))
+        ) {
+            revert FleetIsTowImpounded(fleetId);
+        }
     }
 
     function setFleetFuelBurnBps(uint256 fleetId, uint16 bps) external onlyModuleOrOwner {
@@ -349,17 +404,56 @@ contract FleetStateMachine is IFleetState, Ownable {
             emit HoverFuelSettled(fleetId, f.owner, 0, owed);
             return (0, owed);
         }
-        uint256 avail = fuelToken.balanceOf(f.owner);
-        if (!fuelToken.minters(address(this)) && fuelToken.owner() != address(this)) {
-            uint256 allow = fuelToken.allowance(f.owner, address(this));
-            if (allow < avail) avail = allow;
+        uint256 remaining = owed;
+        // S-15c/d: Consume bound FUEL first when CargoLedger is wired & authorized (so Starter Pack players pay hover cleanly)
+        if (cargoLedger != address(0)) {
+            try ILootLockReader(cargoLedger).authorizedModules(address(this)) returns (bool isAuth) {
+                if (isAuth) {
+                    uint256 boundAvail = ILootLockReader(cargoLedger).getBoundBalance(f.owner, 0);
+                    uint256 boundUse = remaining <= boundAvail ? remaining : boundAvail;
+                    if (boundUse > 0) {
+                        ILootLockReader(cargoLedger).debitBound(f.owner, 0, boundUse);
+                        burned += boundUse;
+                        remaining -= boundUse;
+                    }
+                }
+            } catch {}
         }
-        burned = owed <= avail ? owed : avail;
-        shortfall = owed - burned;
-        if (burned > 0) {
-            fuelToken.burnFrom(f.owner, burned);
+
+        if (remaining > 0 && address(fuelToken) != address(0)) {
+            uint256 avail = fuelToken.balanceOf(f.owner);
+            if (!fuelToken.minters(address(this)) && fuelToken.owner() != address(this)) {
+                uint256 allow = fuelToken.allowance(f.owner, address(this));
+                if (allow < avail) avail = allow;
+            }
+            uint256 tradableBurn = remaining <= avail ? remaining : avail;
+            if (tradableBurn > 0) {
+                fuelToken.burnFrom(f.owner, tradableBurn);
+                burned += tradableBurn;
+                remaining -= tradableBurn;
+            }
+        }
+        shortfall = remaining;
+        if (shortfall > 0) {
+            hoverFuelDebt[fleetId] += shortfall;
+            isHoverImpounded[fleetId] = true;
         }
         emit HoverFuelSettled(fleetId, f.owner, burned, shortfall);
+    }
+
+    /// @notice S-15c: Repays accumulated hover FUEL arrears and releases forced TowImpounded lock.
+    function repayHoverFuelDebt(uint256 fleetId) external {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        uint256 debt = hoverFuelDebt[fleetId];
+        if (debt == 0) revert NoHoverFuelDebt(fleetId);
+        if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+
+        hoverFuelDebt[fleetId] = 0;
+        isHoverImpounded[fleetId] = false;
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        fuelToken.burnFrom(msg.sender, debt);
+        emit HoverFuelDebtRepaid(fleetId, msg.sender, debt);
     }
 
     /// @notice Initiates a floating-curve move into `InTransit`.
@@ -380,6 +474,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (msg.sender != f.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedFleetCaller(msg.sender);
         }
+        requireActiveAndNotLocked(fleetId);
         if (!isTransitionAllowed(f.state, FleetState.InTransit)) {
             revert InvalidStateTransition(fleetId, f.state, FleetState.InTransit);
         }

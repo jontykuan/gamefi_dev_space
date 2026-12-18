@@ -71,6 +71,10 @@ contract ShipRepair is Ownable {
     uint256 public constant DEEP_SPACE_RECOVERY_BPS = 2_500; // only 25% of missing durability restored
     uint16 public refuelStationTaxBps = 500; // 5% service tax to planet owner
 
+    // S-15d: Real fuel accounting for refuelAtStation (1:1 backed by FuelToken held in ShipRepair)
+    mapping(uint256 => uint256) public fleetFuelTank;
+    mapping(uint256 => uint256) public stationFuelReserve;
+
     error UnauthorizedFleetOwner(uint256 fleetId);
     error FleetInTransitCannotRepair(uint256 fleetId);
     error FleetMustBeDocked(uint256 fleetId);
@@ -81,6 +85,7 @@ contract ShipRepair is Ownable {
     error ShipForcedScrapped(uint256 fleetId, uint256 shipIndex, uint256 repairCount, uint256 maxRepairs);
     error FleetMustBeUndockedForDeepSpaceRepair(uint256 fleetId);
     error ZeroRefuelAmount();
+    error InsufficientFleetFuelTank(uint256 fleetId, uint256 available, uint256 requested);
 
     event RepairBayProviderUpdated(address indexed provider);
     event RepairUnitCostsUpdated(uint256 siliconPerDurability, uint256 fuelPerDurability, uint16 bayDiscountBps);
@@ -90,6 +95,8 @@ contract ShipRepair is Ownable {
     event StationRefueled(
         uint256 indexed planetId, uint256 indexed fleetId, address indexed payer, uint256 fuelAmount, uint256 ownerTaxFuel
     );
+    event StationFuelDeposited(uint256 indexed planetId, address indexed depositor, uint256 amount);
+    event FleetFuelWithdrawn(uint256 indexed fleetId, address indexed recipient, uint256 amount);
     event ShipRepaired(
         uint256 indexed fleetId,
         uint256 indexed shipIndex,
@@ -265,7 +272,18 @@ contract ShipRepair is Ownable {
         emit DeepSpaceEmergencyRepaired(fleetId, shipIndex, restoredPoints, fuelBurned, siliconUsed);
     }
 
-    /// @notice S-12g: Refuel Station service at an outer planet with a Repair Bay, paying service tax to planet owner.
+    /// @notice S-15d: Planet operators can pre-stock a planet's refuel station reserve with real FUEL.
+    function depositStationFuel(uint256 planetId, uint256 amount) external {
+        if (amount == 0) revert ZeroRefuelAmount();
+        fuelToken.transferFrom(msg.sender, address(this), amount);
+        stationFuelReserve[planetId] += amount;
+        emit StationFuelDeposited(planetId, msg.sender, amount);
+    }
+
+    /// @notice S-12g / S-15d: Refuel Station service at a planet with a Repair Bay.
+    ///         Actually delivers `fuelAmount` into `fleetFuelTank[fleetId]` (backed 1:1 by FuelToken in this contract):
+    ///         - If `stationFuelReserve[planetId] >= fuelAmount`, dispenses from station reserve and pays principal + tax to `planetOwner`.
+    ///         - Otherwise, escrows `fuelAmount` from caller into `fleetFuelTank[fleetId]` and pays service tax to `planetOwner`.
     function refuelAtStation(uint256 fleetId, uint256 fuelAmount) external returns (uint256 ownerTaxFuel) {
         if (fuelAmount == 0) revert ZeroRefuelAmount();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
@@ -279,12 +297,37 @@ contract ShipRepair is Ownable {
         address planetOwner = planets.ownerOf(planetId);
         if (!isMainFree && planetOwner != msg.sender) {
             ownerTaxFuel = (fuelAmount * refuelStationTaxBps) / BPS_DENOMINATOR;
+        }
+
+        if (stationFuelReserve[planetId] >= fuelAmount) {
+            stationFuelReserve[planetId] -= fuelAmount;
+            fleetFuelTank[fleetId] += fuelAmount;
+            if (planetOwner != msg.sender) {
+                fuelToken.transferFrom(msg.sender, planetOwner, fuelAmount + ownerTaxFuel);
+            }
+        } else {
+            fuelToken.transferFrom(msg.sender, address(this), fuelAmount);
+            fleetFuelTank[fleetId] += fuelAmount;
             if (ownerTaxFuel > 0) {
                 fuelToken.transferFrom(msg.sender, planetOwner, ownerTaxFuel);
             }
         }
+
         fleetState.touchAction(fleetId);
         emit StationRefueled(planetId, fleetId, msg.sender, fuelAmount, ownerTaxFuel);
+    }
+
+    /// @notice S-15d: Fleet owner can withdraw unused fuel from `fleetFuelTank[fleetId]` back to their wallet while docked.
+    function withdrawFleetFuel(uint256 fleetId, uint256 amount) external {
+        if (amount == 0) revert ZeroRefuelAmount();
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        if (info.dockedPlanetId == 0) revert FleetMustBeDocked(fleetId);
+        uint256 avail = fleetFuelTank[fleetId];
+        if (avail < amount) revert InsufficientFleetFuelTank(fleetId, avail, amount);
+        fleetFuelTank[fleetId] = avail - amount;
+        fuelToken.transfer(msg.sender, amount);
+        emit FleetFuelWithdrawn(fleetId, msg.sender, amount);
     }
 
     function _effectiveBayLevel(uint256 planetId) internal view returns (uint8 bayLevel, bool isMainFree) {

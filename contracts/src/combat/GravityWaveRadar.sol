@@ -62,6 +62,7 @@ contract GravityWaveRadar is Ownable {
     IShipModuleRadarCheck public shipModuleManager;
 
     error SectorRadarCooldown(uint32 sectorId);
+    error PastBeaconRoundNotAllowed(uint64 suppliedRound, uint64 currentRound);
     error NoTargetableStealthFleets(uint32 sectorId);
     error PingAlreadyResolved(uint256 pingId);
     error ResponseWindowExpired(uint256 pingId);
@@ -191,6 +192,10 @@ contract GravityWaveRadar is Ownable {
         fuel.burnFrom(msg.sender, burnAmt);
         fuel.transferFrom(msg.sender, rewardPool, poolAmt);
 
+        uint64 curRound = beacon.currentRound();
+        if (beaconRound < curRound) {
+            revert PastBeaconRoundNotAllowed(beaconRound, curRound);
+        }
         bytes32 rand = beacon.fulfillOrGet(beaconRound, beaconProof);
         targetFleetId = _pickTargetFleet(sectorId, rand);
 

@@ -253,7 +253,6 @@ contract ShipModuleManagerTest is Test {
         units[0] = hulls.toCombatUnit(101);
         units[1] = hulls.toCombatUnit(101);
         units[2] = hulls.toCombatUnit(201);
-        vm.prank(alice);
         roster.setFleetRoster(fWar, units);
 
         uint256 pHome = planets.mintPlanet(alice, 1, 1, 10_000, 2);

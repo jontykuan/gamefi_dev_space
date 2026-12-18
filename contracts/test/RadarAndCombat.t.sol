@@ -154,12 +154,10 @@ contract RadarAndCombatTest is Test {
         CombatMath.ShipUnit[] memory attUnits = new CombatMath.ShipUnit[](2);
         attUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Assault, 100, 100, 50, 0);
         attUnits[1] = CombatMath.ShipUnit(IFleetState.ShipClass.Shield, 100, 100, 30, 10);
-        vm.prank(alice);
         roster.setFleetRoster(attId, attUnits);
 
         CombatMath.ShipUnit[] memory defUnits = new CombatMath.ShipUnit[](1);
         defUnits[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Disruptor, 20, 100, 10, 0);
-        vm.prank(bob);
         roster.setFleetRoster(defId, defUnits);
 
         ledger.setFleetCapacity(defId, 10_000);
@@ -314,9 +312,7 @@ contract RadarAndCombatTest is Test {
 
         CombatMath.ShipUnit[] memory unit = new CombatMath.ShipUnit[](1);
         unit[0] = CombatMath.ShipUnit(IFleetState.ShipClass.Assault, 100, 100, 100, 50);
-        vm.prank(alice);
         roster.setFleetRoster(aliceFleet, unit);
-        vm.prank(bob);
         roster.setFleetRoster(bobFleet, unit);
 
         // Bob registers Stealth in sector 1 -> pingable

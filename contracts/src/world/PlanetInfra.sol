@@ -262,7 +262,7 @@ contract PlanetInfra is Ownable {
 
     function setPlanetTaxBps(uint256 planetId, uint16 taxBps) external {
         if (planets.ownerOf(planetId) != msg.sender) revert UnauthorizedPlanetOwner();
-        if (taxBps > 5_000) revert TaxTooHigh(taxBps);
+        if (taxBps > 1_500) revert TaxTooHigh(taxBps);
         planetTaxBps[planetId] = taxBps;
         emit PlanetTaxUpdated(planetId, taxBps);
     }
