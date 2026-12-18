@@ -23,6 +23,10 @@ import {GameConfig} from "../core/GameConfig.sol";
 ///         - Integer age decay (PRD v5.7.2/v5.8): `rate = baseRate * H / (H + ageBlocks)`, H = 1,296,000.
 ///         - Abandon-reset precondition: caller must have zero Active/InTransit (non-Derelict) fleets;
 ///           all fleet cargo and unclaimed main-pool rewards are zeroed before resetting `createdBlock`.
+interface IPlanetDockingBerthReleaseMPP {
+    function releaseDerelictBerth(uint256 fleetId) external;
+}
+
 contract MainPlanetPool is Ownable {
     struct MinerSession {
         uint256 fleetId;
@@ -56,6 +60,7 @@ contract MainPlanetPool is Ownable {
     uint256 public poolReserve;
     uint64 public lastPoolUpdateAt;
     uint256 public mainPlanetId = 1;
+    address public planetDocking;
     bool public boundOutputEnabled;
     bool public triSplitBoundEnabled;
     /// @notice S-09c: MainPlanetPool yields tradable FUEL (wallet) + tradable minerals (fleet cargo) by default.
@@ -154,6 +159,10 @@ contract MainPlanetPool is Ownable {
 
     function setTradableOutputEnabled(bool enabled) external onlyOwner {
         tradableOutputEnabled = enabled;
+    }
+
+    function setPlanetDocking(address _docking) external onlyOwner {
+        planetDocking = _docking;
     }
 
     function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
@@ -485,6 +494,9 @@ contract MainPlanetPool is Ownable {
         uint256[] memory fleetIds = fleetState.getOwnerFleets(msg.sender);
         for (uint256 i = 0; i < fleetIds.length; ++i) {
             cargoLedger.clearFleetCargo(fleetIds[i]);
+            if (planetDocking != address(0)) {
+                IPlanetDockingBerthReleaseMPP(planetDocking).releaseDerelictBerth(fleetIds[i]);
+            }
         }
 
         uint256 forfeited = pendingMainPoolReward(msg.sender);

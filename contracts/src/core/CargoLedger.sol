@@ -185,7 +185,8 @@ contract CargoLedger is ICargoLedger, Ownable {
         emit CargoLoaded(fleetId, planetId, resourceId, amount);
     }
 
-    /// @notice Unloads cargo from `fleetCargo[fleetId]` to external wallet.
+    /// @notice Unloads cargo from `fleetCargo[fleetId]` (falling back to player `boundBalance` when
+    ///         fleet cargo is insufficient, e.g. newbie MainPlanetPool tri-split output) to external wallet.
     ///         Reverts if `LootLocked` is active or fleet is not docked at `planetId`.
     function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
@@ -196,7 +197,21 @@ contract CargoLedger is ICargoLedger, Ownable {
             revert OutOfPlanetCommRadius(fleetId, planetId);
         }
 
-        _debit(fleetId, resourceId, amount);
+        uint256 cargoAvail = _fleetCargo[fleetId][resourceId];
+        if (cargoAvail >= amount) {
+            _debit(fleetId, resourceId, amount);
+        } else {
+            uint256 boundNeeded = amount - cargoAvail;
+            uint256 boundAvail = boundBalance[msg.sender][resourceId];
+            if (boundAvail < boundNeeded) {
+                revert InsufficientFleetCargo(fleetId, resourceId, cargoAvail + boundAvail, amount);
+            }
+            if (cargoAvail > 0) {
+                _debit(fleetId, resourceId, cargoAvail);
+            }
+            boundBalance[msg.sender][resourceId] = boundAvail - boundNeeded;
+            emit BoundAssetDebited(msg.sender, resourceId, boundNeeded);
+        }
         resourceTokens.mint(msg.sender, uint256(resourceId), amount);
         emit CargoUnloaded(fleetId, planetId, resourceId, amount);
     }

@@ -10,9 +10,9 @@ export const DRAND_QUICKNET_API_BASE = `https://api.drand.sh/${DRAND_QUICKNET_CH
 
 export const DRAND_QUICKNET_ENDPOINTS: readonly string[] = [
   `https://api.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
+  `https://drand.cloudflare.com/${DRAND_QUICKNET_CHAIN_HASH}`,
   `https://api2.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
   `https://api3.drand.sh/${DRAND_QUICKNET_CHAIN_HASH}`,
-  `https://drand.cloudflare.com/${DRAND_QUICKNET_CHAIN_HASH}`,
 ];
 
 // BLS12-381 base field modulus p (p % 4 === 3)
@@ -176,9 +176,14 @@ export async function waitForDrandProof(
   }
 ): Promise<{ beaconProof: Hex; response: DrandBeaconResponse }> {
   const r = Number(targetRound);
-  const endpoints = opts?.endpoints ?? (opts?.apiBase ? [opts.apiBase] : DRAND_QUICKNET_ENDPOINTS);
+  const endpoints =
+    opts?.endpoints && opts.endpoints.length > 0
+      ? opts.endpoints
+      : opts?.apiBase
+        ? [opts.apiBase, ...DRAND_QUICKNET_ENDPOINTS.filter((e) => e !== opts.apiBase)]
+        : DRAND_QUICKNET_ENDPOINTS;
   const pollIntervalMs = opts?.pollIntervalMs ?? 1000;
-  const timeoutMs = opts?.timeoutMs ?? 60_000;
+  const timeoutMs = opts?.timeoutMs ?? 120_000;
   const requestTimeoutMs = opts?.requestTimeoutMs ?? 1500;
   const targetTs = roundTimestamp(r);
   const startedAt = Date.now();

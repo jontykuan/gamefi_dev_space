@@ -102,7 +102,7 @@ const netKey = String(chainIdArg);
 const prevNet = existing.networks?.[netKey] || {
   chainId: Number(chainIdArg),
   name: netKey === "84532" ? "Base Sepolia" : `Chain ${netKey}`,
-  rpc: netKey === "84532" ? "https://sepolia.base.org" : "http://127.0.0.1:8545",
+  rpc: netKey === "84532" ? "https://sepolia.base.org" : (process.env.ANVIL_RPC_URL || process.env.RPC_URL || `http://127.0.0.1:${process.env.ANVIL_PORT || 8545}`),
 };
 
 existing.networks[netKey] = {

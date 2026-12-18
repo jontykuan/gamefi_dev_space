@@ -18,6 +18,10 @@ import {CombatMath} from "../libraries/CombatMath.sol";
 ///         bound-first), Poseidon2 origin-verified distance balance (1.3x-1.5x * shipCount), TowImpounded state
 ///         (occupies zero berths, blocks unload/trade/abandon until paid; Pioneer exempt from T2),
 ///         20-30% beacon profit-share hook, and GravityWaveRadar module enforcement (R-03, PRD v5.8).
+interface IPlanetDockingBerthReleaseSMM {
+    function releaseDerelictBerth(uint256 fleetId) external;
+}
+
 contract ShipModuleManager is Ownable {
     uint8 public constant MODULE_TOW = 1;
     uint8 public constant MODULE_RADAR = 2;
@@ -61,6 +65,7 @@ contract ShipModuleManager is Ownable {
     IFleetRoster public fleetRoster;
     ICoordHasher public coordHasher;
     PlanetNFT public planets;
+    address public planetDocking;
 
     uint16 public towBalanceMultiplierBps = 14_000; // 1.4x default (within 1.3x-1.5x)
     uint16 public beaconShareBps = 2_500; // 25% default (within 20%-30%)
@@ -155,6 +160,10 @@ contract ShipModuleManager is Ownable {
 
     function setCoordHasher(address _coordHasher) external onlyOwner {
         coordHasher = ICoordHasher(_coordHasher);
+    }
+
+    function setPlanetDocking(address _docking) external onlyOwner {
+        planetDocking = _docking;
     }
 
     function setPlanets(address _planets) external onlyOwner {
@@ -478,6 +487,12 @@ contract ShipModuleManager is Ownable {
         cargoLedger.clearFleetCargo(fleetId);
         if (info.state != IFleetState.FleetState.Derelict) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.Derelict);
+        }
+        if (info.dockedPlanetId != 0) {
+            fleetState.setDockedPlanet(fleetId, 0);
+        }
+        if (planetDocking != address(0)) {
+            IPlanetDockingBerthReleaseSMM(planetDocking).releaseDerelictBerth(fleetId);
         }
 
         emit FleetAbandonedNoRefund(fleetId, msg.sender, hadCharge);

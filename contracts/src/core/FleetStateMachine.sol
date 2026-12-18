@@ -14,6 +14,10 @@ interface IRadarStealthHook {
     function onFleetExitStealth(uint32 sectorId, uint256 fleetId) external;
 }
 
+interface IPlanetDockingBerthRelease {
+    function releaseDerelictBerth(uint256 fleetId) external;
+}
+
 interface IMainPoolDockHook {
     function onFleetDockedPlanetChanged(uint256 fleetId, uint256 prevPlanetId, uint256 newPlanetId) external;
 }
@@ -60,6 +64,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     uint256 public nextFleetId = 1;
     address public radar;
     address public mainPlanetPool;
+    address public planetDocking;
     FuelToken public fuelToken;
     DirectionTokens public directionTokens;
     GameConfig public gameConfig;
@@ -131,6 +136,10 @@ contract FleetStateMachine is IFleetState, Ownable {
     function setRadar(address _radar) external onlyOwner {
         radar = _radar;
         emit RadarHookUpdated(_radar);
+    }
+
+    function setPlanetDocking(address _docking) external onlyOwner {
+        planetDocking = _docking;
     }
 
     function setMainPlanetPool(address _mainPlanetPool) external onlyOwner {
@@ -797,6 +806,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit FleetStateChanged(fleetId, from, FleetState.Derelict);
         if (from == FleetState.Stealth && radar != address(0)) {
             IRadarStealthHook(radar).onFleetExitStealth(f.sectorId, fleetId);
+        }
+        if (planetDocking != address(0)) {
+            IPlanetDockingBerthRelease(planetDocking).releaseDerelictBerth(fleetId);
         }
         emit FleetAbandoned(fleetId, msg.sender);
     }

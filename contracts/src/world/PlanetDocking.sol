@@ -669,35 +669,18 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     }
 
     function _evictToOrbitalSafeZone(uint256 planetId, uint256 candidateId) internal {
-        IFleetState.FleetInfo memory cand = fleetState.getFleetInfo(candidateId);
-        if (cand.dockedPlanetId != planetId) revert CandidateNotDockedHere(candidateId, planetId);
-
-        DockingStatus storage st = _dockingStatus[candidateId];
-        bool paidExpired = st.paidUntilTimestamp != 0 && block.timestamp > st.paidUntilTimestamp;
-        bool idleExpired = block.timestamp - cand.lastActionAt > idleEvictionAge();
-        if (!paidExpired && !idleExpired) {
-            revert CandidateStillActive(candidateId, cand.lastActionAt);
-        }
-
-        PlanetDockingHarvestLib.clearHarvestSession(_ext, _deps(), candidateId);
-        _removeFromBerth(planetId, candidateId);
-        fleetState.setDockedPlanet(candidateId, 0);
-
-        uint64 targetImmune = uint64(block.timestamp + ORBITAL_SAFE_IMMUNITY);
-        uint64 finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
-        fleetState.setImmunity(candidateId, finalImmune);
-
-        RollingDockWindow storage rw = _rollingWindows[candidateId];
-        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
-            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
-        }
-        rw.lastUndockAt = uint64(block.timestamp);
-
-        st.planetId = 0;
-        st.isDocked = false;
-        st.inOrbitalSafeZone = true;
-        st.orbitalSafePlanetId = planetId;
-
+        uint64 finalImmune = PlanetDockingHarvestLib.evictToOrbitalSafeZone(
+            _ext,
+            _deps(),
+            _dockingStatus[candidateId],
+            _rollingWindows[candidateId],
+            _planetBerths,
+            _berthIndexPlusOne,
+            planetId,
+            candidateId,
+            idleEvictionAge(),
+            ORBITAL_SAFE_IMMUNITY
+        );
         emit ZombieFleetEvicted(planetId, candidateId, msg.sender);
         emit FleetEvictedToOrbitalSafeZone(planetId, candidateId, msg.sender, finalImmune);
     }
@@ -731,6 +714,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         st.paidUntilTimestamp = 0;
         st.lockedFeePerHour = 0;
         emit FleetUndocked(planetId, fleetId);
+    }
+
+    /// @notice Releases a berth leaked by a `Derelict` (abandoned/reset) fleet.
+    function releaseDerelictBerth(uint256 fleetId) external {
+        (uint256 pid, bool released) = PlanetDockingHarvestLib.releaseDerelictBerth(
+            _ext, _deps(), _dockingStatus[fleetId], _planetBerths, _berthIndexPlusOne, fleetId
+        );
+        if (released) emit FleetUndocked(pid, fleetId);
     }
 
     function _removeFromBerth(uint256 planetId, uint256 fleetId) internal {

@@ -13,7 +13,8 @@ import { privateKeyToAccount } from "viem/accounts";
 import { RadarPingEventSchema } from "./schemas.ts";
 import { generateMoveProof, initProver } from "./move-prover.ts";
 
-const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8545";
+import { resolveLocalRpcUrl } from "./rpc-config.js";
+const RPC_URL = resolveLocalRpcUrl();
 const RADAR_ADDRESS = process.env.RADAR_ADDRESS as `0x${string}` | undefined;
 const FSM_ADDRESS = process.env.FSM_ADDRESS as `0x${string}` | undefined;
 const RESPONDER_PRIV_KEY = process.env.RESPONDER_PRIV_KEY as `0x${string}` | undefined;

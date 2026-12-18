@@ -74,7 +74,8 @@ import {
   keccak256,
   toHex,
 } from "viem";
-import { DRAND_QUICKNET_API_BASE, waitForDrandProof } from "../src/drand.ts";
+import { DRAND_QUICKNET_ENDPOINTS, waitForDrandProof } from "../src/drand.ts";
+import { DEFAULT_LOCAL_RPC_URL } from "../src/rpc-config.ts";
 import { calculateThreeAxisMove } from "../src/axis-calculator.ts";
 import {
   exportEncryptedSaltVault,
@@ -169,7 +170,7 @@ export const PRESETS = {
     planets: "0xe0B6600F5FBb44c7f4E1Ef3FbE32e88A233f9Df3",
   },
   anvilOsaka: {
-    rpc: "http://127.0.0.1:8545",
+    rpc: DEFAULT_LOCAL_RPC_URL,
     radar: "",
     fsm: "",
     exploration: "",
@@ -668,20 +669,23 @@ function hydrateLocalFleetFields() {
 
 el("btnConnect").onclick = async () => {
   try {
-    const chainHex = await rpc("eth_chainId");
-    activeChainId = parseInt(chainHex, 16);
-    const blockNum = await rpc("eth_blockNumber");
+    let chainHex;
     if (window.ethereum) {
       const accs = await window.ethereum.request({ method: "eth_requestAccounts" });
       activeAccount = accs[0] || null;
+      chainHex = await window.ethereum.request({ method: "eth_chainId" });
     } else {
+      chainHex = await rpc("eth_chainId");
       const accs = await rpc("eth_accounts");
       activeAccount = accs[0] || null;
     }
+    activeChainId = parseInt(chainHex, 16);
     if (deploymentsManifest && activeChainId) {
       activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
+      if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
       renderDeploymentsTable();
     }
+    const blockNum = await rpc("eth_blockNumber");
     if (el("walletStatusBadge")) {
       el("walletStatusBadge").textContent = activeAccount
         ? `${activeAccount.slice(0, 6)}...${activeAccount.slice(-4)}`
@@ -958,9 +962,9 @@ el("btnExplore").onclick = async () => {
     debugLog("explore-submitted", { txHash: exploreTxHash, chunkId, targetRound: targetRound.toString() });
     playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreWaitingBeacon", { remainingSec: 3 })]);
     const { beaconProof } = await waitForDrandProof(targetRound, {
-      apiBase: DRAND_QUICKNET_API_BASE,
+      endpoints: DRAND_QUICKNET_ENDPOINTS,
       pollIntervalMs: 1000,
-      timeoutMs: 45_000,
+      timeoutMs: 120_000,
       onTick: ({ targetRound: r, remainingSec }) => {
         playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreWaitingBeacon", { remainingSec })]);
       },
@@ -2147,7 +2151,7 @@ const LEDGER_U08_ABI = parseAbi([
   "function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external",
 ]);
 const RECIPE_U08_ABI = parseAbi([
-  "function refine(uint16 recipeId, uint256 batchCount) external",
+  "function craft(uint16 recipeId, uint256 fleetId, uint256 batches, bool toFleetCargo) external returns (uint256 totalOutput, bool outputBound)",
 ]);
 
 let radarSelectedTarget = { x: 36, y: 52, z: 48 };
@@ -2445,16 +2449,18 @@ if (el("btnExecuteRefine")) {
   el("btnExecuteRefine").onclick = async () => {
     const log = el("economyLog");
     try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
       const recipeId = Number(el("recRecipeSelect")?.value || "1");
       const batch = BigInt(el("recBatchCount")?.value?.trim() || "1");
       const data = encodeFunctionData({
         abi: RECIPE_U08_ABI,
-        functionName: "refine",
-        args: [recipeId, batch],
+        functionName: "craft",
+        args: [recipeId, fleetId, batch, false],
       });
       const txHash = await sendTx(getContract("recipeEngine"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      debugLog("refine", { recipeId, batch: batch.toString(), txHash, status: receipt.status });
+      debugLog("craft", { fleetId: fleetId.toString(), recipeId, batch: batch.toString(), txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.refineSuccess", { recipeId, batch: batch.toString() }));
     } catch (err) {
       debugLog("refine-error", String(err));

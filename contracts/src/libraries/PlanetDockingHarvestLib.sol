@@ -16,6 +16,7 @@ import {FacilityRegistry} from "../world/FacilityRegistry.sol";
 /// @title PlanetDockingHarvestLib
 /// @notice External linked library extracted from PlanetDocking to keep all contracts strictly under EIP-170 (24,576B).
 library PlanetDockingHarvestLib {
+    error FleetNotDerelict(uint256 fleetId);
     uint256 internal constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint256 internal constant BPS_DENOMINATOR = 10_000;
     uint256 internal constant ACC_PRECISION = 1e18;
@@ -354,7 +355,100 @@ library PlanetDockingHarvestLib {
         emit DockedHarvestClaimed(hs.planetId, fleetId, resourceId, amount);
     }
 
-    function clearHarvestSession(ExtStorage storage s, Deps memory d, uint256 fleetId) external {
+    error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
+    error CandidateStillActive(uint256 candidateId, uint256 lastActionAt);
+
+    function evictToOrbitalSafeZone(
+        ExtStorage storage s,
+        Deps memory d,
+        IPlanetDockingTypes.DockingStatus storage st,
+        IPlanetDockingTypes.RollingDockWindow storage rw,
+        mapping(uint256 => uint256[]) storage planetBerths,
+        mapping(uint256 => uint256) storage berthIndexPlusOne,
+        uint256 planetId,
+        uint256 candidateId,
+        uint256 maxIdleAge,
+        uint256 orbitalSafeImmunity
+    ) external returns (uint64 finalImmune) {
+        IFleetState.FleetInfo memory cand = d.fleetState.getFleetInfo(candidateId);
+        if (cand.dockedPlanetId != planetId) revert CandidateNotDockedHere(candidateId, planetId);
+
+        bool paidExpired = st.paidUntilTimestamp != 0 && block.timestamp > st.paidUntilTimestamp;
+        bool idleExpired = block.timestamp - cand.lastActionAt > maxIdleAge;
+        if (!paidExpired && !idleExpired) {
+            revert CandidateStillActive(candidateId, cand.lastActionAt);
+        }
+
+        clearHarvestSession(s, d, candidateId);
+        uint256 idxPlusOne = berthIndexPlusOne[candidateId];
+        if (idxPlusOne != 0) {
+            uint256 idx = idxPlusOne - 1;
+            uint256[] storage berths = planetBerths[planetId];
+            uint256 lastIdx = berths.length - 1;
+            if (idx != lastIdx) {
+                uint256 movedId = berths[lastIdx];
+                berths[idx] = movedId;
+                berthIndexPlusOne[movedId] = idx + 1;
+            }
+            berths.pop();
+            delete berthIndexPlusOne[candidateId];
+        }
+        d.fleetState.setDockedPlanet(candidateId, 0);
+
+        uint64 targetImmune = uint64(block.timestamp + orbitalSafeImmunity);
+        finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
+        d.fleetState.setImmunity(candidateId, finalImmune);
+
+        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
+            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
+        }
+        rw.lastUndockAt = uint64(block.timestamp);
+
+        st.planetId = 0;
+        st.isDocked = false;
+        st.inOrbitalSafeZone = true;
+        st.orbitalSafePlanetId = planetId;
+    }
+
+    function releaseDerelictBerth(
+        ExtStorage storage s,
+        Deps memory d,
+        IPlanetDockingTypes.DockingStatus storage st,
+        mapping(uint256 => uint256[]) storage planetBerths,
+        mapping(uint256 => uint256) storage berthIndexPlusOne,
+        uint256 fleetId
+    ) external returns (uint256 pid, bool released) {
+        IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(fleetId);
+        if (info.state != IFleetState.FleetState.Derelict) {
+            revert FleetNotDerelict(fleetId);
+        }
+        pid = st.planetId != 0 ? st.planetId : info.dockedPlanetId;
+        uint256 idxPlusOne = berthIndexPlusOne[fleetId];
+        if (pid == 0 && idxPlusOne == 0) return (0, false);
+
+        clearHarvestSession(s, d, fleetId);
+
+        if (pid != 0 && idxPlusOne != 0) {
+            uint256 idx = idxPlusOne - 1;
+            uint256[] storage berths = planetBerths[pid];
+            uint256 lastIdx = berths.length - 1;
+            if (idx != lastIdx) {
+                uint256 movedId = berths[lastIdx];
+                berths[idx] = movedId;
+                berthIndexPlusOne[movedId] = idx + 1;
+            }
+            berths.pop();
+            delete berthIndexPlusOne[fleetId];
+        }
+        if (info.dockedPlanetId != 0) d.fleetState.setDockedPlanet(fleetId, 0);
+        st.planetId = 0;
+        st.isDocked = false;
+        st.paidUntilTimestamp = 0;
+        st.lockedFeePerHour = 0;
+        return (pid, true);
+    }
+
+    function clearHarvestSession(ExtStorage storage s, Deps memory d, uint256 fleetId) public {
         IPlanetDockingTypes.DockedHarvestSession storage hs = s.harvestSessions[fleetId];
         if (!hs.active) return;
         uint256 pid = hs.planetId;
