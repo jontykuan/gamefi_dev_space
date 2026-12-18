@@ -1,4 +1,38 @@
 import {
+  buildEip712SaltTypedData,
+  deriveDeterministicSaltFromSignature,
+  exportEncryptedCoordSnapshotB64,
+  importEncryptedCoordSnapshotB64,
+} from "../src/u01/eip712-vault.ts";
+import { PendingCoordWal } from "../src/u01/pending-wal.ts";
+import { translateContractError as translateU01ContractError } from "../src/u01/error-translator.ts";
+import { BridgeShellController } from "../src/u02/shell-controller.ts";
+import { RadarZkFlightLoop } from "../src/u03/radar-zk-loop.ts";
+import {
+  buildNewbieOrbitView,
+  buildRollingDockingView,
+  evaluateSplitBalanceSpend,
+  quoteRec04Refining,
+  buildDualLayerDurabilityView,
+} from "../src/u04/economy-durability.ts";
+import {
+  buildCoordVisibilityModal,
+  IndustrialFacilitiesController,
+} from "../src/u05/industrial-facilities.ts";
+import {
+  buildOrderbookTaxWarning,
+  evaluateShipMarketListing,
+  PlanetMarketFlow,
+  buildTowModalView,
+} from "../src/u06/markets-combat.ts";
+import {
+  VisualAssetRegistry,
+  LowAngleSpriteStackRenderer,
+  runTPingBenchmark,
+  buildCliDaemonExport,
+} from "../src/u07/sprite-stacking.ts";
+
+import {
   encodeFunctionData,
   decodeFunctionResult,
   decodeEventLog,
@@ -1604,3 +1638,113 @@ if (el("btnRefundEscrow")) {
     }
   };
 }
+
+
+// --- U-01..U-07 Live Bridge & Sprite Stacking Wiring ---
+const u02Shell = new BridgeShellController();
+const u07Registry = new VisualAssetRegistry();
+const u07Canvas = el("u07SpriteCanvas");
+const u07Ctx = u07Canvas && u07Canvas.getContext ? u07Canvas.getContext("2d") : null;
+const u07Renderer = new LowAngleSpriteStackRenderer({
+  registry: u07Registry,
+  ctx: u07Ctx,
+  width: 640,
+  height: 140,
+  rafHost: {
+    requestAnimationFrame: (cb) => window.requestAnimationFrame(cb),
+    cancelAnimationFrame: (h) => window.cancelAnimationFrame(h),
+    isDocumentHidden: () => Boolean(document.hidden),
+  },
+});
+u07Renderer.setEntities([
+  { id: "main-planet", assetId: "planet:main", x: 120, y: 72, angleRad: 0 },
+  { id: "pioneer-1", assetId: "ship:pioneer", x: 260, y: 72, angleRad: 0.35 },
+  { id: "port-1", assetId: "planet:public_port", x: 420, y: 72, angleRad: 0 },
+  { id: "shipyard-3", assetId: "facility:shipyard_lv3", x: 540, y: 72, angleRad: -0.2 },
+]);
+u07Renderer.start();
+
+function refreshU07RafBadge() {
+  const badge = el("u07RafStatus");
+  if (!badge) return;
+  const reason = u07Renderer.getPauseReason();
+  badge.textContent = reason
+    ? `rAF 已暫停（${reason === "terminal_mode" ? "純終端模式" : "背景分頁"}）`
+    : "rAF 運行中（戰術模式）";
+}
+
+document.addEventListener("visibilitychange", () => {
+  u07Renderer.onVisibilityChange();
+  refreshU07RafBadge();
+});
+
+if (el("btnModeTactical")) {
+  el("btnModeTactical").onclick = () => {
+    u02Shell.setCenterMode("tactical");
+    u07Renderer.setBridgeMode("tactical");
+    refreshU07RafBadge();
+  };
+}
+if (el("btnModeTerminal")) {
+  el("btnModeTerminal").onclick = () => {
+    u02Shell.setCenterMode("terminal");
+    u07Renderer.setBridgeMode("terminal");
+    refreshU07RafBadge();
+  };
+}
+if (el("btnRunTPing")) {
+  el("btnRunTPing").onclick = async () => {
+    const out = el("u07BenchLog");
+    const rpcUrl = el("rpc")?.value?.trim() || "https://sepolia.base.org";
+    const res = await runTPingBenchmark(async () => {
+      await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+      }).catch(() => {});
+    }, 3, 1500);
+    if (out) {
+      out.textContent = `T_ping 完成：median=${res.medianMs}ms, p95=${res.p95Ms}ms, max=${res.maxMs}ms (${res.withinSla ? "達標" : "超標"})`;
+    }
+  };
+}
+if (el("btnExportCliDaemon")) {
+  el("btnExportCliDaemon").onclick = async () => {
+    const out = el("u07BenchLog");
+    const pass = el("saltPassphrase")?.value?.trim() || "aether-snapshot";
+    const secrets = collectAetherSecretsFromStorage(window.localStorage);
+    const snapB64 = await exportEncryptedCoordSnapshotB64(secrets, pass);
+    const payload = buildCliDaemonExport({
+      chainId: 84532,
+      rpcUrls: [el("rpc")?.value?.trim() || "https://sepolia.base.org"],
+      playerAddress: "0x0000000000000000000000000000000000000000",
+      watchedFleetIds: [1n],
+      encryptedCoordSnapshotB64: snapB64,
+    });
+    if (out) out.textContent = JSON.stringify(payload, null, 2);
+  };
+}
+
+window.__AETHER_U__ = {
+  buildEip712SaltTypedData,
+  deriveDeterministicSaltFromSignature,
+  exportEncryptedCoordSnapshotB64,
+  importEncryptedCoordSnapshotB64,
+  PendingCoordWal,
+  translateU01ContractError,
+  u02Shell,
+  RadarZkFlightLoop,
+  buildNewbieOrbitView,
+  buildRollingDockingView,
+  evaluateSplitBalanceSpend,
+  quoteRec04Refining,
+  buildDualLayerDurabilityView,
+  buildCoordVisibilityModal,
+  IndustrialFacilitiesController,
+  buildOrderbookTaxWarning,
+  evaluateShipMarketListing,
+  PlanetMarketFlow,
+  buildTowModalView,
+  u07Registry,
+  u07Renderer,
+};

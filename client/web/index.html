@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Project Aether｜封測極簡控制台（S-09 ABI）</title>
+  <link rel="stylesheet" href="./styles/aether-shell.css" />
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
     h1 { font-size: 1.2rem; color: #38bdf8; }
@@ -38,6 +39,25 @@
 </head>
 <body>
   <h1>Project Aether｜封測控制台（S-09 封板 ABI + GameLens + Deed 市場 + PaymentEscrow + 懸停油耗 + 耐久系統）</h1>
+
+  
+  <div id="u07BridgeBar" class="card" style="margin-bottom:14px;">
+    <div class="sub-panel-title">
+      <span class="aether-pixel-heading">艦橋模式切換（U-02 雙模式 / U-07 Sprite Stacking 節能）</span>
+      <span id="u07RafStatus" class="badge active">rAF 運行中（戰術模式）</span>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button id="btnModeTactical" type="button" class="btn-ok" style="width:auto;">戰術星圖模式</button>
+      <button id="btnModeTerminal" type="button" style="width:auto;">純終端模式（暫停 rAF）</button>
+      <button id="btnRunTPing" type="button" style="width:auto;">T_ping 延遲基準</button>
+      <button id="btnExportCliDaemon" type="button" class="btn-warn" style="width:auto;">匯出 CLI Daemon 設定</button>
+    </div>
+    <div class="warn" style="margin-top:8px;">
+      安全邊界提醒：EIP-712 固定網域僅可還原 salt，無法救回深空座標；換裝置前請優先停泊公開星球或主星，或複製 Base64 加密座標快照。
+    </div>
+    <canvas id="u07SpriteCanvas" width="640" height="140" style="width:100%;max-width:640px;height:140px;background:#020617;border:1px solid #334155;border-radius:6px;margin-top:8px;display:block;"></canvas>
+    <pre id="u07BenchLog">Sprite Stacking 與 T_ping 基準待命...</pre>
+  </div>
 
   <div class="card">
     <div class="row">

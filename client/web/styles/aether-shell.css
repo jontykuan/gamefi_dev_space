@@ -1,0 +1,260 @@
+/* U-02: Project Aether Desktop Bridge (3-Column Dual-Mode) + Mobile Companion Lite (100dvh) */
+/* Typography decision: Pixel Shell (headings/tabs/HUD counters) + Modern Body (forms/copy/modals) */
+
+:root {
+  --font-pixel: "Press Start 2P", "VT323", "Cubic 11", ui-monospace, SFMono-Regular, monospace;
+  --font-body: "Noto Sans TC", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bg-void: #070b14;
+  --bg-panel: #101828;
+  --bg-elevated: #172338;
+  --border-pixel: #2c3e5e;
+  --accent-cyan: #38bdf8;
+  --accent-amber: #f59e0b;
+  --accent-red: #ef4444;
+  --accent-emerald: #10b981;
+  --text-main: #e2e8f0;
+  --text-muted: #94a3b8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100dvh;
+  background: var(--bg-void);
+  color: var(--text-main);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+/* Pixel Shell elements */
+.pixel-shell,
+.bridge-title,
+.tab-btn,
+.hud-kpi,
+.badge-pixel,
+.alert-chip-tag {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.03em;
+}
+
+/* Mobile iOS anti-zoom invariant: ALL form inputs MUST be >= 16px */
+input,
+select,
+textarea {
+  font-family: var(--font-body);
+  font-size: max(16px, 1rem);
+  color: var(--text-main);
+  background: #0b1220;
+  border: 1px solid var(--border-pixel);
+  border-radius: 6px;
+  padding: 10px 12px;
+  width: 100%;
+}
+
+button {
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 9px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-cyan);
+  background: #0284c7;
+  color: #f8fafc;
+  cursor: pointer;
+}
+
+button:disabled {
+  background: #243045;
+  border-color: #3a4a66;
+  color: #8b9bb4;
+  cursor: not-allowed;
+}
+
+.disabled-reason {
+  font-size: 12px;
+  color: var(--accent-amber);
+  margin-top: 4px;
+}
+
+/* Root Shell */
+.aether-shell {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  height: 100dvh;
+  width: 100vw;
+}
+
+/* Top Header */
+.bridge-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--border-pixel);
+}
+
+.bridge-title {
+  font-size: 13px;
+  color: var(--accent-cyan);
+  margin: 0;
+}
+
+/* Priority Alert Jump Bar */
+.alert-jump-bar {
+  display: flex;
+  gap: 8px;
+  padding: 6px 16px;
+  background: #121726;
+  border-bottom: 1px solid var(--border-pixel);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.alert-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--accent-amber);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  cursor: pointer;
+}
+
+.alert-chip.critical {
+  border-color: var(--accent-red);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+/* Desktop 3-column layout */
+.bridge-workspace {
+  display: grid;
+  grid-template-columns: 280px 1fr 320px;
+  gap: 10px;
+  padding: 10px;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.bridge-col {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-pixel);
+  border-radius: 8px;
+  padding: 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.center-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.mode-switch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 6 Keep-Alive Tabs */
+.tab-strip {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tab-btn {
+  font-size: 11px;
+  padding: 7px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-pixel);
+  color: var(--text-muted);
+}
+
+.tab-btn.active {
+  background: #0c4a6e;
+  border-color: var(--accent-cyan);
+  color: #e0f2fe;
+}
+
+/* Keep-alive panels remain mounted in DOM; hidden via attribute/class */
+.keep-alive-panel {
+  display: block;
+}
+
+.keep-alive-panel[hidden] {
+  display: none !important;
+}
+
+/* Dual-Layer Durability Bar (hp + depreciated maxHp) */
+.durability-bar-outer {
+  position: relative;
+  height: 14px;
+  background: #1e293b;
+  border: 1px solid #475569;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.durability-bar-max {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #334155;
+}
+
+.durability-bar-current {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-emerald);
+}
+
+.durability-bar-current.crippled {
+  background: var(--accent-red);
+}
+
+/* Mobile Companion Lite: Single-hand bottom navigation (hidden on desktop) */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .bridge-workspace {
+    grid-template-columns: 1fr;
+    padding: 8px;
+  }
+
+  .bridge-col-left,
+  .bridge-col-right {
+    display: none;
+  }
+
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    background: var(--bg-panel);
+    border-top: 2px solid var(--border-pixel);
+  }
+
+  .mobile-bottom-nav .tab-btn {
+    padding: 10px 4px;
+    font-size: 10px;
+    text-align: center;
+  }
+}

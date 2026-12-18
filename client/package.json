@@ -12,7 +12,14 @@
     "test:drand": "esbuild scripts/test-drand.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-drand.mjs && node dist/test-drand.mjs",
     "keeper:explore": "esbuild scripts/explore-keeper.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/explore-keeper.mjs && node dist/explore-keeper.mjs",
     "test:g07b": "esbuild scripts/test-g07b.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-g07b.mjs && node dist/test-g07b.mjs",
-    "test:s09": "esbuild scripts/test-s09-frontend.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s09-frontend.mjs && node dist/test-s09-frontend.mjs"
+    "test:s09": "esbuild scripts/test-s09-frontend.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s09-frontend.mjs && node dist/test-s09-frontend.mjs",
+    "test:u01": "esbuild scripts/test-u01.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u01.mjs && node dist/test-u01.mjs",
+    "test:u02": "esbuild scripts/test-u02.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u02.mjs && node dist/test-u02.mjs",
+    "test:u03": "esbuild scripts/test-u03.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u03.mjs && node dist/test-u03.mjs",
+    "test:u04": "esbuild scripts/test-u04.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u04.mjs && node dist/test-u04.mjs",
+    "test:u05": "esbuild scripts/test-u05.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u05.mjs && node dist/test-u05.mjs",
+    "test:u06": "esbuild scripts/test-u06.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u06.mjs && node dist/test-u06.mjs",
+    "test:u07": "esbuild scripts/test-u07-stress.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u07-stress.mjs && node dist/test-u07-stress.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",
