@@ -1,4 +1,27 @@
 import {
+  guardCoordVisibilityToggle,
+  guardShipyardBuildOrUpgrade,
+  guardShipyardBuildShip,
+  guardDismantleShip,
+  guardMothballFleet,
+  guardUnmothballFleet,
+  guardOrderbookPlace,
+  guardOrderbookFill,
+  guardShipMarketList,
+  guardShipMarketBuy,
+  guardPlanetMarketList,
+  guardPlanetMarketBuy,
+} from "../src/u08/action-guards.ts";
+import { formatFuel, parseFuel } from "../src/u08/fuel-units.ts";
+import { estimateQuickFlight } from "../src/u08/economy-radar-controller.ts";
+import {
+  loadDeploymentsManifest,
+  selectNetworkDeployment,
+  UnifiedEip712SaltSession,
+  DEFAULT_TUTORIAL_COORDS,
+  TACTICAL_HINTS_ZH,
+} from "../src/u08/deployments-config.ts";
+import {
   buildEip712SaltTypedData,
   deriveDeterministicSaltFromSignature,
   exportEncryptedCoordSnapshotB64,
@@ -236,12 +259,93 @@ export function saveLocalFleetSecret(chainId, fsmAddr, fleetId, data) {
   localStorage.setItem(storageKey(chainId, fsmAddr, fleetId), JSON.stringify(data));
 }
 
-export function generateRandomSalt() {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  let hex = "0x";
-  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
-  return BigInt(hex).toString();
+// U-08a: Auto-loaded deployments.json + Unified EIP-712 Salt Session + Pending WAL (zero random salt)
+let deploymentsManifest = null;
+let activeDeployment = null;
+const eip712SaltSession = new UnifiedEip712SaltSession();
+const coordWal = new PendingCoordWal(window.localStorage);
+
+function renderWalLog() {
+  const box = el("walLog");
+  if (!box) return;
+  const entries = coordWal.getAll();
+  if (!entries.length) {
+    box.textContent = "Pending WAL 尚無紀錄";
+    return;
+  }
+  box.textContent = JSON.stringify(entries.slice(-5), null, 2);
+}
+
+function renderDeploymentsTable() {
+  if (!activeDeployment) return;
+  if (el("netBadge")) {
+    el("netBadge").textContent = `${activeDeployment.name} (Chain ${activeDeployment.chainId})`;
+  }
+  if (el("networkSelect")) {
+    el("networkSelect").value = String(activeDeployment.chainId);
+  }
+  if (el("deploymentsAddressTable")) {
+    const lines = [
+      `網路：${activeDeployment.name} (ChainId: ${activeDeployment.chainId})`,
+      `RPC：${activeDeployment.rpc}`,
+      "--- 自動載入合約地址（唯讀）---",
+      ...Object.entries(activeDeployment.contracts).map(([k, v]) => `${k.padEnd(18, " ")} ${v}`),
+    ];
+    el("deploymentsAddressTable").textContent = lines.join("\n");
+  }
+}
+
+export async function initDeploymentsConfig(preferredChainId = null) {
+  deploymentsManifest = await loadDeploymentsManifest("./deployments.json");
+  activeDeployment = selectNetworkDeployment(deploymentsManifest, preferredChainId);
+  renderDeploymentsTable();
+  renderWalLog();
+  return activeDeployment;
+}
+
+export function getRpcUrl() {
+  return activeDeployment?.rpc || PRESETS.baseSepolia.rpc;
+}
+
+export function getContract(key) {
+  return activeDeployment?.contracts?.[key] || PRESETS.baseSepolia[key] || "";
+}
+
+function createWalletEip712Signer() {
+  return {
+    async signTypedData(typedData) {
+      if (!window.ethereum || !activeAccount) {
+        throw new Error("請先連線錢包，才能以 EIP-712 派生確定性鹽值。");
+      }
+      const payload = JSON.stringify({
+        domain: typedData.domain,
+        types: {
+          EIP712Domain: [
+            { name: "name", type: "string" },
+            { name: "version", type: "string" },
+            { name: "chainId", type: "uint256" },
+            { name: "verifyingContract", type: "address" },
+          ],
+          SaltDerivation: typedData.types.SaltDerivation,
+        },
+        primaryType: typedData.primaryType,
+        message: typedData.message,
+      });
+      return window.ethereum.request({
+        method: "eth_signTypedData_v4",
+        params: [activeAccount, payload],
+      });
+    },
+  };
+}
+
+export function switchBridgeTab(tabId) {
+  document.querySelectorAll(".u08-tab-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabId);
+  });
+  document.querySelectorAll(".u08-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === tabId);
+  });
 }
 
 function toBytes32Hex(val) {
@@ -251,7 +355,7 @@ function toBytes32Hex(val) {
 }
 
 async function rpc(method, params = []) {
-  const url = el("rpc").value.trim();
+  const url = getRpcUrl();
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -396,7 +500,7 @@ async function fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId) {
 }
 
 function hydrateLocalFleetFields() {
-  const fsmAddr = el("fsmContract").value.trim();
+  const fsmAddr = getContract("fsm");
   const fleetId = el("fleetId").value.trim();
   if (!activeChainId || !fsmAddr || !fleetId) return;
   const saved = loadLocalFleetSecret(activeChainId, fsmAddr, fleetId);
@@ -412,22 +516,7 @@ function hydrateLocalFleetFields() {
   }
 }
 
-el("btnPresetBase").onclick = () => {
-  el("rpc").value = PRESETS.baseSepolia.rpc;
-  el("radarContract").value = PRESETS.baseSepolia.radar;
-  el("fsmContract").value = PRESETS.baseSepolia.fsm;
-  el("pioneerContract").value = PRESETS.baseSepolia.pioneer;
-  el("hasherContract").value = PRESETS.baseSepolia.hasher;
-  el("explorationContract").value = PRESETS.baseSepolia.exploration;
-  el("fuelContract").value = PRESETS.baseSepolia.fuel;
-  el("infraContract").value = PRESETS.baseSepolia.infra;
-  el("marketContract").value = PRESETS.baseSepolia.market;
-  el("planetsContract").value = PRESETS.baseSepolia.planets;
-};
-
-el("btnPresetAnvil").onclick = () => {
-  el("rpc").value = PRESETS.anvilOsaka.rpc;
-};
+// U-08a: Legacy manual preset buttons replaced by deployments.json auto-loader & #networkSelect
 
 el("btnConnect").onclick = async () => {
   try {
@@ -441,7 +530,17 @@ el("btnConnect").onclick = async () => {
       const accs = await rpc("eth_accounts");
       activeAccount = accs[0] || null;
     }
-    el("connLog").textContent = `已連線 | ChainId=${activeChainId} | Block=${parseInt(blockNum, 16)} | Account=${activeAccount ?? "(唯讀)"}`;
+    if (deploymentsManifest && activeChainId) {
+      activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
+      renderDeploymentsTable();
+    }
+    if (el("walletStatusBadge")) {
+      el("walletStatusBadge").textContent = activeAccount
+        ? `${activeAccount.slice(0, 6)}...${activeAccount.slice(-4)}`
+        : "唯讀模式";
+      el("walletStatusBadge").className = "badge done";
+    }
+    el("connLog").textContent = `已連線 | ${activeDeployment?.name ?? "Chain"} (${activeChainId}) | Block=${parseInt(blockNum, 16)} | Account=${activeAccount ?? "(唯讀)"}`;
     hydrateLocalFleetFields();
     refreshSaltBackupUi();
     refreshTutorialProgress().catch(() => {});
@@ -454,8 +553,8 @@ el("btnConnect").onclick = async () => {
 el("btnSyncFleet").onclick = async () => {
   const log = el("proveLog");
   try {
-    const radarAddr = el("radarContract").value.trim();
-    const fsmAddr = el("fsmContract").value.trim();
+    const radarAddr = getContract("radar");
+    const fsmAddr = getContract("fsm");
     const fleetId = BigInt(el("fleetId").value.trim());
     const pingId = BigInt(el("pingId").value.trim());
     const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
@@ -492,8 +591,8 @@ el("btnProve").onclick = async () => {
   }
 
   try {
-    const radarAddr = el("radarContract").value.trim();
-    const fsmAddr = el("fsmContract").value.trim();
+    const radarAddr = getContract("radar");
+    const fsmAddr = getContract("fsm");
     const fleetId = BigInt(el("fleetId").value.trim());
     const pingId = BigInt(el("pingId").value.trim());
     const oldX = BigInt(el("ox").value.trim());
@@ -503,8 +602,27 @@ el("btnProve").onclick = async () => {
     const newX = BigInt(el("nx").value.trim());
     const newY = BigInt(el("ny").value.trim());
     const newZ = BigInt(el("nz").value.trim());
-    const newSalt = el("nsalt").value.trim() || generateRandomSalt();
+    const chainIdForSalt = activeChainId ?? activeDeployment?.chainId ?? 84532;
+    const { saltHex: derivedSaltHex, saltDecimal: newSalt, walEntry: moveWalEntry } =
+      await eip712SaltSession.deriveAndRecordWal({
+        signer: createWalletEip712Signer(),
+        chainId: chainIdForSalt,
+        wal: coordWal,
+        fleetId,
+        nonce: BigInt(fleetInfo.moveNonce) + 1n,
+        action: "move",
+        from: { x: oldX.toString(), y: oldY.toString(), z: oldZ.toString() },
+        to: { x: newX.toString(), y: newY.toString(), z: newZ.toString() },
+        computeCoordHash: async (cx, cy, cz, sh) => {
+          const hRaw = await ethCall(
+            getContract("hasher"),
+            encodeFunctionData({ abi: HASHER_ABI, functionName: "hashCoord", args: [cx, cy, cz, sh] })
+          );
+          return decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hRaw });
+        },
+      });
     el("nsalt").value = newSalt;
+    renderWalLog();
 
     const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     if (ping.resolved) {
@@ -619,8 +737,8 @@ el("btnProve").onclick = async () => {
 el("btnExplore").onclick = async () => {
   const log = el("exploreLog");
   try {
-    const explorationAddr = el("explorationContract").value.trim();
-    const fuelAddr = el("fuelContract").value.trim();
+    const explorationAddr = getContract("exploration");
+    const fuelAddr = getContract("fuel");
     const fleetId = BigInt(el("exploreFleetId").value.trim());
     const x = Number(el("ex").value.trim());
     const y = Number(el("ey").value.trim());
@@ -751,8 +869,8 @@ async function checkPlanetInfra() {
   const btnUpgrade = el("btnUpgradeInfra");
   const btnOrder = el("btnPlaceOrder");
   try {
-    const infraAddr = el("infraContract").value.trim();
-    const planetsAddr = el("planetsContract").value.trim();
+    const infraAddr = getContract("infra");
+    const planetsAddr = getContract("planets");
     const planetId = BigInt(el("marketPlanetId").value.trim());
 
     if (!activeAccount) {
@@ -832,7 +950,7 @@ el("btnCheckInfra").onclick = checkPlanetInfra;
 el("btnUpgradeInfra").onclick = async () => {
   const log = el("marketLog");
   try {
-    const infraAddr = el("infraContract").value.trim();
+    const infraAddr = getContract("infra");
     const planetId = BigInt(el("marketPlanetId").value.trim());
     const data = encodeFunctionData({
       abi: INFRA_ABI,
@@ -851,12 +969,12 @@ el("btnUpgradeInfra").onclick = async () => {
 el("btnPlaceOrder").onclick = async () => {
   const log = el("marketLog");
   try {
-    const marketAddr = el("marketContract").value.trim();
-    const fuelAddr = el("fuelContract").value.trim();
+    const marketAddr = getContract("market");
+    const fuelAddr = getContract("fuel");
     const planetId = BigInt(el("marketPlanetId").value.trim());
     const resourceId = Number(el("orderResourceId").value.trim());
     const amount = BigInt(el("orderAmount").value.trim());
-    const pricePerUnitFuel = BigInt(el("orderPriceFuel").value.trim());
+    const pricePerUnitFuel = parseFuel(el("orderPriceFuel").value.trim());
     const offset = BigInt(el("orderExpiryOffset").value.trim());
 
     if (!activeAccount) {
@@ -900,8 +1018,8 @@ function setBadge(id, text, cls) {
 
 async function refreshTutorialProgress() {
   const log = el("tutorialLog");
-  const pioneerAddr = el("pioneerContract").value.trim();
-  const fsmAddr = el("fsmContract").value.trim();
+  const pioneerAddr = getContract("pioneer");
+  const fsmAddr = getContract("fsm");
 
   if (!activeAccount) {
     try {
@@ -1000,7 +1118,7 @@ el("btnRefreshTutorial").onclick = refreshTutorialProgress;
 el("btnClaimStarter").onclick = async () => {
   const log = el("tutorialLog");
   try {
-    const pioneerAddr = el("pioneerContract").value.trim();
+    const pioneerAddr = getContract("pioneer");
     const data = encodeFunctionData({ abi: PIONEER_ABI, functionName: "claimStarterPack" });
     const txHash = await sendTx(pioneerAddr, data, "0x493e0");
     const receipt = await waitForReceipt(txHash);
@@ -1014,21 +1132,33 @@ el("btnClaimStarter").onclick = async () => {
 el("btnMintPioneer").onclick = async () => {
   const log = el("tutorialLog");
   try {
-    const pioneerAddr = el("pioneerContract").value.trim();
-    const hasherAddr = el("hasherContract").value.trim();
-    const fsmAddr = el("fsmContract").value.trim();
+    const pioneerAddr = getContract("pioneer");
+    const hasherAddr = getContract("hasher");
+    const fsmAddr = getContract("fsm");
     const sectorId = Number(el("pioneerSector").value.trim());
     const x = Number(el("px").value.trim());
     const y = Number(el("py").value.trim());
     const z = Number(el("pz").value.trim());
-    const saltDec = generateRandomSalt();
-    const saltHex = toBytes32Hex(saltDec);
-
-    const hashRaw = await ethCall(
-      hasherAddr,
-      encodeFunctionData({ abi: HASHER_ABI, functionName: "hashCoord", args: [x, y, z, saltHex] })
-    );
-    const coordHash = decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hashRaw });
+    const chainIdForMint = activeChainId ?? activeDeployment?.chainId ?? 84532;
+    const { saltHex, saltDecimal: saltDec, coordHash, walEntry: mintWalEntry } =
+      await eip712SaltSession.deriveAndRecordWal({
+        signer: createWalletEip712Signer(),
+        chainId: chainIdForMint,
+        wal: coordWal,
+        fleetId: 0n,
+        nonce: 0n,
+        action: "stealth_register",
+        from: { x: 0, y: 0, z: 0 },
+        to: { x, y, z },
+        computeCoordHash: async (cx, cy, cz, sh) => {
+          const hRaw = await ethCall(
+            hasherAddr,
+            encodeFunctionData({ abi: HASHER_ABI, functionName: "hashCoord", args: [cx, cy, cz, sh] })
+          );
+          return decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hRaw });
+        },
+      });
+    renderWalLog();
 
     const data = encodeFunctionData({
       abi: PIONEER_ABI,
@@ -1036,7 +1166,15 @@ el("btnMintPioneer").onclick = async () => {
       args: [sectorId, coordHash],
     });
     const txHash = await sendTx(pioneerAddr, data, "0x927c0");
+    coordWal.markSubmitted(mintWalEntry.id, txHash);
+    renderWalLog();
     const receipt = await waitForReceipt(txHash);
+    if (receipt.status === "0x1") {
+      coordWal.markConfirmed(mintWalEntry.id);
+    } else {
+      coordWal.markReverted(mintWalEntry.id, "鑄造開拓者號交易失敗");
+    }
+    renderWalLog();
     if (receipt.status === "0x1") {
       const fleetRaw = await ethCall(
         pioneerAddr,
@@ -1064,7 +1202,7 @@ el("btnMintPioneer").onclick = async () => {
 el("btnEnterStealth").onclick = async () => {
   const log = el("tutorialLog");
   try {
-    const radarAddr = el("radarContract").value.trim();
+    const radarAddr = getContract("radar");
     const sectorId = Number(el("pioneerSector").value.trim());
     const fleetId = BigInt(el("fleetId").value.trim());
     const data = encodeFunctionData({
@@ -1301,7 +1439,7 @@ refreshSaltBackupUi();
 async function queryLensDeedValuation() {
   const log = el("lensDeedValLog");
   try {
-    const lensAddr = el("lensContract").value.trim();
+    const lensAddr = getContract("lens");
     if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
     const raw = await ethCall(
       lensAddr,
@@ -1317,7 +1455,7 @@ async function queryLensDeedValuation() {
 async function queryLensPendingYields() {
   const log = el("lensYieldLog");
   try {
-    const lensAddr = el("lensContract").value.trim();
+    const lensAddr = getContract("lens");
     if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
     const fleetIds = parseIdList(el("lensFleetIds").value);
     const raw = await ethCall(
@@ -1334,7 +1472,7 @@ async function queryLensPendingYields() {
 async function queryLensMaintenance() {
   const log = el("lensMaintLog");
   try {
-    const lensAddr = el("lensContract").value.trim();
+    const lensAddr = getContract("lens");
     if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
     const instanceIds = parseIdList(el("lensInstanceIds").value);
     const raw = await ethCall(
@@ -1351,7 +1489,7 @@ async function queryLensMaintenance() {
 async function queryLensDurability() {
   const log = el("lensDurabilityLog");
   try {
-    const lensAddr = el("lensContract").value.trim();
+    const lensAddr = getContract("lens");
     if (!lensAddr) throw new Error("請先填入 GameLens 合約地址");
     const fleetIds = parseIdList(el("lensFleetIds").value);
     const raw = await ethCall(
@@ -1385,7 +1523,7 @@ if (el("btnSettleHover")) {
   el("btnSettleHover").onclick = async () => {
     const log = el("lensYieldLog");
     try {
-      const fsmAddr = el("fsmContract").value.trim();
+      const fsmAddr = getContract("fsm");
       const fleetIds = parseIdList(el("lensFleetIds").value);
       if (!fsmAddr || fleetIds.length === 0) throw new Error("請填入 FleetStateMachine 地址與至少一個 Fleet ID");
       const targetFleet = fleetIds[0];
@@ -1409,8 +1547,8 @@ if (el("btnListDeed")) {
   el("btnListDeed").onclick = async () => {
     const log = el("deedMarketLog");
     try {
-      const deedMarketAddr = el("deedMarketContract").value.trim();
-      const deedNftAddr = el("deedNftContract").value.trim();
+      const deedMarketAddr = getContract("deedMarket");
+      const deedNftAddr = getContract("deedNft");
       const deedTokenId = BigInt(el("deedTokenId").value.trim());
       const priceFuel = BigInt(el("deedPriceWei").value.trim());
       if (!deedMarketAddr || !deedNftAddr) throw new Error("請先填入 PlanetDeedMarket 與 PlanetDeedNFT 合約地址");
@@ -1444,7 +1582,7 @@ if (el("btnGetDeedListing")) {
   el("btnGetDeedListing").onclick = async () => {
     const log = el("deedMarketLog");
     try {
-      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const deedMarketAddr = getContract("deedMarket");
       const listingId = BigInt(el("deedListingId").value.trim());
       if (!deedMarketAddr) throw new Error("請先填入 PlanetDeedMarket 合約地址");
       const raw = await ethCall(
@@ -1475,8 +1613,8 @@ if (el("btnBuyDeed")) {
   el("btnBuyDeed").onclick = async () => {
     const log = el("deedMarketLog");
     try {
-      const deedMarketAddr = el("deedMarketContract").value.trim();
-      const fuelAddr = el("fuelContract").value.trim();
+      const deedMarketAddr = getContract("deedMarket");
+      const fuelAddr = getContract("fuel");
       const listingId = BigInt(el("deedListingId").value.trim());
       if (!deedMarketAddr || !fuelAddr) throw new Error("請先填入 PlanetDeedMarket 與 FuelToken 合約地址");
       if (!activeAccount) {
@@ -1512,7 +1650,7 @@ if (el("btnCancelDeed")) {
   el("btnCancelDeed").onclick = async () => {
     const log = el("deedMarketLog");
     try {
-      const deedMarketAddr = el("deedMarketContract").value.trim();
+      const deedMarketAddr = getContract("deedMarket");
       const listingId = BigInt(el("deedListingId").value.trim());
       if (!deedMarketAddr) throw new Error("請先填入 PlanetDeedMarket 合約地址");
       const data = encodeFunctionData({
@@ -1534,8 +1672,8 @@ if (el("btnCreateEscrow")) {
   el("btnCreateEscrow").onclick = async () => {
     const log = el("escrowLog");
     try {
-      const escrowAddr = el("escrowContract").value.trim();
-      const fuelAddr = el("fuelContract").value.trim();
+      const escrowAddr = getContract("escrow");
+      const fuelAddr = getContract("fuel");
       const payee = el("escrowPayee").value.trim();
       const targetPlanetId = BigInt(el("escrowTargetPlanet").value.trim());
       const amountFuel = BigInt(el("escrowAmountWei").value.trim());
@@ -1569,7 +1707,7 @@ if (el("btnGetEscrow")) {
   el("btnGetEscrow").onclick = async () => {
     const log = el("escrowLog");
     try {
-      const escrowAddr = el("escrowContract").value.trim();
+      const escrowAddr = getContract("escrow");
       const escrowId = BigInt(el("escrowIdInput").value.trim());
       if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
       const raw = await ethCall(
@@ -1600,7 +1738,7 @@ if (el("btnReleaseEscrow")) {
   el("btnReleaseEscrow").onclick = async () => {
     const log = el("escrowLog");
     try {
-      const escrowAddr = el("escrowContract").value.trim();
+      const escrowAddr = getContract("escrow");
       const escrowId = BigInt(el("escrowIdInput").value.trim());
       const payeeFleetId = BigInt(el("escrowPayeeFleetId").value.trim());
       if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
@@ -1622,7 +1760,7 @@ if (el("btnRefundEscrow")) {
   el("btnRefundEscrow").onclick = async () => {
     const log = el("escrowLog");
     try {
-      const escrowAddr = el("escrowContract").value.trim();
+      const escrowAddr = getContract("escrow");
       const escrowId = BigInt(el("escrowIdInput").value.trim());
       if (!escrowAddr) throw new Error("請先填入 PaymentEscrow 合約地址");
       const data = encodeFunctionData({
@@ -1695,7 +1833,7 @@ if (el("btnModeTerminal")) {
 if (el("btnRunTPing")) {
   el("btnRunTPing").onclick = async () => {
     const out = el("u07BenchLog");
-    const rpcUrl = el("rpc")?.value?.trim() || "https://sepolia.base.org";
+    const rpcUrl = getRpcUrl() || "https://sepolia.base.org";
     const res = await runTPingBenchmark(async () => {
       await fetch(rpcUrl, {
         method: "POST",
@@ -1716,7 +1854,7 @@ if (el("btnExportCliDaemon")) {
     const snapB64 = await exportEncryptedCoordSnapshotB64(secrets, pass);
     const payload = buildCliDaemonExport({
       chainId: 84532,
-      rpcUrls: [el("rpc")?.value?.trim() || "https://sepolia.base.org"],
+      rpcUrls: [getRpcUrl() || "https://sepolia.base.org"],
       playerAddress: "0x0000000000000000000000000000000000000000",
       watchedFleetIds: [1n],
       encryptedCoordSnapshotB64: snapB64,
@@ -1748,3 +1886,794 @@ window.__AETHER_U__ = {
   u07Registry,
   u07Renderer,
 };
+
+// ==================== U-08a: Tab Switcher, Deployments Auto-Load, EIP-712 Salt Recovery ====================
+document.querySelectorAll(".u08-tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => switchBridgeTab(btn.dataset.tab));
+});
+
+if (el("btnConnectTop")) {
+  el("btnConnectTop").onclick = () => el("btnConnect")?.click();
+}
+
+if (el("networkSelect")) {
+  el("networkSelect").onchange = () => {
+    if (!deploymentsManifest) return;
+    activeDeployment = selectNetworkDeployment(deploymentsManifest, el("networkSelect").value);
+    renderDeploymentsTable();
+  };
+}
+
+if (el("btnJumpSaltBackup")) {
+  el("btnJumpSaltBackup").onclick = () => {
+    switchBridgeTab("tab-system");
+    el("cardSaltVault")?.scrollIntoView({ behavior: "smooth" });
+  };
+}
+
+if (el("btnTutGoExplore")) {
+  const prevGoExplore = el("btnTutGoExplore").onclick;
+  el("btnTutGoExplore").onclick = async () => {
+    switchBridgeTab("tab-radar");
+    if (typeof prevGoExplore === "function") await prevGoExplore();
+  };
+}
+
+if (el("btnRecoverEip712Salt")) {
+  el("btnRecoverEip712Salt").onclick = async () => {
+    const out = el("saltVaultLog");
+    try {
+      const fleetId = BigInt(el("recoverFleetId")?.value?.trim() || "1");
+      const nonce = BigInt(el("recoverNonce")?.value?.trim() || "0");
+      const chainId = activeChainId ?? activeDeployment?.chainId ?? 84532;
+      eip712SaltSession.clearSession();
+      const { masterSignature, boundaryNoticeZh } = await eip712SaltSession.ensureMasterSignature(
+        createWalletEip712Signer(),
+        chainId
+      );
+      const saltHex = deriveDeterministicSaltFromSignature(masterSignature, fleetId, nonce);
+      const saltDec = BigInt(saltHex).toString();
+      if (el("osalt")) el("osalt").value = saltDec;
+      if (el("esalt")) el("esalt").value = saltDec;
+      if (out) {
+        out.textContent = `EIP-712 鹽值還原成功（Fleet #${fleetId}, Nonce ${nonce}）\nsaltHex: ${saltHex}\nsaltDec: ${saltDec}\n${boundaryNoticeZh}`;
+      }
+    } catch (err) {
+      if (out) out.textContent = "EIP-712 鹽值還原失敗: " + translateContractError(err);
+    }
+  };
+}
+
+initDeploymentsConfig().catch((err) => {
+  if (el("deploymentsAddressTable")) {
+    el("deploymentsAddressTable").textContent = "deployments.json 載入失敗: " + String(err);
+  }
+});
+
+// ==================== U-08b: Economy Main Loop + Interactive Radar Quick-Flight ====================
+const DOCKING_U08_ABI = parseAbi([
+  "function dockAtPlanet(uint256 fleetId, uint256 planetId, uint256 hoursToPrepay, uint256 maxTotalFee) external",
+  "function startDockedHarvest(uint256 fleetId, uint256 planetId) external",
+  "function claimDockedHarvest(uint256 fleetId, uint256 planetId) external returns (uint256)",
+]);
+const MAIN_POOL_U08_ABI = parseAbi([
+  "function startMining(uint256 fleetId) external",
+  "function claimTriSplitReward() external returns (uint256 fuelOut, uint256 siliconOut, uint256 carbonOut)",
+  "function stopMining() external",
+]);
+const LEDGER_U08_ABI = parseAbi([
+  "function getBoundBalance(address user, uint16 assetId) external view returns (uint256)",
+  "function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external",
+]);
+const RECIPE_U08_ABI = parseAbi([
+  "function refine(uint16 recipeId, uint256 batchCount) external",
+]);
+
+let radarSelectedTarget = { x: 36, y: 52, z: 48 };
+
+function drawInteractiveRadar() {
+  const canvas = el("radarCanvas");
+  if (!canvas || !canvas.getContext) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.fillStyle = "#020617";
+  ctx.fillRect(0, 0, w, h);
+
+  // Grid / Sectors layer
+  if (el("layerSectors")?.checked !== false) {
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= w; x += 68) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (let y = 0; y <= h; y += 55) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+  }
+  // Planets layer
+  if (el("layerPlanets")?.checked !== false) {
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath(); ctx.arc(w * 0.25, h * 0.5, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#bae6fd";
+    ctx.font = "11px monospace";
+    ctx.fillText("主星 #1", w * 0.25 + 10, h * 0.5 + 4);
+  }
+  // Self ship layer
+  const curX = Number(el("ox")?.value || DEFAULT_TUTORIAL_COORDS.x);
+  const curY = Number(el("oy")?.value || DEFAULT_TUTORIAL_COORDS.y);
+  const sx = Math.max(12, Math.min(w - 12, (w / 2) + curX * 2));
+  const sy = Math.max(12, Math.min(h - 12, (h / 2) - curY * 1.5));
+  if (el("layerSelf")?.checked !== false) {
+    ctx.fillStyle = "#10b981";
+    ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.fill();
+  }
+  // Target crosshair
+  const tx = Math.max(12, Math.min(w - 12, (w / 2) + radarSelectedTarget.x * 2));
+  const ty = Math.max(12, Math.min(h - 12, (h / 2) - radarSelectedTarget.y * 1.5));
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.beginPath(); ctx.arc(tx, ty, 6, 0, Math.PI * 2); ctx.stroke();
+}
+
+function updateQuickFlightBar() {
+  const from = {
+    x: Number(el("ox")?.value || DEFAULT_TUTORIAL_COORDS.x),
+    y: Number(el("oy")?.value || DEFAULT_TUTORIAL_COORDS.y),
+    z: Number(el("oz")?.value || DEFAULT_TUTORIAL_COORDS.z),
+  };
+  const est = estimateQuickFlight({
+    from,
+    to: radarSelectedTarget,
+    availableFuelWei: 100n * 10n ** 18n,
+    isSrsReady: srsReady,
+  });
+  if (el("qfTargetDisplay")) {
+    el("qfTargetDisplay").textContent = `目標：(${radarSelectedTarget.x}, ${radarSelectedTarget.y}, ${radarSelectedTarget.z})`;
+  }
+  if (el("qfEstimateDisplay")) {
+    el("qfEstimateDisplay").textContent =
+      `航距 ${est.distance} 單位｜預估 ${est.etaSeconds}s｜油耗 ${est.fuelDisplay}｜三軸 (X:${est.xAxisBurn}, Y:${est.yAxisBurn}, Z:${est.zAxisBurn})`;
+  }
+  if (el("nx")) el("nx").value = String(radarSelectedTarget.x);
+  if (el("ny")) el("ny").value = String(radarSelectedTarget.y);
+  if (el("nz")) el("nz").value = String(radarSelectedTarget.z);
+  const btn = el("btnQuickZkLaunch");
+  const reasonEl = el("qfDisabledReason");
+  if (btn) btn.disabled = Boolean(est.disabledReasonZh);
+  if (reasonEl) reasonEl.textContent = est.disabledReasonZh;
+  drawInteractiveRadar();
+}
+
+if (el("radarCanvas")) {
+  el("radarCanvas").addEventListener("click", (ev) => {
+    const rect = el("radarCanvas").getBoundingClientRect();
+    const px = ((ev.clientX - rect.left) / rect.width) * el("radarCanvas").width;
+    const py = ((ev.clientY - rect.top) / rect.height) * el("radarCanvas").height;
+    radarSelectedTarget.x = Math.round((px - el("radarCanvas").width / 2) / 2);
+    radarSelectedTarget.y = Math.round((el("radarCanvas").height / 2 - py) / 1.5);
+    updateQuickFlightBar();
+  });
+}
+
+if (el("radarZSlider")) {
+  el("radarZSlider").addEventListener("input", () => {
+    radarSelectedTarget.z = Number(el("radarZSlider").value);
+    if (el("radarZValue")) el("radarZValue").textContent = String(radarSelectedTarget.z);
+    updateQuickFlightBar();
+  });
+}
+
+["layerSelf", "layerPlanets", "layerSignals", "layerSectors", "layerDebris"].forEach((id) => {
+  if (el(id)) el(id).addEventListener("change", drawInteractiveRadar);
+});
+
+if (el("btnQuickZkLaunch")) {
+  el("btnQuickZkLaunch").onclick = async () => {
+    const log = el("proveLog");
+    try {
+      const fleetId = BigInt(el("fleetId")?.value?.trim() || "1");
+      const chainId = activeChainId ?? activeDeployment?.chainId ?? 84532;
+      const from = {
+        x: Number(el("ox")?.value || DEFAULT_TUTORIAL_COORDS.x),
+        y: Number(el("oy")?.value || DEFAULT_TUTORIAL_COORDS.y),
+        z: Number(el("oz")?.value || DEFAULT_TUTORIAL_COORDS.z),
+      };
+      const derived = await eip712SaltSession.deriveAndRecordWal({
+        signer: createWalletEip712Signer(),
+        chainId,
+        wal: coordWal,
+        fleetId,
+        nonce: BigInt(Date.now()),
+        action: "move",
+        from,
+        to: radarSelectedTarget,
+        computeCoordHash: async (cx, cy, cz, sh) => {
+          const hRaw = await ethCall(
+            getContract("hasher"),
+            encodeFunctionData({ abi: HASHER_ABI, functionName: "hashCoord", args: [cx, cy, cz, sh] })
+          );
+          return decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hRaw });
+        },
+      });
+      if (el("nsalt")) el("nsalt").value = derived.saltDecimal;
+      if (el("ex")) el("ex").value = String(radarSelectedTarget.x);
+      if (el("ey")) el("ey").value = String(radarSelectedTarget.y);
+      if (el("ez")) el("ez").value = String(radarSelectedTarget.z);
+      if (el("esalt")) el("esalt").value = derived.saltDecimal;
+      renderWalLog();
+      if (log) {
+        log.textContent = `快捷出航已寫入 WAL (id=${derived.walEntry.id})，已自動同步目標座標與 EIP-712 鹽值至探索面板。`;
+      }
+    } catch (err) {
+      if (log) log.textContent = "快捷出航失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnSyncEconomy")) {
+  el("btnSyncEconomy").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const boundRaw = await ethCall(
+        getContract("ledger"),
+        encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [activeAccount, 0] })
+      );
+      const boundFuel = decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", data: boundRaw });
+      const tradRaw = await ethCall(
+        getContract("fuel"),
+        encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [activeAccount] })
+      );
+      const tradFuel = decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: tradRaw });
+      if (el("splitFuelSummary")) {
+        el("splitFuelSummary").textContent =
+          `綁定餘額：${formatFuel(boundFuel)}｜可交易餘額：${formatFuel(tradFuel)}（優先扣綁定燃料）`;
+      }
+      const view = buildNewbieOrbitView({
+        accountAgeDays: 1,
+        cumulativeClaimedFuelWei: boundFuel,
+        currentYieldRateBps: 10_000,
+        isDockedAtMainPlanet: true,
+      });
+      const pct = Math.min(100, Math.round(Number((boundFuel * 100n) / (800n * 10n ** 18n))));
+      if (el("newbieOrbitBar")) el("newbieOrbitBar").style.width = `${pct}%`;
+      if (el("newbieOrbitText")) {
+        el("newbieOrbitText").textContent = `新手軌道：已領 ${formatFuel(boundFuel)} / 800 $FUEL（${pct}%）`;
+      }
+      if (el("newbieOrbitWarn")) {
+        el("newbieOrbitWarn").style.display = view.warningsZh.length ? "block" : "none";
+        el("newbieOrbitWarn").textContent = view.warningsZh.join("；");
+      }
+      if (log) log.textContent = `經濟狀態已同步｜總可用燃料 ${formatFuel(boundFuel + tradFuel)}`;
+    } catch (err) {
+      if (log) log.textContent = "同步經濟狀態失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnDockMainPlanet")) {
+  el("btnDockMainPlanet").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const data = encodeFunctionData({
+        abi: DOCKING_U08_ABI,
+        functionName: "dockAtPlanet",
+        args: [fleetId, 1n, 24n, parseFuel("10")],
+      });
+      const txHash = await sendTx(getContract("docking"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已停泊主星 Planet #1 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "停泊主星失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnStartMainPool")) {
+  el("btnStartMainPool").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "startMining", args: [fleetId] });
+      const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已開始主池採礦 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "開始主池採礦失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnClaimMainPool")) {
+  el("btnClaimMainPool").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "claimTriSplitReward" });
+      const txHash = await sendTx(getContract("mainPool"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已領取主池產出 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "領取主池產出失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnStopMainPool")) {
+  el("btnStopMainPool").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "stopMining" });
+      const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已停止主池採礦 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "停止主池採礦失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnOneClickUnload")) {
+  el("btnOneClickUnload").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const resourceId = Number(el("unloadResourceId")?.value?.trim() || "1");
+      const amount = BigInt(el("unloadAmount")?.value?.trim() || "1");
+      const data = encodeFunctionData({
+        abi: LEDGER_U08_ABI,
+        functionName: "unloadCargo",
+        args: [fleetId, 1n, resourceId, amount],
+      });
+      const txHash = await sendTx(getContract("ledger"), data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `一鍵卸貨完成（資源 #${resourceId} x ${amount}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "一鍵卸貨失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnExecuteRefine")) {
+  el("btnExecuteRefine").onclick = async () => {
+    const log = el("economyLog");
+    try {
+      const recipeId = Number(el("recRecipeSelect")?.value || "1");
+      const batch = BigInt(el("recBatchCount")?.value?.trim() || "1");
+      const data = encodeFunctionData({
+        abi: RECIPE_U08_ABI,
+        functionName: "refine",
+        args: [recipeId, batch],
+      });
+      const txHash = await sendTx(getContract("recipeEngine"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `REC-0${recipeId} 精煉完成 (batch=${batch}, tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "REC 精煉失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnStartOuterHarvest")) {
+  el("btnStartOuterHarvest").onclick = async () => {
+    const log = el("outerHarvestLog");
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const planetId = BigInt(el("outerHarvestPlanetId")?.value?.trim() || "2");
+      const data = encodeFunctionData({
+        abi: DOCKING_U08_ABI,
+        functionName: "startDockedHarvest",
+        args: [fleetId, planetId],
+      });
+      const txHash = await sendTx(getContract("docking"), data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已於星球 #${planetId} 開始外星採集 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "開始外星採集失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnClaimOuterHarvest")) {
+  el("btnClaimOuterHarvest").onclick = async () => {
+    const log = el("outerHarvestLog");
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const planetId = BigInt(el("outerHarvestPlanetId")?.value?.trim() || "2");
+      const data = encodeFunctionData({
+        abi: DOCKING_U08_ABI,
+        functionName: "claimDockedHarvest",
+        args: [fleetId, planetId],
+      });
+      const txHash = await sendTx(getContract("docking"), data, "0x61a80");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已領取星球 #${planetId} 採集產出 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "領取外星採集失敗: " + translateContractError(err);
+    }
+  };
+}
+
+updateQuickFlightBar();
+
+// ==================== U-08c: Industry & Markets Real DOM + Unified Disabled Reason Guards ====================
+const INFRA_VIS_U08_ABI = parseAbi([
+  "function setPlanetCoordsPublic(uint256 planetId, bool isPublic) external",
+]);
+const SHIPYARD_U08_ABI = parseAbi([
+  "function buildOrUpgradeShipyard(uint256 planetId, uint8 targetTier) external",
+  "function buildShipAtShipyard(uint256 planetId, uint256 fleetId, uint16 hullModelId) external",
+  "function dismantleShip(uint256 fleetId, uint256 unitId) external",
+  "function listShip(uint256 fleetId, uint256 unitId, uint256 priceFuel) external returns (uint256)",
+  "function buyShip(uint256 listingId, uint256 buyerFleetId) external",
+  "function cancelShipListing(uint256 listingId) external",
+]);
+const FSM_MOTH_U08_ABI = parseAbi([
+  "function mothballFleet(uint256 fleetId) external",
+  "function unmothballFleet(uint256 fleetId) external",
+]);
+const ORDERBOOK_U08_ABI = parseAbi([
+  "function fillOrder(uint256 orderId, uint256 fillAmount, uint16 maxBuyerTaxBps) external",
+  "function cancelOrder(uint256 orderId) external",
+]);
+const PLANET_MARKET_U08_ABI = parseAbi([
+  "function listPlanet(uint256 planetId, uint256 priceFuel) external returns (uint256)",
+  "function buyPlanet(uint256 listingId, uint8 minShipyardLevel) external",
+  "function cancelPlanetListing(uint256 listingId) external",
+  "function pruneListing(uint256 listingId) external",
+]);
+
+function applyGuardToDom(btnId, reasonId, res) {
+  const btn = el(btnId);
+  const reasonEl = el(reasonId);
+  if (btn) {
+    btn.disabled = res.disabled;
+    btn.title = res.reasonZh;
+  }
+  if (reasonEl) {
+    reasonEl.textContent = res.disabled ? res.reasonZh : "";
+  }
+}
+
+export function refreshAllActionGuards(overrides = {}) {
+  const isConnected = Boolean(activeAccount);
+  applyGuardToDom("btnTogglePlanetPublic", "reasonTogglePlanetPublic", guardCoordVisibilityToggle({
+    isConnected,
+    isPlanetOwner: overrides.isPlanetOwner ?? isConnected,
+    hasActivePlanetListing: overrides.hasActivePlanetListing ?? false,
+    targetPublic: (el("indTargetPublic")?.value ?? "true") === "true",
+  }));
+  applyGuardToDom("btnBuildOrUpgradeShipyard", "reasonBuildShipyard", guardShipyardBuildOrUpgrade({
+    isConnected,
+    isPlanetOwner: overrides.isPlanetOwner ?? isConnected,
+    currentTier: overrides.currentShipyardTier ?? 0,
+    targetTier: Number(el("shipyardTargetTier")?.value || "1"),
+    siliconAvail: overrides.siliconAvail ?? 1000n,
+    siliconRequired: overrides.siliconRequired ?? 100n,
+    fuelAvailWei: overrides.fuelAvailWei ?? 500n * 10n ** 18n,
+    fuelRequiredWei: overrides.fuelRequiredWei ?? 100n * 10n ** 18n,
+  }));
+  applyGuardToDom("btnShipyardBuildShip", "reasonBuildShip", guardShipyardBuildShip({
+    isConnected,
+    shipyardTier: overrides.currentShipyardTier ?? 1,
+    isDockedAtShipyard: overrides.isDockedAtShipyard ?? isConnected,
+    fleetShipCount: overrides.fleetShipCount ?? 1,
+    materialsSufficient: overrides.materialsSufficient ?? true,
+  }));
+  applyGuardToDom("btnDismantleShip", "reasonDismantleShip", guardDismantleShip({
+    isConnected,
+    isFleetOwner: overrides.isFleetOwner ?? isConnected,
+    isDocked: overrides.isDocked ?? isConnected,
+    isPioneer: overrides.isPioneer ?? false,
+    isBoundFirstPurchase: overrides.isBoundFirstPurchase ?? false,
+    isListed: overrides.isListed ?? false,
+  }));
+  applyGuardToDom("btnMothballFleet", "reasonMothballFleet", guardMothballFleet({
+    isConnected,
+    isFleetOwner: overrides.isFleetOwner ?? isConnected,
+    isMothballed: overrides.isMothballed ?? false,
+    isLockedOrInTransit: overrides.isLockedOrInTransit ?? false,
+  }));
+  applyGuardToDom("btnUnmothballFleet", "reasonUnmothballFleet", guardUnmothballFleet({
+    isConnected,
+    isFleetOwner: overrides.isFleetOwner ?? isConnected,
+    isMothballed: overrides.isMothballed ?? false,
+    remainingLockSec: overrides.remainingLockSec ?? 0,
+  }));
+  applyGuardToDom("btnPlaceOrder", "reasonPlaceOrder", guardOrderbookPlace({
+    isConnected,
+    isPlanetPublic: overrides.isPlanetPublic ?? true,
+    infraLevel: overrides.infraLevel ?? 1,
+    amount: BigInt(el("orderAmount")?.value || "5"),
+    resourceAvail: overrides.resourceAvail ?? 100n,
+  }));
+  applyGuardToDom("btnFillOrder", "reasonFillOrder", guardOrderbookFill({
+    isConnected,
+    isPlanetPublic: overrides.isPlanetPublic ?? true,
+    fillAmount: BigInt(el("orderFillAmount")?.value || "5"),
+    remainingAmount: overrides.remainingAmount ?? 100n,
+    buyerFuelWei: overrides.buyerFuelWei ?? 500n * 10n ** 18n,
+    totalCostWei: overrides.totalCostWei ?? 10n * 10n ** 18n,
+  }));
+  let shipPriceWei = 0n;
+  try { shipPriceWei = parseFuel(el("shipListPriceFuel")?.value || "0"); } catch {}
+  applyGuardToDom("btnListShip", "reasonListShip", guardShipMarketList({
+    isConnected,
+    isFleetOwner: overrides.isFleetOwner ?? isConnected,
+    isPioneer: overrides.isPioneer ?? false,
+    isBoundFirstPurchase: overrides.isBoundFirstPurchase ?? false,
+    isScrapped: overrides.isScrapped ?? false,
+    isAlreadyListed: overrides.isListed ?? false,
+    priceFuelWei: shipPriceWei,
+  }));
+  applyGuardToDom("btnBuyShip", "reasonBuyShip", guardShipMarketBuy({
+    isConnected,
+    isListingActive: overrides.isShipListingActive ?? true,
+    isSelfListing: overrides.isSelfListing ?? false,
+    buyerFuelWei: overrides.buyerFuelWei ?? 500n * 10n ** 18n,
+    priceFuelWei: shipPriceWei > 0n ? shipPriceWei : 50n * 10n ** 18n,
+  }));
+  let pmPriceWei = 0n;
+  try { pmPriceWei = parseFuel(el("pmPriceFuel")?.value || "0"); } catch {}
+  applyGuardToDom("btnListPlanet", "reasonListPlanet", guardPlanetMarketList({
+    isConnected,
+    planetId: BigInt(el("pmPlanetId")?.value || "2"),
+    isPlanetOwner: overrides.isPlanetOwner ?? isConnected,
+    isPlanetCoordsPublic: overrides.isPlanetPublic ?? true,
+    priceFuelWei: pmPriceWei,
+  }));
+  applyGuardToDom("btnBuyPlanet", "reasonBuyPlanet", guardPlanetMarketBuy({
+    isConnected,
+    isListingValid: overrides.isPlanetListingValid ?? true,
+    isPlanetCoordsPublic: overrides.isPlanetPublic ?? true,
+    actualShipyardLevel: overrides.currentShipyardTier ?? 1,
+    minShipyardLevel: Number(el("pmMinShipyardLevel")?.value || "0"),
+    buyerFuelWei: overrides.buyerFuelWei ?? 1000n * 10n ** 18n,
+    priceFuelWei: pmPriceWei > 0n ? pmPriceWei : 500n * 10n ** 18n,
+  }));
+}
+
+if (el("btnTogglePlanetPublic")) {
+  el("btnTogglePlanetPublic").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const planetId = BigInt(el("indPlanetId").value.trim());
+      const isPublic = el("indTargetPublic").value === "true";
+      const data = encodeFunctionData({ abi: INFRA_VIS_U08_ABI, functionName: "setPlanetCoordsPublic", args: [planetId, isPublic] });
+      const txHash = await sendTx(getContract("infra"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `星球 #${planetId} 已切換為${isPublic ? "公開商港" : "隱密基地"} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "切換公開狀態失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnBuildOrUpgradeShipyard")) {
+  el("btnBuildOrUpgradeShipyard").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const planetId = BigInt(el("indPlanetId").value.trim());
+      const tier = Number(el("shipyardTargetTier").value);
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildOrUpgradeShipyard", args: [planetId, tier] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `星球 #${planetId} 船廠已達 Lv.${tier} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "建造／升級船廠失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnShipyardBuildShip")) {
+  el("btnShipyardBuildShip").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const planetId = BigInt(el("indPlanetId").value.trim());
+      const fleetId = BigInt(el("shipBuildFleetId").value.trim());
+      const hullModelId = Number(el("shipHullModelSelect").value);
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShipAtShipyard", args: [planetId, fleetId, hullModelId] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `船廠造船完成（型號 #${hullModelId} 入編艦隊 #${fleetId}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "船廠造船失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnDismantleShip")) {
+  el("btnDismantleShip").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const fleetId = BigInt(el("dismantleFleetId").value.trim());
+      const unitId = BigInt(el("dismantleUnitId").value.trim());
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "dismantleShip", args: [fleetId, unitId] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `拆船完成（unitId=${unitId}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "拆船失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnMothballFleet")) {
+  el("btnMothballFleet").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const fleetId = BigInt(el("mothballFleetId").value.trim());
+      const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballFleet", args: [fleetId] });
+      const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `艦隊 #${fleetId} 已進入封存船庫 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "封存艦隊失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnUnmothballFleet")) {
+  el("btnUnmothballFleet").onclick = async () => {
+    const log = el("industryLog");
+    try {
+      const fleetId = BigInt(el("mothballFleetId").value.trim());
+      const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "unmothballFleet", args: [fleetId] });
+      const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `艦隊 #${fleetId} 已解封 (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "解封艦隊失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnFillOrder")) {
+  el("btnFillOrder").onclick = async () => {
+    const log = el("marketLog");
+    try {
+      const orderId = BigInt(el("orderFillId").value.trim());
+      const fillAmt = BigInt(el("orderFillAmount").value.trim());
+      const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "fillOrder", args: [orderId, fillAmt, 1500] });
+      const txHash = await sendTx(getContract("market"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `吃單成交（Order #${orderId} x ${fillAmt}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "吃單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnCancelOrder")) {
+  el("btnCancelOrder").onclick = async () => {
+    const log = el("marketLog");
+    try {
+      const orderId = BigInt(el("orderFillId").value.trim());
+      const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "cancelOrder", args: [orderId] });
+      const txHash = await sendTx(getContract("market"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已撤銷掛單 #${orderId} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "撤單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnListShip")) {
+  el("btnListShip").onclick = async () => {
+    const log = el("shipMarketLog");
+    try {
+      const fleetId = BigInt(el("shipListFleetId").value.trim());
+      const unitId = BigInt(el("shipListUnitId").value.trim());
+      const priceWei = parseFuel(el("shipListPriceFuel").value.trim());
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShip", args: [fleetId, unitId, priceWei] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x7a120");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `船艦掛單成功（unitId=${unitId}, 售價 ${formatFuel(priceWei)}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "船艦掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnBuyShip")) {
+  el("btnBuyShip").onclick = async () => {
+    const log = el("shipMarketLog");
+    try {
+      const listingId = BigInt(el("shipMarketListingId").value.trim());
+      const buyerFleetId = BigInt(el("shipBuyTargetFleetId").value.trim());
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buyShip", args: [listingId, buyerFleetId] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `船艦成交（Listing #${listingId} → 艦隊 #${buyerFleetId}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "船艦購買失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnCancelShipListing")) {
+  el("btnCancelShipListing").onclick = async () => {
+    const log = el("shipMarketLog");
+    try {
+      const listingId = BigInt(el("shipMarketListingId").value.trim());
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "cancelShipListing", args: [listingId] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已撤銷船艦掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "撤銷船艦掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnListPlanet")) {
+  el("btnListPlanet").onclick = async () => {
+    const log = el("planetMarketLog");
+    try {
+      const planetId = BigInt(el("pmPlanetId").value.trim());
+      const priceWei = parseFuel(el("pmPriceFuel").value.trim());
+      const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "listPlanet", args: [planetId, priceWei] });
+      const txHash = await sendTx(getContract("planetMarket"), data, "0x7a120");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `星球 #${planetId} 非託管掛單完成（售價 ${formatFuel(priceWei)}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "星球掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnBuyPlanet")) {
+  el("btnBuyPlanet").onclick = async () => {
+    const log = el("planetMarketLog");
+    try {
+      const listingId = BigInt(el("pmListingId").value.trim());
+      const minLevel = Number(el("pmMinShipyardLevel").value.trim() || "0");
+      const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "buyPlanet", args: [listingId, minLevel] });
+      const txHash = await sendTx(getContract("planetMarket"), data, "0x927c0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `星球整包成交（Listing #${listingId}, minShipyardLv=${minLevel}, tx=${txHash}, status=${receipt.status}）`;
+    } catch (err) {
+      if (log) log.textContent = "星球購買失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnCancelPlanetListing")) {
+  el("btnCancelPlanetListing").onclick = async () => {
+    const log = el("planetMarketLog");
+    try {
+      const listingId = BigInt(el("pmListingId").value.trim());
+      const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "cancelPlanetListing", args: [listingId] });
+      const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已撤銷星球掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "撤銷星球掛單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+if (el("btnPrunePlanetListing")) {
+  el("btnPrunePlanetListing").onclick = async () => {
+    const log = el("planetMarketLog");
+    try {
+      const listingId = BigInt(el("pmListingId").value.trim());
+      const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "pruneListing", args: [listingId] });
+      const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
+      const receipt = await waitForReceipt(txHash);
+      if (log) log.textContent = `已清理殭屍掛單 #${listingId} (tx=${txHash}, status=${receipt.status})`;
+    } catch (err) {
+      if (log) log.textContent = "清理殭屍單失敗: " + translateContractError(err);
+    }
+  };
+}
+
+["indTargetPublic", "shipyardTargetTier", "orderAmount", "orderFillAmount", "shipListPriceFuel", "pmPlanetId", "pmPriceFuel", "pmMinShipyardLevel"].forEach((id) => {
+  if (el(id)) el(id).addEventListener("input", () => refreshAllActionGuards());
+  if (el(id)) el(id).addEventListener("change", () => refreshAllActionGuards());
+});
+
+refreshAllActionGuards();

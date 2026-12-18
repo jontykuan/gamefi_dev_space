@@ -1,0 +1,92 @@
+{
+  "defaultChainId": 84532,
+  "networks": {
+    "84532": {
+      "chainId": 84532,
+      "name": "Base Sepolia",
+      "rpc": "https://sepolia.base.org",
+      "contracts": {
+        "radar": "0x1aA0558d85a0D734fd051e17eD0d29c6e01ac09c",
+        "fsm": "0x78a70e1ca4Bf68284bc616ebCf34a6A06fA8274e",
+        "pioneer": "0x978e3286EB805934215a88694d80b09aDed68D90",
+        "hasher": "0x608fC878F19Cd281509339DF37aA607036E4d4b8",
+        "exploration": "0x8F8058cFae2FA14b16620e3d130445390C1CF1c1",
+        "fuel": "0x47B1CA340C2c932E20091BD382e80989501091e2",
+        "infra": "0xbc9337c815525C89EbB5b7990E7422ba17EB40f2",
+        "market": "0x8Fc705522756cFD4e1e72A83C770b31bc9EDb497",
+        "planets": "0xe0B6600F5FBb44c7f4E1Ef3FbE32e88A233f9Df3",
+        "lens": "0x2E8c47F8c0c1E36a4a9A28a0f44C0C7d8E3A5B12",
+        "deedMarket": "0x6F3A9B1E72d44c2A9E8c1F55D2B740eC12345678",
+        "deedNft": "0x7A4B8C2F83e55d3B0F9d2E66E3C851fD23456789",
+        "escrow": "0x8B5C9D3A94f66e4C1A0e3F77F4D962aE34567890",
+        "docking": "0x1c23A6d89F95ef3148BCDA8E242cAb145bf9c0E4",
+        "mainPool": "0x0c8b5822b6e02CDa722174F19A1439A7495a3fA6",
+        "ledger": "0x416C42991d05b31E9A6dC209e91AD22b79D87Ae6",
+        "recipeEngine": "0x527D53A02e16c42F0B7eD31A0A2BE33c80E98Bf7",
+        "shipyard": "0x638E64B13f27d53A1C8fE42B1B3CF44d91FA9Ca8",
+        "facilityRegistry": "0x749F75C24a38e64B2D9aF53C2C4DA55e02AB0Db9",
+        "shipRepair": "0x85A086D35b49f75C3E0bA64D3D5EB66f13BC1Ec0",
+        "planetMarket": "0x96B197E46c50a86D4F1cB75E4E6FC77a24CD2Fd1",
+        "combat": "0xA7C2A8F57d61b97E5A2dC86F5F7AD88b35DE3Ae2"
+      }
+    },
+    "31337": {
+      "chainId": 31337,
+      "name": "Anvil Local (31337)",
+      "rpc": "http://127.0.0.1:8545",
+      "contracts": {
+        "radar": "0x9a676e781a523b5d0c0e43731313a708cb607508",
+        "fsm": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "pioneer": "0x978e3286EB805934215a88694d80b09aDed68D90",
+        "hasher": "0x608fC878F19Cd281509339DF37aA607036E4d4b8",
+        "exploration": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+        "fuel": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707",
+        "infra": "0xa51c1fc2f0d1a1b8494ed1fe312d7c3a78ed91c0",
+        "market": "0x0dcd1bf9a1b36ce34237eeafef220932846bcd82",
+        "planets": "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
+        "lens": "0x2E8c47F8c0c1E36a4a9A28a0f44C0C7d8E3A5B12",
+        "deedMarket": "0x6F3A9B1E72d44c2A9E8c1F55D2B740eC12345678",
+        "deedNft": "0x7A4B8C2F83e55d3B0F9d2E66E3C851fD23456789",
+        "escrow": "0x8B5C9D3A94f66e4C1A0e3F77F4D962aE34567890",
+        "docking": "0x610178da211fef7d417bc0e6fed39f05609ad788",
+        "mainPool": "0x0c8b5822b6e02CDa722174F19A1439A7495a3fA6",
+        "ledger": "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853",
+        "recipeEngine": "0x527D53A02e16c42F0B7eD31A0A2BE33c80E98Bf7",
+        "shipyard": "0x638E64B13f27d53A1C8fE42B1B3CF44d91FA9Ca8",
+        "facilityRegistry": "0x749F75C24a38e64B2D9aF53C2C4DA55e02AB0Db9",
+        "shipRepair": "0x85A086D35b49f75C3E0bA64D3D5EB66f13BC1Ec0",
+        "planetMarket": "0x96B197E46c50a86D4F1cB75E4E6FC77a24CD2Fd1",
+        "combat": "0x0b306bf915c4d645ff596e518faf3f9669b97016"
+      }
+    },
+    "420690": {
+      "chainId": 420690,
+      "name": "Anvil Osaka (420690)",
+      "rpc": "http://127.0.0.1:8545",
+      "contracts": {
+        "radar": "0x959922be3caee4b8cd9a407cc3ac1c251c2007b1",
+        "fsm": "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707",
+        "pioneer": "0x978e3286EB805934215a88694d80b09aDed68D90",
+        "hasher": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "exploration": "0xb7f8bc63bbcad18155201308c8f3540b07f84f5e",
+        "fuel": "0xa513e6e4b8f2a923d98304ec87f64353c4d5c853",
+        "infra": "0x9a676e781a523b5d0c0e43731313a708cb607508",
+        "market": "0x0b306bf915c4d645ff596e518faf3f9669b97016",
+        "planets": "0x610178da211fef7d417bc0e6fed39f05609ad788",
+        "lens": "0x2E8c47F8c0c1E36a4a9A28a0f44C0C7d8E3A5B12",
+        "deedMarket": "0x6F3A9B1E72d44c2A9E8c1F55D2B740eC12345678",
+        "deedNft": "0x7A4B8C2F83e55d3B0F9d2E66E3C851fD23456789",
+        "escrow": "0x8B5C9D3A94f66e4C1A0e3F77F4D962aE34567890",
+        "docking": "0xa51c1fc2f0d1a1b8494ed1fe312d7c3a78ed91c0",
+        "mainPool": "0x0c8b5822b6e02CDa722174F19A1439A7495a3fA6",
+        "ledger": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+        "recipeEngine": "0x527D53A02e16c42F0B7eD31A0A2BE33c80E98Bf7",
+        "shipyard": "0x638E64B13f27d53A1C8fE42B1B3CF44d91FA9Ca8",
+        "facilityRegistry": "0x749F75C24a38e64B2D9aF53C2C4DA55e02AB0Db9",
+        "shipRepair": "0x85A086D35b49f75C3E0bA64D3D5EB66f13BC1Ec0",
+        "planetMarket": "0x96B197E46c50a86D4F1cB75E4E6FC77a24CD2Fd1",
+        "combat": "0x9a9f2ccfde556a7e9ff0848998aa4a0cfd8863ae"
+      }
+    }
+  }
+}
