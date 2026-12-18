@@ -129,6 +129,9 @@ contract Shipyard is Ownable {
     error InvalidShipTradeTaxBps(uint256 bps);
     error InvalidProDiscountBps(uint256 bps);
     error FuelTokenNotConfigured();
+    error ResourceTokensNotConfigured();
+    error ShipyardNotFuelMinter();
+    error ShipyardNotResourceOperator();
     error InvalidListingPrice();
     error ListingNotActive(uint256 listingId);
     error NotListingSeller(uint256 listingId);
@@ -346,11 +349,18 @@ contract Shipyard is Ownable {
         playerCrystal = grossCry - (grossCry * taxBps) / BPS_DENOMINATOR;
     }
 
-    /// @notice S-12d: Dismantles a non-Pioneer ship unit, recovering materials strictly < 65% of retail cost.
+    /// @notice S-12d/S-14: Dismantles a non-Pioneer ship unit, recovering materials strictly < 65% of retail cost.
+    ///         Reverts immediately if fuelToken/resourceTokens wiring or minter/operator permissions are missing.
+    ///         Outer planet 10% dismantle tax: FUEL tax goes to planet owner; mineral 10% tax remains burned (unminted).
     function dismantleShip(uint256 fleetId, uint256 shipIndex)
         external
         returns (uint256 playerFuel, uint256 ownerTaxFuel)
     {
+        if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
+        if (!fuelToken.minters(address(this))) revert ShipyardNotFuelMinter();
+        if (address(resourceTokens) == address(0)) revert ResourceTokensNotConfigured();
+        if (!resourceTokens.operators(address(this))) revert ShipyardNotResourceOperator();
+
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
         uint256 planetId = info.dockedPlanetId;
@@ -363,17 +373,13 @@ contract Shipyard is Ownable {
         uint256 pCry;
         (recoveryBps, playerFuel, ownerTaxFuel, pSil, pHex, pCry) = quoteDismantle(planetId, hullModelId);
 
-        if (address(fuelToken) != address(0) && fuelToken.minters(address(this))) {
-            if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
-            if (ownerTaxFuel > 0 && address(planets) != address(0)) {
-                fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
-            }
+        if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
+        if (ownerTaxFuel > 0) {
+            fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
         }
-        if (address(resourceTokens) != address(0)) {
-            if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
-            if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);
-            if (pCry > 0) resourceTokens.mint(msg.sender, RES_CRYSTAL, pCry);
-        }
+        if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
+        if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);
+        if (pCry > 0) resourceTokens.mint(msg.sender, RES_CRYSTAL, pCry);
 
         fleetState.touchAction(fleetId);
         emit ShipDismantled(fleetId, msg.sender, planetId, hullModelId, recoveryBps, playerFuel, ownerTaxFuel);

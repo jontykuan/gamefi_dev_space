@@ -241,6 +241,9 @@ contract DeployAether is Script {
         shipyard.setRepairBayProvider(address(planetVaultAndRepairBay));
         shipyard.setFuelToken(address(fuel));
         shipyard.setPlanets(address(planets));
+        shipyard.setResourceTokens(address(tokens));
+        fuel.setMinter(address(shipyard), true);
+        tokens.setOperator(address(shipyard), true);
         shipRepair.setRepairBayProvider(address(planetVaultAndRepairBay));
         combat.setPlanetDocking(address(docking));
         ledger.setAuthorizedModule(address(extractor), true);
