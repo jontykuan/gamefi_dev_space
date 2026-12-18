@@ -34,3 +34,13 @@
 | `Mothballed` | **停機封存** | **Mothballed** | 停泊自有星免算活躍艦隊累進維護費；禁用：封存船庫 |
 | `PaymentEscrow` | **遠程結算** | **Remote Escrow** | 僅驗到港，不驗履約；禁用：委託結算單、通訊結算 |
 | 玩家行為角色 | *(系統不定義)* | *(Community-defined)* | 劫掠者、海盜、傭兵、護航等留給社群，系統內僅用「開戰方 / 防守方」 |
+
+## 四、S-16 命名定案（2026-12-18）
+| 概念 | zh-TW 唯一譯名 | 說明 |
+|---|---|---|
+| Planet blacklist | **封鎖名單** | 星主自設，不代表系統認定 |
+| Tow beacon share | **緊急停泊稅** | 星主自訂費率 |
+| Zombie listing cleanup | **廢棄單退回** | 不留復活路徑 |
+| Docking eviction | **停泊期限** | 預付停泊到期 |
+| Derelict decay | **廢棄飛船（尚餘 X%）** | 殘骸衰變顯示 |
+| Tri-split settlement | **分潤結算** | ceil 進位 |
