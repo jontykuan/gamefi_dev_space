@@ -50,6 +50,7 @@ contract OrderbookMarket {
     error BlacklistedByPlanet(uint256 planetId, address user);
     error PlanetNotPublic(uint256 planetId);
     error OrderInactiveOrExpired(uint256 orderId);
+    error OrderNotExpiredYet(uint256 orderId, uint64 expiryBlock);
     error BuyerTaxExceedsMax(uint16 currentTaxBps, uint16 maxBuyerTaxBps);
     error InsufficientOrderAmount(uint256 remaining, uint256 requested);
     error OrderAmountBelowMin(uint256 amount, uint256 minAmount);
@@ -63,6 +64,7 @@ contract OrderbookMarket {
     event OrderPlaced(uint256 indexed orderId, address indexed seller, uint256 indexed planetId, uint16 resourceId, uint256 amount, uint256 pricePerUnit);
     event OrderFilled(uint256 indexed orderId, address indexed buyer, uint256 fillAmount, uint256 totalFuel, uint256 taxPaid);
     event OrderCancelled(uint256 indexed orderId);
+    event OrderPruned(uint256 indexed orderId, address indexed seller, uint256 refundedAmount, address indexed pruner);
     event OrderTaxBurned(uint256 indexed orderId, uint256 fuelBurned, uint256 resourceBurned, bool isBoundOrder);
     event OrderSettledTaxes(
         uint256 indexed orderId,
@@ -243,8 +245,12 @@ contract OrderbookMarket {
         if (r.baseTaxBurn > 0) {
             fuel.burnFrom(msg.sender, r.baseTaxBurn);
         }
-        uint256 sellerNetFuel =
-            r.grossFuel > r.baseTaxBurn + r.sellerTax ? r.grossFuel - r.baseTaxBurn - r.sellerTax : 0;
+        // S-16 Tri-split conservation under ceil rounding: baseTaxBurn + sellerTax + sellerNetFuel == grossFuel
+        if (r.baseTaxBurn > r.grossFuel) r.baseTaxBurn = r.grossFuel;
+        if (r.baseTaxBurn + r.sellerTax > r.grossFuel) {
+            r.sellerTax = r.grossFuel - r.baseTaxBurn;
+        }
+        uint256 sellerNetFuel = r.grossFuel - r.baseTaxBurn - r.sellerTax;
         if (sellerNetFuel > 0) {
             fuel.transferFrom(msg.sender, o.seller, sellerNetFuel);
         }
@@ -298,6 +304,27 @@ contract OrderbookMarket {
             resourceTokens.mint(msg.sender, uint256(o.resourceId), rem);
         }
         emit OrderCancelled(orderId);
+    }
+
+    /// @notice S-16 Zombie Listing Cleanup (廢棄單退回): permissionlessly closes an expired order with zero resurrection path
+    ///         and refunds remaining escrowed cargo back to `o.seller`.
+    function pruneExpiredOrder(uint256 orderId) external {
+        Order storage o = orders[orderId];
+        if (!o.active) revert OrderInactiveOrExpired(orderId);
+        if (block.number <= o.expiryBlock) revert OrderNotExpiredYet(orderId, o.expiryBlock);
+
+        uint256 rem = o.remainingAmount;
+        o.remainingAmount = 0;
+        o.active = false;
+
+        if (rem > 0) {
+            if (o.isBoundOrder && address(cargoLedger) != address(0)) {
+                cargoLedger.creditBound(o.seller, o.resourceId, rem);
+            } else {
+                resourceTokens.mint(o.seller, uint256(o.resourceId), rem);
+            }
+        }
+        emit OrderPruned(orderId, o.seller, rem, msg.sender);
     }
 
     /// @notice S-12f: Quotes regional outer-planet orderbook tax vs main-planet high tax.

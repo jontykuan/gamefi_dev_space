@@ -9,6 +9,7 @@ import {CargoLedger} from "../core/CargoLedger.sol";
 
 interface IFleetHoverImpoundReader {
     function isHoverImpounded(uint256 fleetId) external view returns (bool);
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
 }
 import {PioneerShipNFT} from "../core/PioneerShipNFT.sol";
 import {FuelToken} from "../core/FuelToken.sol";
@@ -405,6 +406,7 @@ contract MainPlanetPool is Ownable {
         if (IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(fleetId)) {
             revert TowImpoundedCannotClaimMainPool(fleetId);
         }
+        IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (miners[msg.sender].active) revert AlreadyMiningInMainPool(msg.sender);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
@@ -508,6 +510,7 @@ contract MainPlanetPool is Ownable {
         if (IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(s.fleetId)) {
             revert TowImpoundedCannotClaimMainPool(s.fleetId);
         }
+        IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(s.fleetId);
 
         if (!isEligibleForMainPool(player)) {
             revert MainPoolEligibilityExpired(player);

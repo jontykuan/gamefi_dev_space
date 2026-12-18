@@ -1,3 +1,4 @@
+import { t, formatCopilotNotice, formatPlaintextExposureNotice, formatTutorialStep4 } from "../src/s16/strings.js";
 import {
   guardCoordVisibilityToggle,
   guardShipyardBuildOrUpgrade,
@@ -188,8 +189,8 @@ const ERROR_TRANSLATIONS = [
   { sig: "ERC20InsufficientAllowance(address,uint256,uint256)", msg: "FUEL 授權額度不足，請先執行 approve。" },
   { sig: "ERC20InsufficientBalance(address,uint256,uint256)", msg: "FUEL 餘額不足。" },
   { sig: "ERC1155InsufficientBalance(address,uint256,uint256,uint256)", msg: "錢包資源代幣（DirectionTokens）餘額不足。" },
-  { sig: "ListingNotActive(uint256)", msg: "此 Deed 掛單已成交或已撤銷。" },
-  { sig: "NotListingSeller(address,address)", msg: "只有掛單賣方本人可撤銷此 Deed 掛單。" },
+  { sig: "ListingNotActive(uint256)", msg: "此星球開發特許狀掛單已成交或已撤銷。" },
+  { sig: "NotListingSeller(address,address)", msg: "只有掛單賣方本人可撤銷此星球開發特許狀掛單。" },
   { sig: "InvalidPrice()", msg: "掛單售價必須大於 0 FUEL。" },
   { sig: "EscrowNotPending(uint256)", msg: "此結算單已釋放或已退款，無法重複操作。" },
   { sig: "PayeeNotDockedAtTargetPlanet(uint256,uint256,uint256)", msg: "收款方艦隊尚未停泊於結算單指定的目標星球，無法釋放款項。" },
@@ -1448,7 +1449,7 @@ async function queryLensDeedValuation() {
     const dv = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getDeedValuation", data: raw });
     log.textContent = formatDeedValuation(dv);
   } catch (err) {
-    log.textContent = "查詢 Deed 估值失敗: " + translateContractError(err);
+    log.textContent = "查詢星球開發特許狀估值失敗: " + translateContractError(err);
   }
 }
 
@@ -1561,7 +1562,7 @@ if (el("btnListDeed")) {
       });
       const appTx = await sendTx(deedNftAddr, approveData, "0x30d40");
       const appRec = await waitForReceipt(appTx);
-      if (appRec.status !== "0x1") throw new Error("Deed NFT approve 失敗");
+      if (appRec.status !== "0x1") throw new Error("星球開發特許狀授權失敗");
 
       log.textContent = `正在送出 listDeed (deedTokenId=${deedTokenId}, price=${formatFuelWei(priceFuel)})...`;
       const listData = encodeFunctionData({
@@ -1571,9 +1572,9 @@ if (el("btnListDeed")) {
       });
       const txHash = await sendTx(deedMarketAddr, listData, "0x61a80");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `Deed #${deedTokenId} 掛單已確認 (tx=${txHash}, status=${receipt.status})`;
+      log.textContent = formatCopilotNotice("copilot.operationSuccess", { detail: `星球開發特許狀 #${deedTokenId} 掛單已確認`, txHash });
     } catch (err) {
-      log.textContent = "Deed 掛單失敗: " + translateContractError(err);
+      log.textContent = "星球開發特許狀掛單失敗: " + translateContractError(err);
     }
   };
 }
@@ -1604,7 +1605,7 @@ if (el("btnGetDeedListing")) {
         2
       );
     } catch (err) {
-      log.textContent = "查詢 Deed 掛單失敗: " + translateContractError(err);
+      log.textContent = "查詢星球開發特許狀掛單失敗: " + translateContractError(err);
     }
   };
 }
@@ -1638,10 +1639,10 @@ if (el("btnBuyDeed")) {
       });
       const txHash = await sendTx(deedMarketAddr, buyData, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `吃單買入 Deed #${l.deedTokenId} 已確認 (tx=${txHash}, status=${receipt.status})`;
+      log.textContent = formatCopilotNotice("copilot.operationSuccess", { detail: `吃單買入星球開發特許狀 #${l.deedTokenId} 已確認`, txHash });
       queryLensDeedValuation().catch(() => {});
     } catch (err) {
-      log.textContent = "Deed 吃單失敗: " + translateContractError(err);
+      log.textContent = "星球開發特許狀吃單失敗: " + translateContractError(err);
     }
   };
 }
@@ -1662,7 +1663,7 @@ if (el("btnCancelDeed")) {
       const receipt = await waitForReceipt(txHash);
       log.textContent = `撤銷掛單 #${listingId} 已確認 (tx=${txHash}, status=${receipt.status})`;
     } catch (err) {
-      log.textContent = "撤銷 Deed 掛單失敗: " + translateContractError(err);
+      log.textContent = "撤銷星球開發特許狀掛單失敗: " + translateContractError(err);
     }
   };
 }
@@ -2444,7 +2445,7 @@ if (el("btnTogglePlanetPublic")) {
       const data = encodeFunctionData({ abi: INFRA_VIS_U08_ABI, functionName: "setPlanetCoordsPublic", args: [planetId, isPublic] });
       const txHash = await sendTx(getContract("infra"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `星球 #${planetId} 已切換為${isPublic ? "公開商港" : "隱密基地"} (tx=${txHash}, status=${receipt.status})`;
+      if (log) log.textContent = formatCopilotNotice("copilot.planetVisibilityChanged", { planetId, mode: isPublic ? t("ui.planet.public") : t("ui.planet.hidden"), txHash });
     } catch (err) {
       if (log) log.textContent = "切換公開狀態失敗: " + translateContractError(err);
     }
@@ -2508,7 +2509,7 @@ if (el("btnMothballFleet")) {
       const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballFleet", args: [fleetId] });
       const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      if (log) log.textContent = `艦隊 #${fleetId} 已進入封存船庫 (tx=${txHash}, status=${receipt.status})`;
+      if (log) log.textContent = formatCopilotNotice("copilot.mothballSuccess", { fleetId, txHash });
     } catch (err) {
       if (log) log.textContent = "封存艦隊失敗: " + translateContractError(err);
     }
@@ -2677,3 +2678,15 @@ if (el("btnPrunePlanetListing")) {
 });
 
 refreshAllActionGuards();
+
+// --- S-16: zh-TW.json DOM hydration & [輔助駕駛] plaintext exposure / outcome helpers ---
+(function hydrateS16Strings() {
+  if (typeof document === "undefined") return;
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    const key = node.getAttribute("data-i18n");
+    if (key) node.textContent = t(key);
+  });
+  if (typeof window !== "undefined") {
+    window.lastmoorStrings = { t, formatCopilotNotice, formatPlaintextExposureNotice, formatTutorialStep4 };
+  }
+})();

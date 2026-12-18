@@ -158,6 +158,8 @@ contract E2EFullLoopTest is Test {
         perm[0] = 0;
         bytes32 cSalt = keccak256("combat");
 
+        // S-16: Warp past Bob's 24h orbital safe-zone immunity after eviction before engaging
+        vm.warp(block.timestamp + 25 hours);
         vm.prank(alice);
         uint256 battleId = combat.initiateCombatLock(aliceFleet, bobFleet, keccak256(abi.encodePacked(perm, cSalt)));
         combat.revealOrder(battleId, perm, cSalt);

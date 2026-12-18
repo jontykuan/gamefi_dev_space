@@ -74,6 +74,8 @@ contract SnapshotCombat is Ownable {
     error CrippledShipCannotEngage(uint256 fleetId);
     error DispatchedMinerCannotEngage(uint256 fleetId);
     error CombatSectorMismatch(uint32 attackerSectorId, uint32 defenderSectorId);
+    error CannotAttackSelf(uint256 fleetId);
+    error DefenderImmune(uint256 defenderFleetId, uint64 immuneUntil);
 
     event BattleLocked(uint256 indexed battleId, uint256 indexed attackerFleetId, uint256 indexed defenderFleetId);
     event BattleRevealed(uint256 indexed battleId, uint256 lootRatioBps, uint256 snapshotSlots);
@@ -115,7 +117,9 @@ contract SnapshotCombat is Ownable {
     ) external returns (uint256 battleId) {
         IFleetState.FleetInfo memory att = fleetState.getFleetInfo(attackerFleetId);
         IFleetState.FleetInfo memory def = fleetState.getFleetInfo(defenderFleetId);
+        if (attackerFleetId == defenderFleetId) revert CannotAttackSelf(attackerFleetId);
         if (att.owner != msg.sender) revert UnauthorizedBattleCaller();
+        if (block.timestamp < def.immuneUntil) revert DefenderImmune(defenderFleetId, def.immuneUntil);
         if (att.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(attackerFleetId);
         if (def.state == IFleetState.FleetState.InTransit) revert FleetInTransitImmune(defenderFleetId);
         IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(attackerFleetId);
@@ -229,6 +233,8 @@ contract SnapshotCombat is Ownable {
     }
 
     function canEngageCombat(uint256 attackerFleetId, uint256 defenderFleetId) external view returns (bool) {
+        if (attackerFleetId == defenderFleetId) return false;
+        if (block.timestamp < fleetState.getFleetInfo(defenderFleetId).immuneUntil) return false;
         IFleetState.FleetState attState = fleetState.getFleetState(attackerFleetId);
         IFleetState.FleetState defState = fleetState.getFleetState(defenderFleetId);
         if (attState == IFleetState.FleetState.InTransit || defState == IFleetState.FleetState.InTransit) {

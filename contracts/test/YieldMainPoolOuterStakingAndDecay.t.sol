@@ -281,11 +281,11 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
 
         vm.prank(alice);
         uint256 netClaimed = docking.claimDockedHarvest(f1);
-        // gross = 15, 5% system tax = 0, 10% owner tax = 1, net = 14
+        // S-16 ceil tri-split settlement: gross = 15, 5% system tax = 1, 10% owner tax = 2, net = 12
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
-        assertEq(tokens.balanceOf(planetOwner, 1) - ownerBalBefore, 1);
-        assertEq(netClaimed, 14);
-        assertEq(ledger.getFleetCargo(f1, 1), 14);
+        assertEq(tokens.balanceOf(planetOwner, 1) - ownerBalBefore, 2);
+        assertEq(netClaimed, 12);
+        assertEq(ledger.getFleetCargo(f1, 1), 12);
     }
 
     function test_R06_RemoteRecallPlan1PublicOnlyCostsTimeAndPendingMerge() public {

@@ -189,7 +189,7 @@ contract ShipRepair is Ownable {
 
         bool ownerOwnShip = !isMainFree && planets.ownerOf(planetId) == info.owner;
         q.bayFeeBps = (isMainFree || ownerOwnShip) ? 0 : tierFeeBps;
-        q.bayFeeFuel = (q.fuelBurn * q.bayFeeBps) / BPS_DENOMINATOR;
+        q.bayFeeFuel = (q.fuelBurn > 0 && q.bayFeeBps > 0) ? _ceilDiv(q.fuelBurn * q.bayFeeBps, BPS_DENOMINATOR) : 0;
     }
 
     /// @notice Repairs `shipIndex` of `fleetId` back to full `maxHp`.
@@ -296,7 +296,7 @@ contract ShipRepair is Ownable {
 
         address planetOwner = planets.ownerOf(planetId);
         if (!isMainFree && planetOwner != msg.sender) {
-            ownerTaxFuel = (fuelAmount * refuelStationTaxBps) / BPS_DENOMINATOR;
+            ownerTaxFuel = refuelStationTaxBps > 0 ? _ceilDiv(fuelAmount * refuelStationTaxBps, BPS_DENOMINATOR) : 0;
         }
 
         if (stationFuelReserve[planetId] >= fuelAmount) {

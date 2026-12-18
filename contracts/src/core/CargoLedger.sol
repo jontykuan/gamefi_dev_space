@@ -462,7 +462,7 @@ contract CargoLedger is ICargoLedger, Ownable {
         emit BoundAssetDebited(msg.sender, assetId, amount);
 
         uint256 taxBps = gameConfig.mainPlanetTradeTaxBps();
-        taxBurned = (amount * taxBps) / 10_000;
+        taxBurned = taxBps > 0 ? (amount * taxBps + 9_999) / 10_000 : 0;
         netAmount = amount - taxBurned;
 
         if (netAmount > 0) {
@@ -479,12 +479,6 @@ contract CargoLedger is ICargoLedger, Ownable {
     /// @notice S-01 anti-laundering guard: bound assets can NEVER be deposited into any treasury.
     function depositBoundToTreasury(uint16 assetId, uint256) external view {
         revert BoundAssetForbiddenForAction(msg.sender, assetId, "TREASURY_DEPOSIT");
-    }
-
-    /// @notice S-01 governance threshold view: returns ONLY unbound FUEL (strictly excludes `boundBalance`).
-    function getGovernanceEligibleBalance(address user) external view returns (uint256) {
-        if (address(fuelToken) == address(0)) return 0;
-        return fuelToken.balanceOf(user);
     }
 
     function getDistressSignal(uint256 fleetId) external view override returns (DistressSignal memory) {

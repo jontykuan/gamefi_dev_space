@@ -31,6 +31,8 @@ contract PlanetInfra is Ownable {
     // S-12g/S-12r2: Planet public commercial-port toggle (on-chain coords remain readable;
     // false = stealth base: hidden from GameLens, blocks external docking & Orderbook).
     mapping(uint256 => bool) private _planetHidden;
+    // S-16: Incremented on every visibility toggle so private->public never resurrects stale PlanetMarket listings
+    mapping(uint256 => uint256) public visibilityEpoch;
     mapping(uint256 => uint16) public planetTaxBps;
     mapping(uint256 => uint256) public planetDockingFeePerHour;
 
@@ -41,6 +43,8 @@ contract PlanetInfra is Ownable {
 
     error OnlyPlanetOwner(address caller, uint256 planetId);
     error MainPlanetAlwaysPublic();
+    error MainPlanetBlacklistForbidden(uint256 planetId);
+    error CannotBlacklistSelf(address owner);
     error UnauthorizedPlanetOwner();
     error UnauthorizedQuotaCaller(address caller);
     error InvalidInfraLevel(uint8 level);
@@ -256,7 +260,12 @@ contract PlanetInfra is Ownable {
     function setPlanetCoordsPublic(uint256 planetId, bool isPublic) external {
         if (planets.ownerOf(planetId) != msg.sender) revert OnlyPlanetOwner(msg.sender, planetId);
         if (planetId == mainPlanetId && !isPublic) revert MainPlanetAlwaysPublic();
-        _planetHidden[planetId] = !isPublic;
+        bool wasHidden = _planetHidden[planetId];
+        bool nextHidden = !isPublic;
+        if (wasHidden != nextHidden) {
+            _planetHidden[planetId] = nextHidden;
+            visibilityEpoch[planetId] += 1;
+        }
         emit PlanetCoordVisibilityUpdated(planetId, isPublic);
     }
 
@@ -279,8 +288,11 @@ contract PlanetInfra is Ownable {
         emit PlanetDockingFeeUpdated(planetId, feePerHour);
     }
 
+    /// @notice S-16 Planet Blacklist (封鎖名單): planet-owner managed, forbidden on main planet & self.
     function setBlacklisted(uint256 planetId, address user, bool blocked) external {
+        if (planetId == mainPlanetId) revert MainPlanetBlacklistForbidden(planetId);
         if (planets.ownerOf(planetId) != msg.sender) revert UnauthorizedPlanetOwner();
+        if (blocked && user == msg.sender) revert CannotBlacklistSelf(msg.sender);
         if (infraLevel[planetId] < 3) revert BlacklistRequiresLevel3(planetId);
         uint256 epoch = planets.blacklistEpoch(planetId);
         _blacklist[planetId][epoch][user] = blocked;

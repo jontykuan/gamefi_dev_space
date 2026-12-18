@@ -49,6 +49,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
 
         infra.setGameConfig(address(config));
         infra.setAuthorizedMarket(address(market), true);
+        infra.setMainPlanetCommFloor(0, 0);
 
         docking.setPlanets(address(planets));
         docking.setCargoLedger(address(ledger));

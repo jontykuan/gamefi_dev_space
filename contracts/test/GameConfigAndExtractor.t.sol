@@ -41,7 +41,6 @@ contract GameConfigAndExtractorTest is Test {
         assertEq(c.dailyQuotas[1], 1_000);
         assertEq(c.dailyQuotas[2], 5_000);
         assertEq(c.dailyQuotas[3], 25_000);
-        assertEq(c.fakeTradeCost, 10e18);
         assertEq(c.timeFactor, 6);
         assertEq(c.derelictIdleDays, 7);
         assertEq(cfg.derelictIdleSeconds(), 7 days);
@@ -59,7 +58,7 @@ contract GameConfigAndExtractorTest is Test {
 
     function test_NonAdminCannotModifyGameConfig() public {
         GameConfig.Config memory next = cfg.getConfig();
-        next.fakeTradeCost = 1e18;
+        next.timeFactor = 1;
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));

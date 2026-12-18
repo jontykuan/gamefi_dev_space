@@ -198,9 +198,14 @@ contract Exploration {
             if (!firstDiscoveryBonusPaid[planetId]) {
                 firstDiscoveryBonusPaid[planetId] = true;
                 uint256 bonus = computeFirstDiscoveryBonus();
-                if (bonus > 0 && fuel.minters(address(this))) {
-                    fuel.mint(c.explorer, bonus);
-                    emit FirstDiscoveryBonusPaid(chunkId, planetId, c.explorer, bonus);
+                if (bonus > 0) {
+                    if (commitPaidWithBound[chunkId] && address(cargoLedger) != address(0)) {
+                        cargoLedger.creditBound(c.explorer, 0, bonus);
+                        emit FirstDiscoveryBonusPaid(chunkId, planetId, c.explorer, bonus);
+                    } else if (fuel.minters(address(this))) {
+                        fuel.mint(c.explorer, bonus);
+                        emit FirstDiscoveryBonusPaid(chunkId, planetId, c.explorer, bonus);
+                    }
                 }
             }
         }

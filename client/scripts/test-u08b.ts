@@ -26,7 +26,7 @@ async function main() {
   assert.equal(formatFuel(12_500_000_000_000_000_000n), "12.5 $FUEL");
   assert.equal(parseFuel("100"), 100n * 10n ** 18n);
   assert.equal(parseFuel("12.5 $FUEL"), 12_500_000_000_000_000_000n);
-  assert.throws(() => parseFuel("100000000000000000000"), /禁止輸入裸 wei/);
+  assert.throws(() => parseFuel("100000000000000000000"), /禁止輸入原始最小單位數值/);
 
   // 2. HTML audit: zero raw wei labels/inputs, real DOM buttons for Economy + Radar Quick-Flight
   const html = fs.readFileSync(path.resolve("web/index.html"), "utf8");

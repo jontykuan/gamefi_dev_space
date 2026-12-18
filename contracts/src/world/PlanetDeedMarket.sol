@@ -59,10 +59,34 @@ contract PlanetDeedMarket is Ownable, IERC721Receiver {
         fuel = FuelToken(_fuel);
     }
 
+    uint64 public constant ADMIN_TAX_TIMELOCK = 24 hours;
+    uint256 public pendingTradeTaxBps;
+    uint64 public pendingTradeTaxEffectiveAt;
+    bool public hasPendingTradeTax;
+
+    error NoPendingTaxChange();
+    error TaxTimelockNotElapsed(uint64 effectiveAt);
+
+    event DeedMarketTaxScheduled(uint256 nextTaxBps, uint64 effectiveAt);
+
+    /// @notice S-16: Admin deed market tax change requires a 24h timelock before applyTradeTaxBps().
     function setTradeTaxBps(uint256 newTaxBps) external onlyOwner {
         if (newTaxBps > MAX_TAX_BPS) revert TaxTooHigh(newTaxBps);
-        tradeTaxBps = newTaxBps;
-        emit DeedMarketTaxUpdated(newTaxBps);
+        uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
+        pendingTradeTaxBps = newTaxBps;
+        pendingTradeTaxEffectiveAt = effectiveAt;
+        hasPendingTradeTax = true;
+        emit DeedMarketTaxScheduled(newTaxBps, effectiveAt);
+    }
+
+    function applyTradeTaxBps() external onlyOwner {
+        if (!hasPendingTradeTax) revert NoPendingTaxChange();
+        if (block.timestamp < pendingTradeTaxEffectiveAt) {
+            revert TaxTimelockNotElapsed(pendingTradeTaxEffectiveAt);
+        }
+        tradeTaxBps = pendingTradeTaxBps;
+        hasPendingTradeTax = false;
+        emit DeedMarketTaxUpdated(tradeTaxBps);
     }
 
     function listDeed(uint256 deedTokenId, uint256 priceFuel) external returns (uint256 listingId) {
@@ -91,7 +115,7 @@ contract PlanetDeedMarket is Ownable, IERC721Receiver {
 
         l.active = false;
 
-        uint256 taxBurned = (l.priceFuel * tradeTaxBps) / BPS_DENOM;
+        uint256 taxBurned = tradeTaxBps > 0 ? (l.priceFuel * tradeTaxBps + BPS_DENOM - 1) / BPS_DENOM : 0;
         uint256 sellerNet = l.priceFuel - taxBurned;
 
         if (taxBurned > 0) {

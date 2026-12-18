@@ -21,9 +21,9 @@ export function guardCoordVisibilityToggle(ctx: {
   targetPublic: boolean;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetOwner) return block("權限不足：只有星球 NFT 擁有者可切換公開商港／隱密基地。");
+  if (!ctx.isPlanetOwner) return block("權限不足：只有星球 NFT 擁有者可切換公開星球／隱藏星球。");
   if (!ctx.targetPublic && ctx.hasActivePlanetListing) {
-    return block("星球掛單期間禁止切回隱密基地，請先撤銷 PlanetMarket 掛單。");
+    return block("星球掛單期間禁止切回隱藏星球，請先撤銷 PlanetMarket 掛單。");
   }
   return OK;
 }
@@ -96,7 +96,7 @@ export function guardMothballFleet(ctx: {
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
   if (!ctx.isFleetOwner) return block("權限不足：僅艦隊擁有者可封存艦隊。");
-  if (ctx.isMothballed) return block("該艦隊已處於封存船庫中，免計累進維護費。");
+  if (ctx.isMothballed) return block("該艦隊已處於停機封存中，免計累進維護費。");
   if (ctx.isLockedOrInTransit) return block("航行中或交戰／扣押鎖定艦隊無法封存。");
   return OK;
 }
@@ -125,7 +125,7 @@ export function guardOrderbookPlace(ctx: {
   resourceAvail: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetPublic) return block("此星球為隱密基地（未公開），不開放區域 Orderbook 掛單。");
+  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），不開放區域 Orderbook 掛單。");
   if (ctx.infraLevel < 1) return block("星球基建等級為 Lv.0（每日配額 0），請先升級至 Lv.1 以上。");
   if (ctx.amount < 5n) return block("掛單數量低於防塵埃最小成交門檻（5 單位）。");
   if (ctx.resourceAvail < ctx.amount) {
@@ -143,7 +143,7 @@ export function guardOrderbookFill(ctx: {
   totalCostWei: bigint;
 }): ActionGuardResult {
   if (!ctx.isConnected) return block("請先連線錢包。");
-  if (!ctx.isPlanetPublic) return block("此星球為隱密基地（未公開），無法於區域 Orderbook 吃單。");
+  if (!ctx.isPlanetPublic) return block("此星球為隱藏星球（未公開），無法於區域 Orderbook 吃單。");
   if (ctx.fillAmount < 5n) return block("吃單數量低於防塵埃下限（須 >= 5 單位）。");
   if (ctx.fillAmount > ctx.remainingAmount) {
     return block(`吃單數量超過掛單剩餘量（剩餘 ${ctx.remainingAmount}）。`);
@@ -200,7 +200,7 @@ export function guardPlanetMarketList(ctx: {
   if (ctx.planetId === 1n) return block("主星（Planet #1）為公共星域，永久禁止掛單出售。");
   if (!ctx.isPlanetOwner) return block("權限不足：只有星球 NFT 擁有者可掛單出售。");
   if (!ctx.isPlanetCoordsPublic) {
-    return block("星球尚未公開（隱密基地禁掛）：請先於「工業船廠」切換為公開商港再掛單。");
+    return block("星球尚未公開（隱藏星球禁掛）：請先於「工業船廠」切換為公開星球再掛單。");
   }
   if (ctx.priceFuelWei <= 0n) return block("請輸入大於 0 的 $FUEL 售價。");
   return OK;

@@ -1,3 +1,4 @@
+import { t } from "../s16/strings.js";
 // U-08b: Strict $FUEL formatting & parsing via viem formatUnits / parseUnits (18 decimals).
 // Prohibits raw wei display or input across the entire frontend.
 
@@ -37,7 +38,7 @@ export function parseFuel(input: string | number): bigint {
   }
   const intPart = cleaned.split(".")[0];
   if (intPart.length >= 15) {
-    throw new Error("禁止輸入裸 wei 數值，請直接輸入人類可讀 $FUEL 單位（例如 100 代表 100 $FUEL）。");
+    throw new Error(t("error.inputRawUnitForbidden"));
   }
   return parseUnits(cleaned, FUEL_DECIMALS);
 }

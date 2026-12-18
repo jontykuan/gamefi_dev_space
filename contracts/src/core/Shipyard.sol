@@ -142,6 +142,8 @@ contract Shipyard is Ownable {
     error ShipAlreadyListed(uint256 unitId);
     error CannotDismantleBoundShip(uint256 fleetId, uint256 shipIndex);
     error ListedShipNotFound(uint256 fleetId, uint256 unitId);
+    error SellerFleetNotAtListingPlanet(uint256 expectedPlanetId, uint256 actualPlanetId);
+    error ShipListingStillValid(uint256 listingId);
     error ProShipyardAlreadyBuilt(uint256 planetId);
     error ProShipyardNotBuilt(uint256 planetId);
     error InvalidMaintenanceDays();
@@ -200,6 +202,7 @@ contract Shipyard is Ownable {
         uint256 priceFuel
     );
     event ShipListingCancelled(uint256 indexed listingId);
+    event ShipListingPruned(uint256 indexed listingId, uint256 indexed unitId, address indexed pruner);
     event ShipSold(
         uint256 indexed listingId,
         address indexed seller,
@@ -347,7 +350,7 @@ contract Shipyard is Ownable {
         bool hasOuterOwner = planetId != mainPlanetId && address(planets) != address(0);
         uint256 taxBps = hasOuterOwner ? dismantleOwnerTaxBps : 0;
 
-        ownerTaxFuel = (grossFuel * taxBps) / BPS_DENOMINATOR;
+        ownerTaxFuel = (grossFuel > 0 && taxBps > 0) ? (grossFuel * taxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
         playerFuel = grossFuel - ownerTaxFuel;
         playerSilicon = grossSil - (grossSil * taxBps) / BPS_DENOMINATOR;
         playerHexSteel = grossHex - (grossHex * taxBps) / BPS_DENOMINATOR;
@@ -402,12 +405,36 @@ contract Shipyard is Ownable {
         return proShipyards[planetId].operator;
     }
 
+    uint64 public constant ADMIN_TAX_TIMELOCK = 24 hours;
+    uint256 public pendingShipTradeTaxBps;
+    uint64 public pendingShipTradeTaxEffectiveAt;
+    bool public hasPendingShipTradeTax;
+
+    error NoPendingTaxChange();
+    error TaxTimelockNotElapsed(uint64 effectiveAt);
+
+    event ShipTradeTaxScheduled(uint256 nextTaxBps, uint64 effectiveAt);
+
+    /// @notice S-16: Admin ship trade tax change requires a 24h timelock before applyShipTradeTaxBps().
     function setShipTradeTaxBps(uint256 newTaxBps) external onlyOwner {
         if (newTaxBps < MIN_SHIP_TRADE_TAX_BPS || newTaxBps > MAX_SHIP_TRADE_TAX_BPS) {
             revert InvalidShipTradeTaxBps(newTaxBps);
         }
-        shipTradeTaxBps = newTaxBps;
-        emit ShipTradeTaxUpdated(newTaxBps);
+        uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
+        pendingShipTradeTaxBps = newTaxBps;
+        pendingShipTradeTaxEffectiveAt = effectiveAt;
+        hasPendingShipTradeTax = true;
+        emit ShipTradeTaxScheduled(newTaxBps, effectiveAt);
+    }
+
+    function applyShipTradeTaxBps() external onlyOwner {
+        if (!hasPendingShipTradeTax) revert NoPendingTaxChange();
+        if (block.timestamp < pendingShipTradeTaxEffectiveAt) {
+            revert TaxTimelockNotElapsed(pendingShipTradeTaxEffectiveAt);
+        }
+        shipTradeTaxBps = pendingShipTradeTaxBps;
+        hasPendingShipTradeTax = false;
+        emit ShipTradeTaxUpdated(shipTradeTaxBps);
     }
 
     function setProShipyardDiscountBps(uint256 newDiscountBps) external onlyOwner {
@@ -636,6 +663,22 @@ contract Shipyard is Ownable {
         emit ShipListingCancelled(listingId);
     }
 
+    /// @notice S-16 Zombie Listing Cleanup (廢棄單退回): permanently invalidates a stale ship listing
+    ///         (seller changed, fleet undocked from listing planet, or unit removed) with zero resurrection path.
+    function pruneShipListing(uint256 listingId) external {
+        ShipListing storage l = shipListings[listingId];
+        if (!l.active) revert ListingNotActive(listingId);
+
+        IFleetState.FleetInfo memory sellerInfo = fleetState.getFleetInfo(l.sellerFleetId);
+        (bool found,) = fleetRoster.findShipIndexByUnitId(l.sellerFleetId, l.unitId);
+        bool stillValid = sellerInfo.owner == l.seller && sellerInfo.dockedPlanetId == l.planetId && found;
+        if (stillValid) revert ShipListingStillValid(listingId);
+
+        l.active = false;
+        fleetRoster.setShipUnitListed(l.sellerFleetId, l.unitId, false);
+        emit ShipListingPruned(listingId, l.unitId, msg.sender);
+    }
+
     /// @notice S-11g/S-15a: Buys a listed ship with universal low tax (2%-5%, NEVER 70% even on main planet).
     ///         Resolves ship by unique `unitId`, unlocks listing flag, and transfers `repairCount` metadata with unit.
     function buyListedShip(uint256 listingId, uint256 buyerFleetId)
@@ -645,6 +688,12 @@ contract Shipyard is Ownable {
         if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
         ShipListing storage l = shipListings[listingId];
         if (!l.active) revert ListingNotActive(listingId);
+
+        IFleetState.FleetInfo memory sellerInfo = fleetState.getFleetInfo(l.sellerFleetId);
+        if (sellerInfo.owner != l.seller) revert NotListingSeller(listingId);
+        if (sellerInfo.dockedPlanetId != l.planetId) {
+            revert SellerFleetNotAtListingPlanet(l.planetId, sellerInfo.dockedPlanetId);
+        }
 
         IFleetState.FleetInfo memory buyerInfo = fleetState.getFleetInfo(buyerFleetId);
         if (buyerInfo.owner != msg.sender) revert UnauthorizedFleetOwner(buyerFleetId);
@@ -658,7 +707,7 @@ contract Shipyard is Ownable {
         l.active = false;
         fleetRoster.setShipUnitListed(l.sellerFleetId, l.unitId, false);
 
-        taxBurned = (l.priceFuel * shipTradeTaxBps) / BPS_DENOMINATOR;
+        taxBurned = shipTradeTaxBps > 0 ? (l.priceFuel * shipTradeTaxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
         uint256 sellerProceeds = l.priceFuel - taxBurned;
 
         if (taxBurned > 0) fuelToken.burnFrom(msg.sender, taxBurned);

@@ -495,6 +495,34 @@ contract PlanetDocking is Ownable {
         return _dockingStatus[fleetId];
     }
 
+    /// @notice S-16 Docking Expiry (停泊期限) view for UI countdown & eviction eligibility.
+    function getDockingExpiryInfo(uint256 fleetId)
+        external
+        view
+        returns (bool isDocked, uint64 paidUntilTimestamp, bool isExpired, uint256 remainingSeconds)
+    {
+        DockingStatus memory st = _dockingStatus[fleetId];
+        isDocked = st.isDocked;
+        paidUntilTimestamp = st.paidUntilTimestamp;
+        if (!isDocked) return (false, paidUntilTimestamp, false, 0);
+        if (paidUntilTimestamp != 0 && block.timestamp > paidUntilTimestamp) {
+            return (true, paidUntilTimestamp, true, 0);
+        }
+        if (paidUntilTimestamp != 0 && paidUntilTimestamp > block.timestamp) {
+            return (true, paidUntilTimestamp, false, uint256(paidUntilTimestamp) - block.timestamp);
+        }
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        uint256 idleAge = idleEvictionAge();
+        bool idleExp = block.timestamp > info.lastActionAt && (block.timestamp - info.lastActionAt) > idleAge;
+        return (true, 0, idleExp, 0);
+    }
+
+    /// @notice S-16 Permissionless Docking Eviction (停泊期限): evicts an expired or idle-zombie fleet
+    ///         to the orbital safe zone (24h immunity) even when berths are not full.
+    function evictExpiredFleet(uint256 planetId, uint256 candidateId) external {
+        _evictToOrbitalSafeZone(planetId, candidateId);
+    }
+
     /// @notice R-06 observable view: returns Remote Recall Plan 1 order & pending-merge staging status.
     function getRemoteRecallOrder(uint256 fleetId) external view returns (RemoteRecallOrder memory) {
         return _remoteRecalls[fleetId];
@@ -650,6 +678,9 @@ contract PlanetDocking is Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         if (info.dockedPlanetId == 0) revert FleetNotDocked(fleetId);
+        if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(info.dockedPlanetId, msg.sender)) {
+            revert BlacklistedByPlanet(info.dockedPlanetId, msg.sender);
+        }
         if (info.state != IFleetState.FleetState.IdleExposed) {
             revert IFleetState.InvalidStateTransition(fleetId, info.state, IFleetState.FleetState.IdleExposed);
         }
@@ -751,9 +782,9 @@ contract PlanetDocking is Ownable {
         if (amount > 0) {
             if (address(facilityRegistry) != address(0)) {
                 uint256 gross = facilityRegistry.consumeVeinReserve(s.planetId, resourceId, amount);
-                uint256 sysTax = (gross * SYSTEM_TAX_BPS) / BPS_DENOMINATOR;
+                uint256 sysTax = (gross * SYSTEM_TAX_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
                 uint256 ownerTaxBps = fleetLockedMiningTaxBps[fleetId];
-                uint256 ownerTax = (gross * ownerTaxBps) / BPS_DENOMINATOR;
+                uint256 ownerTax = ownerTaxBps > 0 ? (gross * ownerTaxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
                 if (sysTax + ownerTax > gross) {
                     ownerTax = gross - sysTax;
                 }
@@ -804,6 +835,9 @@ contract PlanetDocking is Ownable {
         if (_remoteRecalls[fleetId].active) revert RemoteRecallAlreadyActive(fleetId);
         if (!isPublicPlanet[originPlanetId] || !isPublicPlanet[destPlanetId]) {
             revert RemoteRecallRequiresPublicPlanet(originPlanetId, destPlanetId);
+        }
+        if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(destPlanetId, msg.sender)) {
+            revert BlacklistedByPlanet(destPlanetId, msg.sender);
         }
 
         uint256 dist = dx + dy + dz;
@@ -998,6 +1032,13 @@ contract PlanetDocking is Ownable {
         uint64 targetImmune = uint64(block.timestamp + ORBITAL_SAFE_IMMUNITY);
         uint64 finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
         fleetState.setImmunity(candidateId, finalImmune);
+
+        // S-16: Record rolling dock accumulation & undock timestamp on eviction (non-reverting)
+        RollingDockWindow storage rw = _rollingWindows[candidateId];
+        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
+            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
+        }
+        rw.lastUndockAt = uint64(block.timestamp);
 
         st.planetId = 0;
         st.isDocked = false;

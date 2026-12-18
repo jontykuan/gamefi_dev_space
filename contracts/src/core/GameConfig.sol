@@ -16,7 +16,6 @@ contract GameConfig is Ownable {
         uint256 halfLifeBlocks;
         uint256 commRadius;
         uint256[4] dailyQuotas;
-        uint256 fakeTradeCost;
         uint256 timeFactor;
         uint256 derelictIdleDays;
         uint256 extractorBaseRatePerHour;
@@ -49,7 +48,6 @@ contract GameConfig is Ownable {
             halfLifeBlocks: 604_800, // S-11a: compressed to 14 days (14-21d window at Base 2s/block)
             commRadius: 100,
             dailyQuotas: [uint256(0), 1_000, 5_000, 25_000],
-            fakeTradeCost: 10e18,
             timeFactor: 6, // 100 units * 6s = 600s (10 min)
             derelictIdleDays: 7, // Closed beta 7 days; mainnet 30 days via config update
             extractorBaseRatePerHour: 10
@@ -130,15 +128,58 @@ contract GameConfig is Ownable {
         emit GameConfigUpdated(msg.sender);
     }
 
+    uint64 public constant ADMIN_TAX_TIMELOCK = 24 hours;
+    uint256 public pendingMarketBaseTaxBps;
+    uint64 public pendingMarketBaseTaxEffectiveAt;
+    bool public hasPendingMarketBaseTax;
+
+    uint256 public pendingMainPlanetTradeTaxBps;
+    uint64 public pendingMainPlanetTradeTaxEffectiveAt;
+    bool public hasPendingMainPlanetTradeTax;
+
+    error NoPendingTaxChange();
+    error TaxTimelockNotElapsed(uint64 effectiveAt);
+
+    event MarketBaseTaxScheduled(uint256 nextBps, uint64 effectiveAt);
+    event MainPlanetTradeTaxScheduled(uint256 nextBps, uint64 effectiveAt);
+
+    /// @notice S-16: Admin market base tax change requires a 24h timelock before applyMarketBaseTaxBps().
     function setMarketBaseTaxBps(uint256 nextBps) external onlyOwner {
         require(nextBps <= 10_000, "invalid bps");
-        marketBaseTaxBps = nextBps;
+        uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
+        pendingMarketBaseTaxBps = nextBps;
+        pendingMarketBaseTaxEffectiveAt = effectiveAt;
+        hasPendingMarketBaseTax = true;
+        emit MarketBaseTaxScheduled(nextBps, effectiveAt);
+    }
+
+    function applyMarketBaseTaxBps() external onlyOwner {
+        if (!hasPendingMarketBaseTax) revert NoPendingTaxChange();
+        if (block.timestamp < pendingMarketBaseTaxEffectiveAt) {
+            revert TaxTimelockNotElapsed(pendingMarketBaseTaxEffectiveAt);
+        }
+        marketBaseTaxBps = pendingMarketBaseTaxBps;
+        hasPendingMarketBaseTax = false;
         emit GameConfigUpdated(msg.sender);
     }
 
+    /// @notice S-16: Admin main-planet trade tax change requires a 24h timelock before applyMainPlanetTradeTaxBps().
     function setMainPlanetTradeTaxBps(uint256 nextBps) external onlyOwner {
         require(nextBps <= 10_000, "invalid bps");
-        mainPlanetTradeTaxBps = nextBps;
+        uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
+        pendingMainPlanetTradeTaxBps = nextBps;
+        pendingMainPlanetTradeTaxEffectiveAt = effectiveAt;
+        hasPendingMainPlanetTradeTax = true;
+        emit MainPlanetTradeTaxScheduled(nextBps, effectiveAt);
+    }
+
+    function applyMainPlanetTradeTaxBps() external onlyOwner {
+        if (!hasPendingMainPlanetTradeTax) revert NoPendingTaxChange();
+        if (block.timestamp < pendingMainPlanetTradeTaxEffectiveAt) {
+            revert TaxTimelockNotElapsed(pendingMainPlanetTradeTaxEffectiveAt);
+        }
+        mainPlanetTradeTaxBps = pendingMainPlanetTradeTaxBps;
+        hasPendingMainPlanetTradeTax = false;
         emit GameConfigUpdated(msg.sender);
     }
 

@@ -13,6 +13,10 @@ import {ShipHullRegistry} from "../core/ShipHullRegistry.sol";
 ///         and v5.8 linear derelict decay (70% -> 0% over 10 days from `becameDerelictAt`, capped at 90% with hull bonus) (R-06).
 ///         - `FleetMarkedDerelict` emits ONLY `(fleetId, sectorId)` — never leaks exact coordinates or coordHash.
 ///         - Salvaging requires prior radar scan (`scanDerelict`) in the same sector before claiming cargo residual.
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 contract DerelictSalvage is Ownable {
     uint256 public constant SCAN_COST_FUEL = 10e18;
     uint256 public constant BPS_DENOMINATOR = 10_000;
@@ -91,6 +95,12 @@ contract DerelictSalvage is Ownable {
     ///         and strictly capped at 90% (`9000` bps).
     function getSalvageRatioBps(uint256 derelictFleetId, uint256 salvagerFleetId) public view returns (uint256) {
         uint64 markedAt = becameDerelictAt[derelictFleetId];
+        if (markedAt == 0) {
+            IFleetState.FleetInfo memory dInfo = fleetState.getFleetInfo(derelictFleetId);
+            if (dInfo.state == IFleetState.FleetState.Derelict && dInfo.lastActionAt > 0) {
+                markedAt = dInfo.lastActionAt;
+            }
+        }
         uint256 baseBps;
         if (markedAt == 0) {
             baseBps = DECAY_INITIAL_BPS;
@@ -114,6 +124,21 @@ contract DerelictSalvage is Ownable {
 
         uint256 effectiveBps = (baseBps * recoveryBps) / BPS_DENOMINATOR;
         return effectiveBps > SALVAGE_CAP_BPS ? SALVAGE_CAP_BPS : effectiveBps;
+    }
+
+    /// @notice S-16 Derelict Decay UI view: returns remaining salvageable percentage (0..70, for `廢棄飛船（尚餘 X%）`).
+    function getDerelictRemainingPercent(uint256 derelictFleetId) external view returns (uint256) {
+        uint64 markedAt = becameDerelictAt[derelictFleetId];
+        if (markedAt == 0) {
+            IFleetState.FleetInfo memory dInfo = fleetState.getFleetInfo(derelictFleetId);
+            if (dInfo.state != IFleetState.FleetState.Derelict) return 0;
+            markedAt = dInfo.lastActionAt;
+        }
+        if (markedAt == 0) return DECAY_INITIAL_BPS / 100;
+        uint256 elapsed = block.timestamp > markedAt ? block.timestamp - uint256(markedAt) : 0;
+        if (elapsed >= DECAY_DURATION) return 0;
+        uint256 baseBps = (DECAY_INITIAL_BPS * (DECAY_DURATION - elapsed)) / DECAY_DURATION;
+        return baseBps / 100;
     }
 
     /// @notice Permissionless lazy transition: marks a fleet `Derelict` once idle >= `GameConfig.derelictIdleDays`.
@@ -142,6 +167,7 @@ contract DerelictSalvage is Ownable {
         IFleetState.FleetInfo memory sInfo = fleetState.getFleetInfo(salvagerFleetId);
         if (sInfo.owner != msg.sender) revert UnauthorizedSalvager(salvagerFleetId);
         _requireActiveSalvager(salvagerFleetId, sInfo.state);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(salvagerFleetId);
 
         IFleetState.FleetInfo memory dInfo = fleetState.getFleetInfo(derelictFleetId);
         if (dInfo.state != IFleetState.FleetState.Derelict) {
@@ -170,6 +196,7 @@ contract DerelictSalvage is Ownable {
         IFleetState.FleetInfo memory sInfo = fleetState.getFleetInfo(salvagerFleetId);
         if (sInfo.owner != msg.sender) revert UnauthorizedSalvager(salvagerFleetId);
         _requireActiveSalvager(salvagerFleetId, sInfo.state);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(salvagerFleetId);
 
         IFleetState.FleetInfo memory dInfo = fleetState.getFleetInfo(derelictFleetId);
         if (dInfo.state != IFleetState.FleetState.Derelict) {

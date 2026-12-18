@@ -22,7 +22,9 @@
     "test:u07": "esbuild scripts/test-u07-stress.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u07-stress.mjs && node dist/test-u07-stress.mjs",
     "test:u08a": "esbuild scripts/test-u08a.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08a.mjs && node dist/test-u08a.mjs",
     "test:u08b": "esbuild scripts/test-u08b.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08b.mjs && node dist/test-u08b.mjs",
-    "test:u08c": "esbuild scripts/test-u08c.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08c.mjs && node dist/test-u08c.mjs"
+    "test:u08c": "esbuild scripts/test-u08c.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-u08c.mjs && node dist/test-u08c.mjs",
+    "check:narrative": "esbuild scripts/check-narrative-ci.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/check-narrative-ci.mjs && node dist/check-narrative-ci.mjs",
+    "test:s16": "esbuild scripts/test-s16.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s16.mjs && node dist/test-s16.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",

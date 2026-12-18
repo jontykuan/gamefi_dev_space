@@ -88,22 +88,4 @@ contract DeepSpaceTradeTest is Test {
         trade.settleTradeOffer(offerId);
     }
 
-    function test_G06b_FakeTradeBurns10FuelSetsPublicFlagAndEmitsEvent() public {
-        uint256 fAlice = fsm.createFleet(alice, 42, keccak256("a"));
-        assertFalse(trade.isFakeTrader(alice));
-        assertEq(trade.fakeTradeCount(alice), 0);
-
-        uint256 fuelBefore = fuel.balanceOf(alice);
-        vm.startPrank(alice);
-        fuel.approve(address(trade), 10e18);
-
-        vm.expectEmit(true, true, true, true, address(trade));
-        emit DeepSpaceTrade.FakeTradeExecuted(alice, fAlice, 42, 10e18);
-        trade.executeFakeTrade(fAlice);
-        vm.stopPrank();
-
-        assertEq(fuelBefore - fuel.balanceOf(alice), 10e18);
-        assertTrue(trade.isFakeTrader(alice));
-        assertEq(trade.fakeTradeCount(alice), 1);
-    }
 }

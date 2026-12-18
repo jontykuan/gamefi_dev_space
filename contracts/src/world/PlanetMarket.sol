@@ -55,12 +55,14 @@ contract PlanetMarket is Ownable {
 
     mapping(uint256 => PlanetListing) public listings;
     mapping(uint256 => uint256) public activeListingByPlanet;
+    mapping(uint256 => uint256) public listingVisibilityEpoch;
 
     error InvalidPrice();
     error MainPlanetNotListable(uint256 planetId);
     error NotPlanetOwner(uint256 planetId, address caller);
     error MarketNotApproved(uint256 planetId, address owner);
     error PlanetNotPublic(uint256 planetId);
+    error ListingVisibilityEpochStale(uint256 listingId);
     error PlanetAlreadyListed(uint256 planetId, uint256 existingListingId);
     error ListingNotActive(uint256 listingId);
     error UnauthorizedSeller(uint256 listingId);
@@ -97,10 +99,34 @@ contract PlanetMarket is Ownable {
         shipyard = IProShipyardLevel(_shipyard);
     }
 
+    uint64 public constant ADMIN_TAX_TIMELOCK = 24 hours;
+    uint256 public pendingTradeTaxBps;
+    uint64 public pendingTradeTaxEffectiveAt;
+    bool public hasPendingTradeTax;
+
+    error NoPendingTaxChange();
+    error TaxTimelockNotElapsed(uint64 effectiveAt);
+
+    event PlanetMarketTaxScheduled(uint256 nextTaxBps, uint64 effectiveAt);
+
+    /// @notice S-16: Admin planet market tax change requires a 24h timelock before applyTradeTaxBps().
     function setTradeTaxBps(uint256 newTaxBps) external onlyOwner {
         if (newTaxBps > MAX_TAX_BPS) revert TaxTooHigh(newTaxBps);
-        tradeTaxBps = newTaxBps;
-        emit PlanetMarketTaxUpdated(newTaxBps);
+        uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
+        pendingTradeTaxBps = newTaxBps;
+        pendingTradeTaxEffectiveAt = effectiveAt;
+        hasPendingTradeTax = true;
+        emit PlanetMarketTaxScheduled(newTaxBps, effectiveAt);
+    }
+
+    function applyTradeTaxBps() external onlyOwner {
+        if (!hasPendingTradeTax) revert NoPendingTaxChange();
+        if (block.timestamp < pendingTradeTaxEffectiveAt) {
+            revert TaxTimelockNotElapsed(pendingTradeTaxEffectiveAt);
+        }
+        tradeTaxBps = pendingTradeTaxBps;
+        hasPendingTradeTax = false;
+        emit PlanetMarketTaxUpdated(tradeTaxBps);
     }
 
     function setMainPlanetId(uint256 newMainPlanetId) external onlyOwner {
@@ -130,6 +156,7 @@ contract PlanetMarket is Ownable {
         if (planets.ownerOf(l.planetId) != l.seller) return false;
         if (!isApprovedForMarket(l.planetId, l.seller)) return false;
         if (!infra.isPlanetCoordsPublic(l.planetId)) return false;
+        if (infra.visibilityEpoch(l.planetId) != listingVisibilityEpoch[listingId]) return false;
         return true;
     }
 
@@ -149,7 +176,7 @@ contract PlanetMarket is Ownable {
         if (existingId != 0) {
             PlanetListing storage oldL = listings[existingId];
             if (oldL.active) {
-                bool oldZombie = oldL.seller != currentOwner || !isApprovedForMarket(planetId, oldL.seller);
+                bool oldZombie = oldL.seller != currentOwner || !isApprovedForMarket(planetId, oldL.seller) || infra.visibilityEpoch(planetId) != listingVisibilityEpoch[existingId];
                 if (!oldZombie) {
                     revert PlanetAlreadyListed(planetId, existingId);
                 }
@@ -168,6 +195,7 @@ contract PlanetMarket is Ownable {
             active: true
         });
         activeListingByPlanet[planetId] = listingId;
+        listingVisibilityEpoch[listingId] = infra.visibilityEpoch(planetId);
 
         emit PlanetListed(listingId, planetId, msg.sender, priceFuel);
     }
@@ -194,6 +222,7 @@ contract PlanetMarket is Ownable {
         if (currentOwner != seller) revert SellerNoLongerOwner(planetId, seller, currentOwner);
         if (!isApprovedForMarket(planetId, seller)) revert MarketNotApproved(planetId, seller);
         if (!infra.isPlanetCoordsPublic(planetId)) revert PlanetNotPublic(planetId);
+        if (infra.visibilityEpoch(planetId) != listingVisibilityEpoch[listingId]) revert ListingVisibilityEpochStale(listingId);
 
         uint8 actualShipyardLv = getPlanetShipyardLevel(planetId);
         if (actualShipyardLv < minShipyardLevel) {
@@ -211,7 +240,7 @@ contract PlanetMarket is Ownable {
             activeListingByPlanet[planetId] = 0;
         }
 
-        uint256 tax = (price * tradeTaxBps) / BPS_DENOM;
+        uint256 tax = tradeTaxBps > 0 ? (price * tradeTaxBps + BPS_DENOM - 1) / BPS_DENOM : 0;
         uint256 net = price - tax;
 
         if (tax > 0) {

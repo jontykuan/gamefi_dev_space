@@ -1,3 +1,4 @@
+import { t } from "../s16/strings.js";
 // U-01: Deterministic EIP-712 Salt Derivation (fixed domain + anti-phishing warning)
 //       + Encrypted Deep-Space Coordinate Snapshot Base64 Copy/Paste Escape Hatch.
 //
@@ -16,8 +17,7 @@ export const EIP712_SALT_DOMAIN_NAME = "Project Aether Salt Derivation";
 export const EIP712_SALT_DOMAIN_VERSION = "1";
 export const EIP712_ZERO_VERIFYING_CONTRACT = "0x0000000000000000000000000000000000000000" as const;
 
-export const EIP712_PHISHING_WARNING_ZH =
-  "【防釣魚警語】此 EIP-712 簽名僅用於在 Project Aether 本地派生艦隊 salt，絕不消耗任何資產或授權代幣轉移；請確認網域無誤後再簽署。";
+export const EIP712_PHISHING_WARNING_ZH = t("error.eip712PhishingWarning");
 
 export const EIP712_SALT_BOUNDARY_NOTICE_ZH =
   "【邊界提醒】EIP-712 僅救回 salt，無法救回深空私密座標 (x, y, z)。更換裝置前請先將艦隊停泊於主星或公開星球，或複製「加密座標快照 Base64」逃生口備份。";

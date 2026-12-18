@@ -146,9 +146,9 @@ contract S09e_MasterChefAndSlotsTest is Test {
         vm.prank(sniper);
         uint256 sniperNet = docking.claimDockedHarvest(fSniper);
 
-        // 5% system tax: 39 - 1 = 38; 13 - 0 = 13; sniper = 0
-        assertEq(aliceNet, 37); // S-11c: 5% sys tax (1) + 5% default owner tax (1)
-        assertEq(bobNet, 13);
+        // S-16 ceil tri-split settlement: 39 - ceil(5%=2) - ceil(5%=2) = 35; 13 - 1 - 1 = 11
+        assertEq(aliceNet, 35);
+        assertEq(bobNet, 11);
         assertEq(sniperNet, 0);
 
         // Owner priority accumulated 14 + 14 = 28
@@ -157,7 +157,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         vm.prank(planetOwner);
         uint256 ownerClaimed = docking.claimOwnerPriorityYield(planetId);
         assertEq(ownerClaimed, 28);
-        assertEq(tokens.balanceOf(planetOwner, 1), 29); // S-11c: 28 priority + 1 owner tax
+        assertEq(tokens.balanceOf(planetOwner, 1), 31); // S-11c: 28 priority + 1 owner tax
     }
 
     function test_S09e_OwnerPriorityShareAdjustableDownwardOnly() public {

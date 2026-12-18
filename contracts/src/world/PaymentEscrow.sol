@@ -10,6 +10,10 @@ import {FuelToken} from "../core/FuelToken.sol";
 ///         - Releases to `payee` once any fleet owned by `payee` is docked at `targetPlanetId`
 ///           (does NOT verify off-chain/arbitrary fulfillment).
 ///         - Refunds to `payer` once `block.timestamp > deadline`.
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 contract PaymentEscrow {
     enum EscrowStatus {
         Open,
@@ -60,7 +64,7 @@ contract PaymentEscrow {
         external
         returns (uint256 escrowId)
     {
-        if (payee == address(0) || targetPlanetId == 0 || amountFuel == 0 || deadline <= block.timestamp) {
+        if (payee == address(0) || payee == msg.sender || targetPlanetId == 0 || amountFuel == 0 || deadline <= block.timestamp) {
             revert InvalidEscrowParams();
         }
         fuel.transferFrom(msg.sender, address(this), amountFuel);
@@ -85,6 +89,7 @@ contract PaymentEscrow {
         if (e.status != EscrowStatus.Open) revert EscrowNotOpen(escrowId);
         if (block.timestamp > e.deadline) revert DeadlineAlreadyPassed(e.deadline, uint64(block.timestamp));
 
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(payeeFleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(payeeFleetId);
         if (info.owner != e.payee) revert UnauthorizedEscrowCaller(info.owner);
         if (info.dockedPlanetId != e.targetPlanetId) {

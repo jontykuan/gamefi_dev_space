@@ -169,7 +169,7 @@ contract BoundLedgerAndResourcesTest is Test {
         assertEq(tokens.balanceOf(alice, 1), 35);
     }
 
-    function testS01_BoundForbiddenTransferOrderFakeTradeGovernanceTreasury() public {
+    function testS01_BoundForbiddenTransferOrderTreasury() public {
         vm.prank(alice);
         pioneer.claimStarterPack(); // 100e18 bound FUEL, 0 unbound
         ledger.creditBound(alice, 1, 50); // 50 bound Silicon Iron, 0 unbound
@@ -185,9 +185,6 @@ contract BoundLedgerAndResourcesTest is Test {
             abi.encodeWithSelector(CargoLedger.BoundAssetForbiddenForAction.selector, alice, 0, "TREASURY_DEPOSIT")
         );
         ledger.depositBoundToTreasury(0, 10e18);
-
-        // 3. Governance threshold excludes bound FUEL
-        assertEq(ledger.getGovernanceEligibleBalance(alice), 0);
 
         // 4. Orderbook placeOrder (R-08): listing fee can use bound FUEL; bound resource order reverts on outer planet
         //    or at main planet when mainPlanetTradeEnabled is turned off
@@ -210,13 +207,6 @@ contract BoundLedgerAndResourcesTest is Test {
         market.placeOrder(p1, 1, 10, 1e18, uint64(block.number + 100));
         vm.stopPrank();
 
-        // 5. Fake trade with only bound FUEL reverts BoundAssetForbiddenForFakeTrade
-        vm.prank(alice);
-        fuel.transfer(bob, 20e18); // drain unbound FUEL back to 0
-        uint256 fAlice = fsm.createFleet(alice, 1, bytes32(uint256(1)));
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(DeepSpaceTrade.BoundAssetForbiddenForFakeTrade.selector, alice));
-        deepSpaceTrade.executeFakeTrade(fAlice);
     }
 
     function testS01_BoundExcludedFromLootSnapshotAndDerelictSalvagePool() public {

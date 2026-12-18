@@ -49,6 +49,7 @@ contract ShipModuleManager is Ownable {
         uint256 beaconPlanetId;
         address beaconOwner;
         uint64 impoundedAt;
+        uint16 lockedEmergencyDockTaxBps;
     }
 
     IFleetState public immutable fleetState;
@@ -63,6 +64,9 @@ contract ShipModuleManager is Ownable {
 
     uint16 public towBalanceMultiplierBps = 14_000; // 1.4x default (within 1.3x-1.5x)
     uint16 public beaconShareBps = 2_500; // 25% default (within 20%-30%)
+    // S-16: Planet-owner customizable Emergency Docking Tax (緊急停泊稅, 0..MAX_BEACON_SHARE_BPS)
+    mapping(uint256 => uint16) public planetEmergencyDockTaxBps;
+    mapping(uint256 => bool) public planetEmergencyDockTaxCustom;
 
     // fleetId => installed slot count
     mapping(uint256 => uint8) public usedModuleSlots;
@@ -96,6 +100,7 @@ contract ShipModuleManager is Ownable {
     error InvalidOriginCoordHash(uint256 fleetId);
     error InvalidMultiplierBps(uint16 bps);
     error InvalidBeaconShareBps(uint16 bps);
+    error OnlyPlanetOwner(address caller, uint256 planetId);
 
     event ModuleInstalled(uint256 indexed fleetId, uint8 indexed moduleType, uint8 usedSlots, uint8 maxSlots);
     event ModuleUninstalled(uint256 indexed fleetId, uint8 indexed moduleType, uint8 usedSlots);
@@ -118,6 +123,7 @@ contract ShipModuleManager is Ownable {
         uint256 beaconSharePaid
     );
     event FleetAbandonedNoRefund(uint256 indexed fleetId, address indexed owner, bool forfeitedTowCharge);
+    event PlanetEmergencyDockTaxUpdated(uint256 indexed planetId, uint16 taxBps);
 
     constructor(
         address _fleetState,
@@ -163,6 +169,27 @@ contract ShipModuleManager is Ownable {
     function setBeaconShareBps(uint16 bps) external onlyOwner {
         if (bps < MIN_BEACON_SHARE_BPS || bps > MAX_BEACON_SHARE_BPS) revert InvalidBeaconShareBps(bps);
         beaconShareBps = bps;
+    }
+
+    /// @notice S-16: Planet owner customizes Emergency Docking Tax (緊急停泊稅, 0..3000 bps = 0%-30%).
+    function setPlanetEmergencyDockTaxBps(uint256 planetId, uint16 bps) external {
+        bool authorized = msg.sender == owner();
+        if (!authorized && address(planets) != address(0)) {
+            authorized = planets.ownerOf(planetId) == msg.sender;
+        }
+        if (!authorized) revert OnlyPlanetOwner(msg.sender, planetId);
+        if (bps > MAX_BEACON_SHARE_BPS) revert InvalidBeaconShareBps(bps);
+        planetEmergencyDockTaxBps[planetId] = bps;
+        planetEmergencyDockTaxCustom[planetId] = true;
+        emit PlanetEmergencyDockTaxUpdated(planetId, bps);
+    }
+
+    /// @notice S-16: Active Emergency Docking Tax (緊急停泊稅) for `planetId` (defaults to global `beaconShareBps`).
+    function getPlanetEmergencyDockTaxBps(uint256 planetId) public view returns (uint16) {
+        if (planetEmergencyDockTaxCustom[planetId]) {
+            return planetEmergencyDockTaxBps[planetId];
+        }
+        return beaconShareBps;
     }
 
     function setPlanetCoord(uint256 planetId, int32 x, int32 y, int32 z, uint32 sectorId, bytes32 coordHash)
@@ -380,7 +407,8 @@ contract ShipModuleManager is Ownable {
             hexSteelDue: hexSteelDue,
             beaconPlanetId: beaconPlanetId,
             beaconOwner: beaconOwner,
-            impoundedAt: uint64(block.timestamp)
+            impoundedAt: uint64(block.timestamp),
+            lockedEmergencyDockTaxBps: beaconPlanetId != 0 ? getPlanetEmergencyDockTaxBps(beaconPlanetId) : 0
         });
         ownerImpoundedCount[msg.sender] += 1;
 
@@ -400,7 +428,9 @@ contract ShipModuleManager is Ownable {
 
         if (rec.fuelDue > 0) {
             if (rec.beaconOwner != address(0) && rec.beaconOwner != msg.sender) {
-                beaconSharePaid = (rec.fuelDue * uint256(beaconShareBps)) / BPS_DENOMINATOR;
+                uint256 taxBps = uint256(rec.lockedEmergencyDockTaxBps);
+                beaconSharePaid = taxBps > 0 ? (rec.fuelDue * taxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
+                if (beaconSharePaid > rec.fuelDue) beaconSharePaid = rec.fuelDue;
                 uint256 burnPortion = rec.fuelDue - beaconSharePaid;
                 if (beaconSharePaid > 0) {
                     fuelToken.transferFrom(msg.sender, rec.beaconOwner, beaconSharePaid);

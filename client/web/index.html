@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Project Aether｜艦橋主控台</title>
+  <title data-i18n="app.title">最後錨點 Lastmoor｜艦橋主控台</title>
   <link rel="stylesheet" href="./styles/aether-shell.css" />
   <style>
     body { overflow-y: auto; height: auto; min-height: 100dvh; padding: 0; }
@@ -61,7 +61,7 @@
 <body>
   <header class="u08-topbar">
     <div class="u08-brand">
-      <h1 class="pixel-shell">PROJECT AETHER</h1>
+      <h1 class="pixel-shell" data-i18n="app.brand">最後錨點 Lastmoor</h1>
       <span id="netBadge" class="badge active">自動載入 deployments.json...</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
@@ -311,14 +311,14 @@
     <section id="tab-industry" class="u08-panel">
       <div class="grid">
         <div class="card" id="cardCoordVisibility">
-          <h3>星球座標公開切換（公開商港 ↔ 隱密基地）</h3>
+          <h3 data-i18n="ui.planet.visibilityTitle">星球座標公開切換（公開星球 ↔ 隱藏星球）</h3>
           <div class="row">
             <div><label>目標星球 Planet ID</label><input id="indPlanetId" type="number" value="2" /></div>
             <div>
               <label>目標模式</label>
               <select id="indTargetPublic">
-                <option value="true">公開商港（開放停泊／Orderbook／PlanetMarket）</option>
-                <option value="false">隱密基地（自留座標／不列入公開市場）</option>
+                <option value="true" data-i18n="ui.planet.visibilityPublicOpt">公開星球（開放停泊／區域訂單簿／星球市場）</option>
+                <option value="false" data-i18n="ui.planet.visibilityHiddenOpt">隱藏星球（自留座標／不列入公開市場）</option>
               </select>
             </div>
           </div>
@@ -360,7 +360,7 @@
         </div>
 
         <div class="card" id="cardDismantleMothball">
-          <h3>拆船回收（&lt;65% 防套利上限）&amp; 封存船庫（24h 鎖定）</h3>
+          <h3 data-i18n="ui.shipyard.dismantleAndMothballTitle">拆船回收（&lt;65% 防套利上限）&amp; 停機封存（24h 鎖定）</h3>
           <div class="sub-panel">
             <div class="sub-panel-title"><span>船廠拆解回收（礦物 10% 銷毀 + $FUEL 拆船稅歸星主）</span></div>
             <div class="row">
@@ -372,7 +372,7 @@
           </div>
 
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>封存船庫（免累進維護費・最少鎖定 24 小時）</span></div>
+            <div class="sub-panel-title"><span data-i18n="ui.shipyard.mothballSubtitle">停機封存（免累進維護費・最少鎖定 24 小時）</span></div>
             <div class="row">
               <div><label>封存艦隊 ID</label><input id="mothballFleetId" type="number" value="1" /></div>
             </div>
@@ -457,7 +457,7 @@
         </div>
 
         <div class="card" id="cardPlanetMarket">
-          <h3>PlanetMarket 非託管星球市場（限公開商港・2% $FUEL 燃燒）</h3>
+          <h3 data-i18n="ui.market.planetMarketTitle">星球市場非託管掛單（限公開星球・2% FUEL 燃燒）</h3>
           <div class="row">
             <div><label>星球 Planet ID</label><input id="pmPlanetId" type="number" value="2" /></div>
             <div><label>掛單售價 ($FUEL)</label><input id="pmPriceFuel" value="500" /></div>
@@ -477,25 +477,25 @@
             <div><button id="btnCancelPlanetListing" type="button" class="btn-warn">撤單（cancelPlanetListing）</button></div>
             <div><button id="btnPrunePlanetListing" type="button">清理殭屍單（pruneListing）</button></div>
           </div>
-          <pre id="planetMarketLog">非託管掛單（ownerOf 不變）；主星與隱密星球禁止掛單。</pre>
+          <pre id="planetMarketLog" data-i18n="ui.market.planetMarketReady">非託管掛單（所有權不變）；寂靜港主星與隱藏星球禁止掛單，失效單可執行廢棄單退回。</pre>
         </div>
 
         <div class="card" id="cardDeedMarket">
-          <h3>PlanetDeed 二級市場（2% $FUEL 燃燒）</h3>
+          <h3 data-i18n="ui.market.charterMarketTitle">星球開發特許狀二級市場（2% FUEL 燃燒）</h3>
           <div class="row">
-            <div><label>Deed Token ID</label><input id="deedTokenId" type="number" value="1" /></div>
+            <div><label data-i18n="ui.market.charterTokenLabel">星球開發特許狀編號</label><input id="deedTokenId" type="number" value="1" /></div>
             <div><label>掛單售價 ($FUEL)</label><input id="deedPriceFuel" value="1000" /></div>
           </div>
-          <button id="btnListDeed" type="button">核准並掛單 Deed（approve → listDeed）</button>
+          <button id="btnListDeed" type="button" data-i18n="ui.market.charterListBtn">核准並掛單星球開發特許狀</button>
           <div class="row">
             <div><label>Listing ID</label><input id="deedListingId" type="number" value="1" /></div>
           </div>
           <div class="row">
             <button id="btnGetDeedListing" type="button">查詢掛單</button>
-            <button id="btnBuyDeed" type="button" class="btn-ok">吃單買入（buyDeed）</button>
-            <button id="btnCancelDeed" type="button" class="btn-warn">撤銷掛單（cancelListing）</button>
+            <button id="btnBuyDeed" type="button" class="btn-ok" data-i18n="ui.market.charterBuyBtn">吃單買入</button>
+            <button id="btnCancelDeed" type="button" class="btn-warn" data-i18n="ui.market.charterCancelBtn">撤銷掛單</button>
           </div>
-          <pre id="deedMarketLog">Deed 二級市場待命。</pre>
+          <pre id="deedMarketLog" data-i18n="ui.market.charterReady">星球開發特許狀二級市場待命。</pre>
         </div>
 
         <div class="card" id="cardEscrow">
@@ -594,7 +594,7 @@
           </div>
           <button id="btnSyncGameLens" type="button" class="btn-ok">一鍵同步 GameLens 面板</button>
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>Deed 市場估值</span><button id="btnLensDeedVal" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button></div>
+            <div class="sub-panel-title"><span data-i18n="ui.market.charterValTitle">星球開發特許狀市場估值</span><button id="btnLensDeedVal" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">更新</button></div>
             <pre id="lensDeedValLog">待查詢...</pre>
           </div>
           <div class="sub-panel">

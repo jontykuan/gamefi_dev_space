@@ -6,13 +6,13 @@ import {IFleetState} from "../interfaces/IFleetState.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
 import {FuelToken} from "../core/FuelToken.sol";
 import {GameConfig} from "../core/GameConfig.sol";
-import {CargoLedger} from "../core/CargoLedger.sol";
+interface IFleetStateLockGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
 
 /// @title DeepSpaceTrade
-/// @notice Live same-sector P2P cargo trading & fake-trade signaling (G-06b, PRD v5.7.2).
-///         - Both fleets MUST be non-InTransit and share the exact same live Storage `sectorId` at settlement.
-///         - Fake trade burns `GameConfig.fakeTradeCost` (default 10 FUEL), sets `isFakeTrader[msg.sender] = true`,
-///           and emits `FakeTradeExecuted`.
+/// @notice Live same-sector P2P cargo trading (G-06b, S-16).
+///         - Both fleets MUST be active, unlocked, non-InTransit, and share the exact same live Storage `sectorId` at settlement.
 contract DeepSpaceTrade is Ownable {
     struct TradeOffer {
         address seller;
@@ -35,8 +35,6 @@ contract DeepSpaceTrade is Ownable {
     /// @notice S-09c: Main Planet sector (default 0) forbids deep-space P2P trades.
     uint32 public mainPlanetSectorId = 0;
     mapping(uint256 => TradeOffer) public offers;
-    mapping(address => bool) public isFakeTrader;
-    mapping(address => uint256) public fakeTradeCount;
 
     error UnauthorizedFleetOwner(uint256 fleetId);
     error InvalidTradeParams();
@@ -45,7 +43,6 @@ contract DeepSpaceTrade is Ownable {
     error FleetStateCannotTrade(uint256 fleetId, IFleetState.FleetState currentState);
     error SectorMismatchForTrade(uint32 sellerSector, uint32 buyerSector);
     error CargoLockedForTrade(uint256 fleetId);
-    error BoundAssetForbiddenForFakeTrade(address trader);
     error DeepSpaceTradeForbiddenInMainSector(uint32 sectorId);
 
     event DeepSpaceOfferCreated(
@@ -67,7 +64,6 @@ contract DeepSpaceTrade is Ownable {
         uint256 fuelPrice
     );
     event DeepSpaceOfferCancelled(uint256 indexed offerId);
-    event FakeTradeExecuted(address indexed trader, uint256 indexed fleetId, uint32 indexed sectorId, uint256 fuelCost);
 
     function setMainPlanetSectorId(uint32 _sectorId) external onlyOwner {
         mainPlanetSectorId = _sectorId;
@@ -154,31 +150,6 @@ contract DeepSpaceTrade is Ownable {
         emit DeepSpaceOfferCancelled(offerId);
     }
 
-    /// @notice Executes a public fake-trade signal: burns `GameConfig.fakeTradeCost` (10 FUEL),
-    ///         marks `isFakeTrader[msg.sender] = true`, and emits `FakeTradeExecuted`.
-    function executeFakeTrade(uint256 fleetId) external {
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
-        if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
-        _requireTradableState(fleetId, info.state);
-
-        uint256 cost = gameConfig.getConfig().fakeTradeCost;
-        if (cost > 0) {
-            if (
-                fuel.balanceOf(msg.sender) < cost
-                    && CargoLedger(address(cargoLedger)).getBoundBalance(msg.sender, 0) > 0
-            ) {
-                revert BoundAssetForbiddenForFakeTrade(msg.sender);
-            }
-            fuel.burnFrom(msg.sender, cost);
-        }
-
-        isFakeTrader[msg.sender] = true;
-        fakeTradeCount[msg.sender] += 1;
-        fleetState.touchAction(fleetId);
-
-        emit FakeTradeExecuted(msg.sender, fleetId, info.sectorId, cost);
-    }
-
     function _requireTradableSameSector(
         uint256 sellerFleetId,
         IFleetState.FleetInfo memory sInfo,
@@ -187,6 +158,8 @@ contract DeepSpaceTrade is Ownable {
     ) internal view {
         _requireTradableState(sellerFleetId, sInfo.state);
         _requireTradableState(buyerFleetId, bInfo.state);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(sellerFleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(buyerFleetId);
         if (sInfo.sectorId != bInfo.sectorId) {
             revert SectorMismatchForTrade(sInfo.sectorId, bInfo.sectorId);
         }
