@@ -218,6 +218,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
 
     function test_R06_OuterPlanetStakingABCapsSharedVeinZeroOverExtractAndTaxes() public {
         // Mint 4 outer planets (ID 1 Silicon, 500 reserves, maxScale 1)
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         uint256 p1 = planets.mintPlanet(planetOwner, 1, 1, 500, 1);
         uint256 p2 = planets.mintPlanet(planetOwner, 2, 1, 500, 1);
         uint256 p3 = planets.mintPlanet(planetOwner, 3, 1, 500, 1);

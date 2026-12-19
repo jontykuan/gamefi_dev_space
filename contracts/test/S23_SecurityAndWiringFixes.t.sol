@@ -106,7 +106,10 @@ contract S23_SecurityAndWiringFixesTest is Test {
         fuel.mint(bob, 300e18);
         vm.startPrank(bob);
         fuel.approve(address(fsm), type(uint256).max);
-        uint256 fBob = fsm.createFleetForSelf(mainSec + 1, keccak256("other_sector"));
+        vm.stopPrank();
+        vm.prank(deployer);
+        uint256 fBob = fsm.createFleet(bob, mainSec + 1, keccak256("other_sector"));
+        vm.startPrank(bob);
         vm.expectRevert(
             abi.encodeWithSelector(
                 PlanetDockingHarvestLib.FleetNotAtPlanetCoord.selector, fBob, uint256(1), keccak256("other_sector"), mainHash
@@ -174,7 +177,10 @@ contract S23_SecurityAndWiringFixesTest is Test {
         vm.startPrank(alice);
         fuel.approve(address(fsm), type(uint256).max);
         fuel.approve(address(exploration), type(uint256).max);
-        uint256 fid = fsm.createFleetForSelf(sec, ch);
+        vm.stopPrank();
+        vm.prank(deployer);
+        uint256 fid = fsm.createFleet(alice, sec, ch);
+        vm.startPrank(alice);
 
         (bytes32 chunkId,) = exploration.exploreChunk(fid, ch);
         (

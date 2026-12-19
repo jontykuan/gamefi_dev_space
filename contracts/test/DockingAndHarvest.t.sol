@@ -52,6 +52,7 @@ contract DockingAndHarvestTest is Test {
         tokens.setOperator(address(ledger), true);
         tokens.setOperator(address(extractor), true);
 
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         planetId = planets.mintPlanet(alice, 1, 3, 100_000, 2); // resourceId=3, maxScale=2
     }
 

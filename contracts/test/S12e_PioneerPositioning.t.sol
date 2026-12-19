@@ -61,6 +61,7 @@ contract S12e_PioneerPositioningTest is Test {
         docking.setFacilityRegistry(address(facilities));
         docking.setFleetRoster(address(roster));
 
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         planetId = planets.mintPlanet(makeAddr("owner"), 2, 1, 10_000, 2);
     }
 

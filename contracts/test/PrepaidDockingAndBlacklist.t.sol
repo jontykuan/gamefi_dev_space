@@ -80,6 +80,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
     function testS02_PrepaidDockingCapAntiFrontrunOwnerFreeAndExtend() public {
         assertEq(config.maxDockingFeePerHour(), 10e18);
 
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         uint256 p1 = planets.mintPlanet(bob, 1, 1, 50_000, 3);
         uint256 fAlice = fsm.createFleet(alice, 1, keccak256("fAlice"));
         uint256 fBob = fsm.createFleet(bob, 1, keccak256("fBob"));
@@ -142,6 +143,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
 
     function testS02_LazyEvictionExpiredPaidUntilMovesToOrbitalSafeZone() public {
         // Infra Lv.0 -> berthCap = 2
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         uint256 p1 = planets.mintPlanet(bob, 1, 1, 50_000, 2);
         uint256 f1 = fsm.createFleet(alice, 1, keccak256("f1"));
         uint256 f2 = fsm.createFleet(charlie, 1, keccak256("f2"));
@@ -185,6 +187,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
     }
 
     function testS02_BlacklistGrandfatheringAllFourBoundariesAndTransferReset() public {
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         uint256 p1 = planets.mintPlanet(bob, 1, 1, 50_000, 3);
         vm.prank(bob);
         infra.setInfraLevel(p1, 3);

@@ -294,6 +294,7 @@ contract DeployAether is Script {
         uint256 mainPlanetId = planets.mintPlanetWithCoordHash(planets.owner(), 0, mainSectorId, 1, 129_600, 3, mainCoordHash);
         require(planets.planetCoordHash(mainPlanetId) == mainCoordHash && mainCoordHash != bytes32(0), "mainPlanet coordHash not locked");
         pioneerShip.setSpawnLocation(mainSectorId, mainCoordHash);
+        fsm.setSpawnLocation(mainSectorId, mainCoordHash);
         shipModuleManager.setPlanetCoord(1, 0, 0, 0, mainSectorId, mainCoordHash);
         ledger.setDefaultHomePlanet(mainPlanetId, mainSectorId, mainCoordHash);
         deepSpaceTrade.setMainPlanetSectorId(mainSectorId);

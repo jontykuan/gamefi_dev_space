@@ -127,6 +127,7 @@ contract CombatIntegrationS06Test is Test {
     }
 
     function testS06_DispatchedOuterMinerCannotEngageCombat() public {
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         uint256 outerPlanet = planets.mintPlanet(planetOwner, 20, 1, 50_000, 1);
         uint256 fMiner = fsm.createFleet(alice, 20, keccak256("miner"));
         uint256 fTarget = fsm.createFleet(bob, 20, keccak256("target"));

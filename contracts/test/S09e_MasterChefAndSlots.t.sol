@@ -69,6 +69,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         docking.setFleetRoster(address(roster));
 
         // Mint planet: resourceId=1 (Silicon Iron), totalReserves=1000, maxScale=2 -> gross rate = 20/hr
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         planetId = planets.mintPlanet(planetOwner, 100, 1, 1_000, 2);
         // Upgrade planet infra to Lv.2 (15 berths) so multiple fleets can dock
         fuel.mint(planetOwner, 10_000e18);

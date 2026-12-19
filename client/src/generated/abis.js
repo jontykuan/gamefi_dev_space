@@ -17934,6 +17934,24 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
+    "name": "setSpawnLocation",
+    "inputs": [
+      {
+        "name": "_sectorId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "_coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "setStealthCoord",
     "inputs": [
       {
@@ -18006,6 +18024,32 @@ export const FLEET_STATE_MACHINE_ABI = [
         "name": "",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "spawnCoordHash",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "spawnSectorId",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "stateMutability": "view"

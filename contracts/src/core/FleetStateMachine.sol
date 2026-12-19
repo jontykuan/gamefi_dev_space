@@ -70,6 +70,9 @@ contract FleetStateMachine is IFleetState, Ownable {
     GameConfig public gameConfig;
     IMoveVerifier public moveVerifier;
     uint256 public fleetBuildFuelCost = DEFAULT_FLEET_BUILD_FUEL_COST;
+    // S-24: On-chain locked spawn location (Silent Harbor #1) for createFleetForSelf
+    uint32 public spawnSectorId;
+    bytes32 public spawnCoordHash;
     /// @notice S-09a: configurable move fuel per distance unit (default 0.1 FUEL = 1e17).
     uint256 public moveFuelPerUnit = FUEL_COST_PER_UNIT;
     /// @notice S-09a: configurable hover fuel per hour (default 1 FUEL = 1e18).
@@ -250,6 +253,12 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     /// @notice Player fleet-expansion entry point: burns `fleetBuildFuelCost` FUEL to create a new fleet
     ///         owned by `msg.sender` with no per-address fleet cap.
+    /// @notice S-24: Locks createFleetForSelf spawn point to Silent Harbor (#1) on-chain.
+    function setSpawnLocation(uint32 _sectorId, bytes32 _coordHash) external onlyOwner {
+        spawnSectorId = _sectorId;
+        spawnCoordHash = _coordHash;
+    }
+
     function createFleetForSelf(uint32 sectorId, bytes32 coordHash) external returns (uint256 fleetId) {
         if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
         uint256 buildCost = address(gameConfig) != address(0)
@@ -258,7 +267,10 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (buildCost > 0) {
             fuelToken.burnFrom(msg.sender, buildCost);
         }
-        fleetId = _createFleet(msg.sender, sectorId, coordHash);
+        // S-24: Ignore caller-supplied target coordinates once spawnCoordHash is locked on-chain
+        uint32 effSectorId = spawnCoordHash != bytes32(0) ? spawnSectorId : sectorId;
+        bytes32 effCoordHash = spawnCoordHash != bytes32(0) ? spawnCoordHash : coordHash;
+        fleetId = _createFleet(msg.sender, effSectorId, effCoordHash);
     }
 
     function createFleet(address fleetOwner, uint32 sectorId, bytes32 coordHash)

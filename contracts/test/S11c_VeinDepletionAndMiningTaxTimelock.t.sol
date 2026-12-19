@@ -56,6 +56,7 @@ contract S11c_VeinDepletionAndMiningTaxTimelockTest is Test {
         docking.setFacilityRegistry(address(facilities));
 
         // Planet with 1,000 initial Silicon reserve, scale 1
+        planets.mintPlanet(makeAddr("main_planet_placeholder"), 0, 1, 1_000_000, 3);
         planetId = planets.mintPlanet(planetOwner, 2, 1, 1_000, 1);
     }
 

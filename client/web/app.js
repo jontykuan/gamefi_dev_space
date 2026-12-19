@@ -394,15 +394,44 @@ function bindWalletProviderEvents() {
     debugLog("wallet-chain-changed", { chainId: parsedChain });
     if (parsedChain > 0) {
       activeChainId = parsedChain;
+      let matchedValid = false;
       if (deploymentsManifest) {
         const matched = Object.values(deploymentsManifest.networks || {}).find(
           (n) => Number(n.chainId) === Number(activeChainId)
         );
         if (matched) {
-          activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
-          if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
-          renderDeploymentsTable();
+          const candidate = selectNetworkDeployment(deploymentsManifest, activeChainId);
+          const check = validateDeploymentConfig(candidate, activeChainId);
+          if (check.ok) {
+            activeDeployment = candidate;
+            deploymentsConfigValid = true;
+            deploymentsConfigErrors = [];
+            if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
+            renderDeploymentsTable();
+            matchedValid = true;
+          } else {
+            activeDeployment = null;
+            deploymentsConfigValid = false;
+            deploymentsConfigErrors = check.errors;
+          }
+        } else {
+          activeDeployment = null;
+          deploymentsConfigValid = false;
+          deploymentsConfigErrors = [`目前錢包鏈 (${activeChainId}) 不在 deployments.json 支援清單中`];
         }
+      }
+      if (!matchedValid) {
+        const msg = `【網路阻斷】${deploymentsConfigErrors.join("；")}`;
+        if (el("deploymentsAddressTable")) el("deploymentsAddressTable").textContent = msg;
+        if (el("chainMismatchBanner")) {
+          el("chainMismatchBanner").style.display = "flex";
+          if (el("chainMismatchText")) el("chainMismatchText").textContent = msg;
+        }
+        document.querySelectorAll("button").forEach((b) => {
+          if (b.id && !["btnConnect", "btnSwitchChain", "btnClearWal"].includes(b.id) && b.id.startsWith("btn")) {
+            b.disabled = true;
+          }
+        });
       }
       updateChainMismatchBanner(activeChainId);
     }
@@ -557,17 +586,31 @@ function storageKey(chainId, fsmAddr, fleetId) {
   return `aether:fleet:${chainId}:${fsmAddr.toLowerCase()}:${fleetId}`;
 }
 
-export function loadLocalFleetSecret(chainId, fsmAddr, fleetId) {
+const inMemoryFleetSecrets = new Map();
+
+function purgeLegacyLocalStorageSecrets() {
   try {
-    const raw = localStorage.getItem(storageKey(chainId, fsmAddr, fleetId));
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+    const toRemove = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && (k.startsWith("aether:fleet:") || k === "aether:u01:pending_wal:v1")) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) window.localStorage.removeItem(k);
+  } catch {}
+}
+purgeLegacyLocalStorageSecrets();
+
+export function loadLocalFleetSecret(chainId, fsmAddr, fleetId) {
+  const key = storageKey(chainId, fsmAddr, fleetId);
+  return inMemoryFleetSecrets.get(key) || null;
 }
 
 export function saveLocalFleetSecret(chainId, fsmAddr, fleetId, data) {
-  localStorage.setItem(storageKey(chainId, fsmAddr, fleetId), JSON.stringify(data));
+  const key = storageKey(chainId, fsmAddr, fleetId);
+  inMemoryFleetSecrets.set(key, { ...data });
+  try { window.localStorage.removeItem(key); } catch {}
 }
 
 // U-08a: Auto-loaded deployments.json + Unified EIP-712 Salt Session + Pending WAL (zero random salt)
@@ -957,20 +1000,18 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
   throw err;
 }
 
-async function executeTx(actionKey, btnEl, fn) {
-  if (btnEl) actionButtonRegistry.set(actionKey, btnEl);
-  if (inFlightActions.has(actionKey)) {
-    debugLog("tx-reentrancy-blocked", { actionKey });
-    return null;
+async function runExecuteTxCore(actionKey, btnEl, fn) {
+  if (!activeDeployment || !deploymentsConfigValid) {
+    const msg = `合約部署設定無效或尚未通過校驗：${deploymentsConfigErrors.join("；") || "請切換至正確網路"}`;
+    debugLog("tx-blocked-invalid-deployment", { actionKey, msg });
+    throw new Error(msg);
   }
-  const existingLock = readTxLock(actionKey);
-  if (existingLock) {
-    const resolved = await tryResolvePendingTxLock(existingLock);
-    if (!resolved) {
-      debugLog("tx-cross-tab-locked", { actionKey, existingLock });
-      if (btnEl) btnEl.disabled = true;
-      return null;
-    }
+  const liveCheck = validateDeploymentConfig(activeDeployment, activeChainId || activeDeployment.chainId);
+  if (!liveCheck.ok) {
+    deploymentsConfigValid = false;
+    deploymentsConfigErrors = liveCheck.errors;
+    const msg = `合約部署設定校驗失敗：${liveCheck.errors.join("；")}`;
+    throw new Error(msg);
   }
   inFlightActions.add(actionKey);
   const ctx = { actionKey, txHash: null, nonce: null, account: activeAccount, chainId: activeChainId, timedOut: false };
@@ -1017,6 +1058,44 @@ async function executeTx(actionKey, btnEl, fn) {
       }
     }
   }
+}
+
+async function executeTx(actionKey, btnEl, fn) {
+  if (btnEl) actionButtonRegistry.set(actionKey, btnEl);
+  if (inFlightActions.has(actionKey)) {
+    debugLog("tx-reentrancy-blocked", { actionKey });
+    return null;
+  }
+  const useWebLocks = typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function";
+  if (useWebLocks) {
+    return await navigator.locks.request(`aether:tx:${actionKey}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) {
+        debugLog("tx-cross-tab-web-lock-busy", { actionKey });
+        if (btnEl) btnEl.disabled = true;
+        return null;
+      }
+      const existingLock = readTxLock(actionKey);
+      if (existingLock) {
+        const resolved = await tryResolvePendingTxLock(existingLock);
+        if (!resolved) {
+          debugLog("tx-cross-tab-locked", { actionKey, existingLock });
+          if (btnEl) btnEl.disabled = true;
+          return null;
+        }
+      }
+      return await runExecuteTxCore(actionKey, btnEl, fn);
+    });
+  }
+  const existingLock = readTxLock(actionKey);
+  if (existingLock) {
+    const resolved = await tryResolvePendingTxLock(existingLock);
+    if (!resolved) {
+      debugLog("tx-cross-tab-locked", { actionKey, existingLock });
+      if (btnEl) btnEl.disabled = true;
+      return null;
+    }
+  }
+  return await runExecuteTxCore(actionKey, btnEl, fn);
 }
 
 function parseStrictSignedInt(raw, fieldLabel) {
@@ -1096,6 +1175,7 @@ function proveInWorker(payload) {
 worker.onmessage = (e) => {
   const msg = e.data || {};
   if (msg.type === "ready") {
+    if (srsInitTimer) { clearTimeout(srsInitTimer); srsInitTimer = null; }
     setSrsStatus(true, false, `SRS 狀態：已就緒（冷啟動初始化 ${msg.initMs} ms）`);
     return;
   }
@@ -1110,7 +1190,8 @@ worker.onmessage = (e) => {
   }
   if (msg.type === "error") {
     if (msg.stage === "init") {
-      setSrsStatus(false, false, `SRS 狀態：預載失敗（${msg.message}）`);
+      if (srsInitTimer) { clearTimeout(srsInitTimer); srsInitTimer = null; }
+      setSrsStatus(false, false, `SRS 狀態：預載失敗（${msg.message}，可重試）`);
       return;
     }
     const firstKey = pendingProofs.keys().next().value;
@@ -1122,9 +1203,18 @@ worker.onmessage = (e) => {
   }
 };
 
+let srsInitTimer = null;
+
 function startSrsPreload() {
   if (srsReady || srsLoading) return;
   setSrsStatus(false, true, "SRS 狀態：載入中（正在初始化 Noir / Barretenberg WASM 與 CRS）...");
+  if (srsInitTimer) clearTimeout(srsInitTimer);
+  const timeoutMs = Number(window.__AETHER_SRS_TIMEOUT_MS__ || 30000);
+  srsInitTimer = setTimeout(() => {
+    if (!srsReady && srsLoading) {
+      setSrsStatus(false, false, "SRS 狀態：預載逾時（請重試）");
+    }
+  }, timeoutMs);
   worker.postMessage({ type: "init", circuitUrl: "../artifacts/move_circuit.json" });
 }
 
@@ -1285,6 +1375,7 @@ el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async () =
     const newX = BigInt(el("nx").value.trim());
     const newY = BigInt(el("ny").value.trim());
     const newZ = BigInt(el("nz").value.trim());
+    const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     const chainIdForSalt = requireActiveChainId();
     const { saltHex: derivedSaltHex, saltDecimal: newSalt, walEntry: moveWalEntry } =
       await eip712SaltSession.deriveAndRecordWal({
@@ -1308,8 +1399,6 @@ el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async () =
       });
     el("nsalt").value = newSalt;
     renderWalLog();
-
-    const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     if (ping.resolved) {
       throw new Error(t("error.pingAlreadyResolved", { pingId: pingId.toString() }));
     }
@@ -1838,6 +1927,15 @@ el("btnClaimStarter").onclick = () => executeTx("claimStarter", el("btnClaimStar
   }
 });
 
+
+if (el("btnClearWal")) {
+  el("btnClearWal").onclick = async () => {
+    const removed = await coordWal.clearAllAsync();
+    renderWalLog();
+    playerLog("connLog", `[系統] 已清除本機暫存 WAL（共 ${removed} 筆）。`);
+  };
+}
+
 el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer"), async () => {
   const log = el("tutorialLog");
   try {
@@ -1871,10 +1969,11 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
       });
     renderWalLog();
 
+    const ZERO_HASH = "0x0000000000000000000000000000000000000000000000000000000000000000";
     const data = encodeFunctionData({
       abi: PIONEER_ABI,
       functionName: "mintPioneerShip",
-      args: [sectorId, coordHash],
+      args: [0, ZERO_HASH],
     });
     const txHash = await sendTx(pioneerAddr, data, "0x927c0");
     coordWal.markSubmitted(mintWalEntry.id, txHash);

@@ -642,7 +642,10 @@
             <div><label>還原 Fleet ID</label><input id="recoverFleetId" type="number" value="1" /></div>
             <div><label>Move Nonce</label><input id="recoverNonce" type="number" value="0" /></div>
           </div>
-          <button id="btnRecoverEip712Salt" type="button" class="btn-ok">以 EIP-712 重簽還原 Salt（無痕適用）</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <button id="btnRecoverEip712Salt" type="button" class="btn-ok">以 EIP-712 重簽還原 Salt（無痕適用）</button>
+            <button id="btnClearWal" type="button" class="btn-danger">清除本機 WAL</button>
+          </div>
           <pre id="walLog">Pending WAL 尚無未結算紀錄</pre>
 
           <div class="sub-panel">

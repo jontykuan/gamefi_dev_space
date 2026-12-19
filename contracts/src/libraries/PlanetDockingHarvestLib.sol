@@ -224,6 +224,7 @@ library PlanetDockingHarvestLib {
         IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         if (info.dockedPlanetId == 0) revert FleetNotDocked(fleetId);
+        if (info.dockedPlanetId == 1) revert MainPlanetHarvestDisabled();
         if (address(d.planetInfra) != address(0) && d.planetInfra.isBlacklisted(info.dockedPlanetId, msg.sender)) {
             revert BlacklistedByPlanet(info.dockedPlanetId, msg.sender);
         }
@@ -317,6 +318,7 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.DockedHarvestSession storage hs = s.harvestSessions[fleetId];
         if (!hs.active) revert HarvestSessionNotActive(fleetId);
         if (info.dockedPlanetId != hs.planetId) revert FleetNotDocked(fleetId);
+        if (hs.planetId == 1) revert MainPlanetHarvestDisabled();
         if (_fleetShipCount(d, fleetId) == 0) revert EmptyFleet(fleetId);
 
         amount = _settleFleetHarvestAmount(s, d, fleetId, hs.planetId);
@@ -358,6 +360,7 @@ library PlanetDockingHarvestLib {
     error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
     error CandidateStillActive(uint256 candidateId, uint256 lastActionAt);
     error EmptyFleet(uint256 fleetId);
+    error MainPlanetHarvestDisabled();
     error RemoteRecallCoordMismatch(uint256 originPlanetId, uint256 destPlanetId);
 
     struct EvictConfig {

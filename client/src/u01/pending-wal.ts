@@ -112,6 +112,26 @@ async function idbGetRecordsByAccount(account: string): Promise<EncryptedWalReco
   });
 }
 
+async function idbDeleteRecord(id: string): Promise<void> {
+  const db = await openWalIdb();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).delete(id);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error("IndexedDB 刪除失敗")); };
+  });
+}
+
+async function idbClearAllRecords(): Promise<void> {
+  const db = await openWalIdb();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).clear();
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error("IndexedDB 清空失敗")); };
+  });
+}
+
 /**
  * U-11 Encrypted IndexedDB WAL:
  * Encrypts sensitive coordinate & salt fields with WebCrypto AES-GCM before writing to IndexedDB.
@@ -242,13 +262,49 @@ export class EncryptedIndexedDbWal {
     return { ...entry };
   }
 
+  async deleteEntryAsync(id: string): Promise<boolean> {
+    const idx = this.entries.findIndex((e) => e.id === id);
+    if (idx !== -1) this.entries.splice(idx, 1);
+    if (typeof indexedDB !== "undefined") {
+      try { await idbDeleteRecord(id); } catch {}
+    }
+    return idx !== -1;
+  }
+
+  async clearAllAsync(): Promise<number> {
+    const count = this.entries.length;
+    this.entries = [];
+    if (typeof indexedDB !== "undefined") {
+      try { await idbClearAllRecords(); } catch {}
+    }
+    return count;
+  }
+
+  deleteEntry(id: string): boolean {
+    const idx = this.entries.findIndex((e) => e.id === id);
+    if (idx !== -1) this.entries.splice(idx, 1);
+    if (typeof indexedDB !== "undefined") {
+      idbDeleteRecord(id).catch(() => {});
+    }
+    return idx !== -1;
+  }
+
+  clearAll(): number {
+    const count = this.entries.length;
+    this.entries = [];
+    if (typeof indexedDB !== "undefined") {
+      idbClearAllRecords().catch(() => {});
+    }
+    return count;
+  }
+
   async markConfirmedAsync(id: string): Promise<WalEntry> {
     const entry = this.requireEntry(id);
     entry.status = "confirmed";
     entry.updatedAt = Date.now();
-    const encrypted = await this.encryptRecord(entry);
-    if (typeof indexedDB !== "undefined") await idbPutRecord(encrypted);
-    return { ...entry };
+    const snapshot = { ...entry };
+    await this.deleteEntryAsync(id);
+    return snapshot;
   }
 
   async markRevertedAsync(id: string, errorZh: string): Promise<WalEntry> {
@@ -256,9 +312,9 @@ export class EncryptedIndexedDbWal {
     entry.status = "reverted";
     entry.errorZh = errorZh;
     entry.updatedAt = Date.now();
-    const encrypted = await this.encryptRecord(entry);
-    if (typeof indexedDB !== "undefined") await idbPutRecord(encrypted);
-    return { ...entry };
+    const snapshot = { ...entry };
+    await this.deleteEntryAsync(id);
+    return snapshot;
   }
 
   // Synchronous compatibility wrappers (fire-and-forget encrypted persist when key is unlocked)
@@ -293,10 +349,9 @@ export class EncryptedIndexedDbWal {
     const entry = this.requireEntry(id);
     entry.status = "confirmed";
     entry.updatedAt = Date.now();
-    if (this.activeKey && typeof indexedDB !== "undefined") {
-      this.encryptRecord(entry).then((enc) => idbPutRecord(enc)).catch(() => {});
-    }
-    return { ...entry };
+    const snapshot = { ...entry };
+    this.deleteEntry(id);
+    return snapshot;
   }
 
   markReverted(id: string, errorZh: string): WalEntry {
@@ -304,10 +359,9 @@ export class EncryptedIndexedDbWal {
     entry.status = "reverted";
     entry.errorZh = errorZh;
     entry.updatedAt = Date.now();
-    if (this.activeKey && typeof indexedDB !== "undefined") {
-      this.encryptRecord(entry).then((enc) => idbPutRecord(enc)).catch(() => {});
-    }
-    return { ...entry };
+    const snapshot = { ...entry };
+    this.deleteEntry(id);
+    return snapshot;
   }
 
   getAll(): WalEntry[] {
