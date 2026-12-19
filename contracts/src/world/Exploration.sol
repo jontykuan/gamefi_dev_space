@@ -166,15 +166,16 @@ contract Exploration {
         bytes32 rand = beacon.fulfillOrGet(c.targetRound, beaconProof);
 
         if (address(cargoLedger) != address(0)) {
-            // S-01: when exploration was paid (in whole or part) with bound FUEL, the 10 FUEL refund/relay stays bound!
+            // T1 / S-01: relay reward/refund always goes to c.explorer (never hijacked by keeper msg.sender),
+            // and stays bound when exploration was paid (in whole or part) with bound FUEL.
             if (commitPaidWithBound[chunkId]) {
-                cargoLedger.creditBound(msg.sender, 0, RELAY_REWARD);
+                cargoLedger.creditBound(c.explorer, 0, RELAY_REWARD);
             } else {
-                fuel.mint(msg.sender, RELAY_REWARD);
+                fuel.mint(c.explorer, RELAY_REWARD);
             }
         } else {
             fuel.burn(EXPLORE_BURN);
-            fuel.transfer(msg.sender, RELAY_REWARD);
+            fuel.transfer(c.explorer, RELAY_REWARD);
         }
 
         uint256 sectorN = sectorPlanetCount[c.sectorId];

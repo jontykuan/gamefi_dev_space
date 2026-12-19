@@ -90,7 +90,7 @@ contract S11f_FirstDiscoveryBonusTest is Test {
         assertTrue(spawned1);
         assertGt(planet1, 0);
         assertTrue(exploration.firstDiscoveryBonusPaid(planet1));
-        assertEq(fuel.balanceOf(alice), balBefore - 55e18 + 35.75e18);
+        assertEq(fuel.balanceOf(alice), balBefore - 55e18 + 10e18 + 35.75e18);
 
         // Re-finalizing or re-exploring same chunk strictly reverts (no double-claim)
         vm.prank(relayer);
@@ -112,7 +112,7 @@ contract S11f_FirstDiscoveryBonusTest is Test {
         (bool spawned2, uint256 planet2) = exploration.finalizeExplore(chunk2, "");
         assertFalse(spawned2);
         assertEq(planet2, 0);
-        assertEq(fuel.balanceOf(alice), balBefore2 - 55e18); // strictly zero bonus
+        assertEq(fuel.balanceOf(alice), balBefore2 - 55e18 + 10e18); // relay refund to explorer, zero discovery bonus
 
         // 3. Configurable within [50%, 80%] (e.g. 80% = 44 FUEL)
         exploration.setFirstDiscoveryBonusBps(8_000);

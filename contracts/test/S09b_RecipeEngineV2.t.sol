@@ -151,9 +151,9 @@ contract S09bRecipeEngineV2Test is Test {
         vm.prank(alice);
         (uint256 hexOut, bool outBound) = engine.craft(rec05, fleetId, 1, false);
         assertEq(hexOut, 1);
-        assertFalse(outBound);
-        // Output is tradable ERC-1155, NOT boundBalance
-        assertEq(ledger.getBoundBalance(alice, engine.RES_HEX_STEEL()), 0);
-        assertEq(tokens.balanceOf(alice, engine.RES_HEX_STEEL()), 1);
+        assertTrue(outBound);
+        // S-20: boolean bound contamination -> output enters boundBalance, NOT tradable ERC-1155
+        assertEq(ledger.getBoundBalance(alice, engine.RES_HEX_STEEL()), 1);
+        assertEq(tokens.balanceOf(alice, engine.RES_HEX_STEEL()), 0);
     }
 }

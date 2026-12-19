@@ -219,16 +219,24 @@ async function main() {
 
     // Mock Base Sepolia JSON-RPC POSTs by delegating to the page's mock window.ethereum state
     await page.route("https://sepolia.base.org**", async (route) => {
-      const body = JSON.parse(route.request().postData() || "{}");
-      const result = await page.evaluate(
-        ({ method, params }) => window.ethereum.request({ method, params }),
-        { method: body.method, params: body.params || [] }
-      );
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result }),
-      });
+      try {
+        if (page.isClosed()) {
+          await route.abort().catch(() => {});
+          return;
+        }
+        const body = JSON.parse(route.request().postData() || "{}");
+        const result = await page.evaluate(
+          ({ method, params }) => window.ethereum.request({ method, params }),
+          { method: body.method, params: body.params || [] }
+        );
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result }),
+        });
+      } catch {
+        await route.abort().catch(() => {});
+      }
     });
 
     // Mock drand Quicknet API for deterministic Step 3 exploration

@@ -28,8 +28,13 @@ async function main() {
   const anvilNet = selectNetworkDeployment(manifest, 31337);
   assert.equal(baseNet.chainId, 84532);
   assert.ok(baseNet.contracts.pioneer.startsWith("0x"));
-  assert.ok(baseNet.contracts.lens.startsWith("0x"));
-  assert.ok(baseNet.contracts.shipyard.startsWith("0x"));
+  assert.ok(baseNet.contracts.fsm.startsWith("0x"));
+  assert.ok(baseNet.contracts.exploration.startsWith("0x"));
+  // T2: ensure no fake sequential placeholder addresses remain in deployments.json
+  const rawDeployments = fs.readFileSync(path.resolve("web/deployments.json"), "utf8");
+  for (const fake of ["12345678", "23456789", "34567890", "0x527D", "0x638E", "0x749F", "0x85A0", "0x96B1", "0xA7C2"]) {
+    assert.equal(rawDeployments.includes(fake), false, `Placeholder address leaked: ${fake}`);
+  }
   assert.equal(anvilNet.chainId, 31337);
   assert.notEqual(anvilNet.contracts.fsm, baseNet.contracts.fsm);
 

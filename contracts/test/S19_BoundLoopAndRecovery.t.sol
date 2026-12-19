@@ -41,7 +41,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
         vm.startPrank(alice);
         (uint256 newLen,) = deploy.shipyard().buildShip(fId, 101);
         assertEq(newLen, 2, "Pioneer + Assault T1");
-        assertTrue(deploy.roster().isShipBoundBuilt(fId, 1), "2nd ship must be marked bound-built");
+        assertTrue(deploy.roster().isShipBound(fId, 1), "2nd ship must be marked bound-built");
 
         // Anti-sybil: bound-built ship CANNOT be listed on ship market
         Shipyard sy = deploy.shipyard();

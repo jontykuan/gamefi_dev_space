@@ -334,6 +334,10 @@ contract DeployAether is Script {
         );
         gameLens.setPlanetMarket(address(planetMarket));
 
+        // T6 / S-20 deployment wiring assertions (forbid silent skip)
+        require(derelictSalvage.planetDocking() == address(docking), "T6: derelictSalvage.planetDocking not wired");
+        require(mainPool.tradableOutputEnabled(), "S20: mainPool.tradableOutputEnabled must be true");
+
         vm.stopBroadcast();
     }
 }

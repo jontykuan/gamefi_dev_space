@@ -197,21 +197,8 @@ contract CargoLedger is ICargoLedger, Ownable {
             revert OutOfPlanetCommRadius(fleetId, planetId);
         }
 
-        uint256 cargoAvail = _fleetCargo[fleetId][resourceId];
-        if (cargoAvail >= amount) {
-            _debit(fleetId, resourceId, amount);
-        } else {
-            uint256 boundNeeded = amount - cargoAvail;
-            uint256 boundAvail = boundBalance[msg.sender][resourceId];
-            if (boundAvail < boundNeeded) {
-                revert InsufficientFleetCargo(fleetId, resourceId, cargoAvail + boundAvail, amount);
-            }
-            if (cargoAvail > 0) {
-                _debit(fleetId, resourceId, cargoAvail);
-            }
-            boundBalance[msg.sender][resourceId] = boundAvail - boundNeeded;
-            emit BoundAssetDebited(msg.sender, resourceId, boundNeeded);
-        }
+        // S-20: unloadCargo strictly debits tradable fleetCargo only; boundBalance cannot be laundered to ERC-1155.
+        _debit(fleetId, resourceId, amount);
         resourceTokens.mint(msg.sender, uint256(resourceId), amount);
         emit CargoUnloaded(fleetId, planetId, resourceId, amount);
     }
@@ -455,40 +442,13 @@ contract CargoLedger is ICargoLedger, Ownable {
     /// @notice R-08 Main-Planet high-tax peer-to-peer bound transfer (toggleable via `GameConfig.mainPlanetTradeEnabled`).
     ///         Requires caller's fleet within main planet scope, burns `mainPlanetTradeTaxBps` (default 70%),
     ///         and credits post-tax tradable asset to `to`.
-    function transferBoundAtMainPlanet(uint256 fleetId, address to, uint16 assetId, uint256 amount)
+    function transferBoundAtMainPlanet(uint256, address, uint16 assetId, uint256)
         external
-        returns (uint256 netAmount, uint256 taxBurned)
+        view
+        returns (uint256, uint256)
     {
-        if (amount == 0) revert ZeroAmount();
-        if (to == address(0)) revert InvalidTransferRecipient();
-        if (address(gameConfig) == address(0) || !gameConfig.mainPlanetTradeEnabled()) {
-            revert BoundAssetNonTransferable(msg.sender, assetId);
-        }
-
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
-        if (info.owner != msg.sender) revert UnauthorizedLedgerCaller(msg.sender);
-        if (info.dockedPlanetId != defaultHomePlanetId) {
-            revert OutOfPlanetCommRadius(fleetId, defaultHomePlanetId);
-        }
-
-        uint256 avail = boundBalance[msg.sender][assetId];
-        if (avail < amount) revert InsufficientBoundBalance(msg.sender, assetId, avail, amount);
-        boundBalance[msg.sender][assetId] = avail - amount;
-        emit BoundAssetDebited(msg.sender, assetId, amount);
-
-        uint256 taxBps = gameConfig.mainPlanetTradeTaxBps();
-        taxBurned = taxBps > 0 ? (amount * taxBps + 9_999) / 10_000 : 0;
-        netAmount = amount - taxBurned;
-
-        if (netAmount > 0) {
-            if (assetId == ASSET_FUEL) {
-                if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
-                fuelToken.mint(to, netAmount);
-            } else {
-                resourceTokens.mint(to, uint256(assetId), netAmount);
-            }
-        }
-        emit BoundAssetTransferredAtMainPlanet(msg.sender, to, fleetId, assetId, amount, netAmount, taxBurned);
+        // S-20: 70% bound-to-tradable conversion channel permanently disabled to prevent sybil laundering.
+        revert BoundAssetNonTransferable(msg.sender, assetId);
     }
 
     /// @notice S-01 anti-laundering guard: bound assets can NEVER be deposited into any treasury.

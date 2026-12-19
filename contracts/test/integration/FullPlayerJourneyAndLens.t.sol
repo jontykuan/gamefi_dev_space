@@ -116,7 +116,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         deploy.recipeEngine().craft(2, ctx.aliceFleet, 1, false);
         deploy.recipeEngine().craft(3, ctx.aliceFleet, 1, false);
         deploy.recipeEngine().craft(5, ctx.aliceFleet, 10, false);
-        assertGt(deploy.tokens().balanceOf(alice, 4), 0, "Hex Steel tradable output");
+        assertGt(deploy.tokens().balanceOf(alice, 4) + deploy.ledger().getBoundBalance(alice, 4), 0, "Hex Steel crafted");
         vm.stopPrank();
 
         // Stage 4b: Outer Planet #2 mint via PlanetDeedNFT + getLogs discovery check

@@ -377,7 +377,7 @@ contract Shipyard is Ownable {
         if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {
             revert CannotDismantleBoundShip(fleetId, shipIndex);
         }
-        bool isBoundBuilt = fleetRoster.isShipBoundBuilt(fleetId, shipIndex);
+        bool isBoundBuilt = fleetRoster.isShipBound(fleetId, shipIndex);
         uint16 hullModelId = fleetRoster.removeShipUnit(fleetId, shipIndex);
         uint256 recoveryBps;
         uint256 pSil;
@@ -640,7 +640,7 @@ contract Shipyard is Ownable {
             revert CannotListScrappedShip(fleetId, shipIndex);
         }
         uint256 unitId = fleetRoster.getShipUnitId(fleetId, shipIndex);
-        if (fleetRoster.isUnitBoundBuilt(unitId)) {
+        if (fleetRoster.isBoundShip(unitId)) {
             revert FirstPurchaseShipNonTransferable(fleetId, shipIndex);
         }
         if (fleetRoster.isUnitListed(unitId)) {
@@ -779,7 +779,7 @@ contract Shipyard is Ownable {
         if (usedAnyBound) {
             uint256 newIdx = fleetRoster.getRosterLength(fleetId) - 1;
             uint256 newUnitId = fleetRoster.getShipUnitId(fleetId, newIdx);
-            fleetRoster.setUnitBoundBuilt(newUnitId, true);
+            fleetRoster.setBoundShip(newUnitId, true);
         }
     }
 

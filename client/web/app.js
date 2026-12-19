@@ -9,6 +9,7 @@ import {
   formatResourceName,
   computeNewbieOrbitRemainingHours,
 } from "../src/s16/strings.js";
+import { EXPLORATION_ABI, SHIPYARD_ABI, FLEET_ROSTER_ABI } from "../src/generated/abis.js";
 import {
   guardCoordVisibilityToggle,
   guardShipyardBuildOrUpgrade,
@@ -125,15 +126,7 @@ const FSM_ABI = parseAbi([
   "function getFleetInfo(uint256 fleetId) external view returns ((address owner, uint8 state, uint64 lastActionAt, uint64 moveNonce, uint32 sectorId, bytes32 coordHash, uint256 dockedPlanetId, uint64 immuneUntil))",
 ]);
 
-const EXPLORATION_ABI = parseAbi([
-  "function EXPLORE_COST() external view returns (uint256)",
-  "function exploreChunk(uint256 fleetId, int32 x, int32 y, int32 z, bytes32 salt) external returns (bytes32 chunkId, uint32 zoneId)",
-  "function finalizeExplore(bytes32 chunkId, bytes calldata beaconProof) external returns (bool spawned, uint256 planetId)",
-  "function computeChunkId(int32 x, int32 y, int32 z) external pure returns (bytes32)",
-  "function commits(bytes32 chunkId) external view returns (address explorer, uint256 fleetId, uint32 zoneId, uint32 sectorId, uint64 targetRound, bytes32 coordHash, bool finalized)",
-  "event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound)",
-  "event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId)",
-]);
+// EXPLORATION_ABI imported from ../src/generated/abis.js (forge artifact)
 
 const FUEL_ABI = parseAbi([
   "function allowance(address owner, address spender) external view returns (uint256)",
@@ -483,12 +476,20 @@ export async function initDeploymentsConfig(preferredChainId = null) {
   return activeDeployment;
 }
 
+export function requireActiveChainId() {
+  const cid = Number(activeChainId || activeDeployment?.chainId || 0);
+  if (!cid) throw new Error(t("error.noActiveChainId"));
+  return cid;
+}
+
 export function getRpcUrl() {
-  return activeDeployment?.rpc || PRESETS.baseSepolia.rpc;
+  return activeDeployment?.rpc || "";
 }
 
 export function getContract(key) {
-  return activeDeployment?.contracts?.[key] || PRESETS.baseSepolia[key] || "";
+  const addr = activeDeployment?.contracts?.[key] || "";
+  if (!addr) throw new Error(t("error.contractNotDeployed", { name: key }));
+  return addr;
 }
 
 function createWalletEip712Signer() {
@@ -621,12 +622,14 @@ if (el("btnSwitchTargetChain")) {
 
 async function sendTx(to, data, gasLimit = "0x186a00") {
   await ensureWalletChainMatchesDeployment();
+  const targetChainId = requireActiveChainId();
+  const chainIdHex = `0x${targetChainId.toString(16)}`;
   if (window.ethereum) {
     const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
     activeAccount = accounts[0];
     return window.ethereum.request({
       method: "eth_sendTransaction",
-      params: [{ from: activeAccount, to, data, gas: gasLimit }],
+      params: [{ from: activeAccount, to, data, gas: gasLimit, chainId: chainIdHex }],
     });
   }
   if (!activeAccount) {
@@ -636,13 +639,16 @@ async function sendTx(to, data, gasLimit = "0x186a00") {
   if (!activeAccount) {
     throw new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
   }
-  return rpc("eth_sendTransaction", [{ from: activeAccount, to, data, gas: gasLimit }]);
+  return rpc("eth_sendTransaction", [{ from: activeAccount, to, data, gas: gasLimit, chainId: chainIdHex }]);
 }
 
 async function waitForReceipt(txHash, timeoutMs = 45000) {
+  await ensureWalletChainMatchesDeployment();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
+    const receipt = window.ethereum
+      ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [txHash] })
+      : await rpc("eth_getTransactionReceipt", [txHash]);
     if (receipt) return receipt;
     await new Promise((r) => setTimeout(r, 400));
   }
@@ -867,7 +873,7 @@ el("btnProve").onclick = async () => {
     const newX = BigInt(el("nx").value.trim());
     const newY = BigInt(el("ny").value.trim());
     const newZ = BigInt(el("nz").value.trim());
-    const chainIdForSalt = activeChainId ?? activeDeployment?.chainId ?? 84532;
+    const chainIdForSalt = requireActiveChainId();
     const { saltHex: derivedSaltHex, saltDecimal: newSalt, walEntry: moveWalEntry } =
       await eip712SaltSession.deriveAndRecordWal({
         signer: createWalletEip712Signer(),
@@ -1420,7 +1426,7 @@ el("btnMintPioneer").onclick = async () => {
     const x = Number(el("px").value.trim());
     const y = Number(el("py").value.trim());
     const z = Number(el("pz").value.trim());
-    const chainIdForMint = activeChainId ?? activeDeployment?.chainId ?? 84532;
+    const chainIdForMint = requireActiveChainId();
     const { saltHex, saltDecimal: saltDec, coordHash, walEntry: mintWalEntry } =
       await eip712SaltSession.deriveAndRecordWal({
         signer: createWalletEip712Signer(),
@@ -2160,7 +2166,7 @@ if (el("btnExportCliDaemon")) {
     const secrets = collectAetherSecretsFromStorage(window.localStorage);
     const snapB64 = await exportEncryptedCoordSnapshotB64(secrets, pass);
     const payload = buildCliDaemonExport({
-      chainId: 84532,
+      chainId: requireActiveChainId(),
       rpcUrls: [getRpcUrl() || "https://sepolia.base.org"],
       playerAddress: "0x0000000000000000000000000000000000000000",
       watchedFleetIds: [1n],
@@ -2232,7 +2238,7 @@ if (el("btnRecoverEip712Salt")) {
     try {
       const fleetId = BigInt(el("recoverFleetId")?.value?.trim() || "1");
       const nonce = BigInt(el("recoverNonce")?.value?.trim() || "0");
-      const chainId = activeChainId ?? activeDeployment?.chainId ?? 84532;
+      const chainId = requireActiveChainId();
       eip712SaltSession.clearSession();
       const { masterSignature, boundaryNoticeZh } = await eip712SaltSession.ensureMasterSignature(
         createWalletEip712Signer(),
@@ -2384,7 +2390,7 @@ if (el("btnQuickZkLaunch")) {
     const log = el("proveLog");
     try {
       const fleetId = BigInt(el("fleetId")?.value?.trim() || "1");
-      const chainId = activeChainId ?? activeDeployment?.chainId ?? 84532;
+      const chainId = requireActiveChainId();
       const from = {
         x: Number(el("ox")?.value || DEFAULT_TUTORIAL_COORDS.x),
         y: Number(el("oy")?.value || DEFAULT_TUTORIAL_COORDS.y),
@@ -2590,6 +2596,14 @@ async function getMaxCraftableBatches(recipeId) {
   return 1n;
 }
 
+async function readBoundBal(ledgerAddr, userAddr, assetId) {
+  const raw = await ethCall(
+    ledgerAddr,
+    encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [userAddr, assetId] })
+  );
+  return decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", data: raw });
+}
+
 async function syncUnloadAndRefineHints() {
   if (!activeAccount) return;
   try {
@@ -2601,6 +2615,23 @@ async function syncUnloadAndRefineHints() {
     }
     if (el("unloadAmount") && avail > 0n) {
       el("unloadAmount").value = avail.toString();
+    }
+    const ledgerAddr = activeDeployment?.contracts?.ledger || "";
+    if (ledgerAddr) {
+      const [bFuel, bSil, bCry, bHex] = await Promise.all([
+        readBoundBal(ledgerAddr, activeAccount, 0),
+        readBoundBal(ledgerAddr, activeAccount, 1),
+        readBoundBal(ledgerAddr, activeAccount, 2),
+        readBoundBal(ledgerAddr, activeAccount, 4),
+      ]);
+      const willUseBound = bFuel > 0n || bSil > 0n || bCry > 0n || bHex > 0n;
+      const warnText = t("notice.boundMixWarning");
+      for (const id of ["refineBoundNotice", "buildShipBoundNotice"]) {
+        const node = el(id);
+        if (!node) continue;
+        node.textContent = warnText;
+        node.style.display = willUseBound ? "block" : "none";
+      }
     }
   } catch {}
 }
@@ -2735,14 +2766,7 @@ updateQuickFlightBar();
 const INFRA_VIS_U08_ABI = parseAbi([
   "function setPlanetCoordsPublic(uint256 planetId, bool isPublic) external",
 ]);
-const SHIPYARD_U08_ABI = parseAbi([
-  "function buildOrUpgradeShipyard(uint256 planetId, uint8 targetTier) external",
-  "function buildShip(uint256 fleetId, uint16 hullModelId) external returns (uint256 unitId)",
-  "function dismantleShip(uint256 fleetId, uint256 shipIndex) external",
-  "function listShipForSale(uint256 fleetId, uint256 shipIndex, uint256 priceFuel) external returns (uint256)",
-  "function buyShip(uint256 listingId, uint256 buyerFleetId) external",
-  "function cancelShipListing(uint256 listingId) external",
-]);
+const SHIPYARD_U08_ABI = SHIPYARD_ABI;
 const FSM_MOTH_U08_ABI = parseAbi([
   "function mothballFleet(uint256 fleetId) external",
   "function unmothballFleet(uint256 fleetId) external",
@@ -2898,9 +2922,10 @@ if (el("btnBuildOrUpgradeShipyard")) {
     try {
       const planetId = BigInt(el("indPlanetId").value.trim());
       const tier = Number(el("shipyardTargetTier").value);
-      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildOrUpgradeShipyard", args: [planetId, tier] });
+      const data = encodeFunctionData({ abi: SHIPYARD_ABI, functionName: "buildOrUpgradeProShipyard", args: [planetId, tier] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
+      if (receipt.status !== "0x1") throw new Error("專業船廠建造或升級交易未通過，請確認星球所有權與材料餘額。");
       debugLog("shipyard-upgrade", { planetId: planetId.toString(), tier, txHash, status: receipt.status });
       playerLog(log, t("copilot.shipyardUpgraded", { planetId: planetId.toString(), tier }));
     } catch (err) {
@@ -2935,12 +2960,15 @@ if (el("btnDismantleShip")) {
     const log = el("industryLog");
     try {
       const fleetId = BigInt(el("dismantleFleetId").value.trim());
-      const unitId = BigInt(el("dismantleUnitId").value.trim());
-      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "dismantleShip", args: [fleetId, unitId] });
+      const shipIndexInput = el("dismantleShipIndex") || el("dismantleUnitId");
+      const shipIndex = BigInt(shipIndexInput.value.trim());
+      const data = encodeFunctionData({ abi: SHIPYARD_ABI, functionName: "dismantleShip", args: [fleetId, shipIndex] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
-      debugLog("dismantle-ship", { fleetId: fleetId.toString(), unitId: unitId.toString(), txHash, status: receipt.status });
-      playerLog(log, formatCopilotNotice("copilot.dismantleSuccess", { shipNo: unitId.toString() }));
+      if (receipt.status !== "0x1") throw new Error("拆解船艦交易未通過，請確認艦船索引與停泊狀態。");
+      debugLog("dismantle-ship", { fleetId: fleetId.toString(), shipIndex: shipIndex.toString(), txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
+      playerLog(log, formatCopilotNotice("copilot.dismantleSuccess", { shipNo: shipIndex.toString() }));
     } catch (err) {
       debugLog("dismantle-ship-error", String(err));
       playerLog(log, t("error.dismantleFailed", { reason: translateContractError(err) }));

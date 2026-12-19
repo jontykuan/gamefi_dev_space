@@ -245,6 +245,7 @@
               <div><label>精煉批次</label><input id="recBatchCount" type="number" min="1" value="1" /></div>
               <div><button id="btnExecuteRefine" type="button">執行配方精煉</button></div>
             </div>
+            <div id="refineBoundNotice" class="tactical-hint" style="display:none;color:#fbbf24;font-weight:600;">本次操作將動用配給資源，產出將標記為配給（不可轉售）</div>
             <div id="recQuotePreview" class="tactical-hint">優先扣除配給資源；REC-04 需星球建有中子離心廠。</div>
           </div>
         </div>
@@ -409,6 +410,7 @@
             </div>
             <div><label>入編艦隊 ID</label><input id="shipBuildFleetId" type="number" value="1" /></div>
           </div>
+          <div id="buildShipBoundNotice" class="tactical-hint" style="display:none;color:#fbbf24;font-weight:600;">本次操作將動用配給資源，產出將標記為配給（不可轉售）</div>
           <button id="btnShipyardBuildShip" type="button">於船廠量產造船</button>
           <div id="reasonBuildShip" class="disabled-reason"></div>
           <pre id="industryLog">[系統] 船廠與設施待命（連線錢包後自動檢查所有權與材料條件）。</pre>
@@ -420,7 +422,7 @@
             <div class="sub-panel-title"><span>船廠拆解回收（礦物 10% 銷毀 + FUEL 拆船稅歸星主）</span></div>
             <div class="row">
               <div><label>艦隊 ID</label><input id="dismantleFleetId" type="number" value="1" /></div>
-              <div><label>艦船編號</label><input id="dismantleUnitId" type="number" value="1" /></div>
+              <div><label>艦船索引（0 為開拓者號，1 起為後續艦）</label><input id="dismantleShipIndex" type="number" min="1" value="1" /></div>
             </div>
             <button id="btnDismantleShip" type="button" class="btn-warn">拆解船艦</button>
             <div id="reasonDismantleShip" class="disabled-reason"></div>

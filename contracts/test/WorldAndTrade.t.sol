@@ -89,10 +89,12 @@ contract WorldAndTradeTest is Test {
         exploration.exploreChunk(fleetId2, 11, 21, 31, salt);
 
         vm.warp(block.timestamp + 6);
+        uint256 aliceBeforeFinalize = fuel.balanceOf(alice);
         uint256 carolBefore = fuel.balanceOf(carol);
         vm.prank(carol);
         (bool spawned, uint256 planetId) = exploration.finalizeExplore(chunkId, "");
-        assertEq(fuel.balanceOf(carol) - carolBefore, 10e18);
+        assertEq(fuel.balanceOf(carol), carolBefore);
+        assertEq(fuel.balanceOf(alice) - aliceBeforeFinalize, 10e18);
         if (spawned) {
             assertEq(planets.ownerOf(planetId), alice);
         }

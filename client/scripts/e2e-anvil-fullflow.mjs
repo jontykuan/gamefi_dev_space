@@ -145,7 +145,7 @@ try {
     functionName: "fleetRoster",
   });
   const ROSTER_READ_ABI = parseAbi([
-    "function isShipBoundBuilt(uint256 fleetId, uint256 shipIndex) view returns (bool)",
+    "function isShipBound(uint256 fleetId, uint256 shipIndex) view returns (bool)",
     "function getFleetHullModels(uint256 fleetId) view returns (uint16[])",
   ]);
   const FSM_READ_ABI = parseAbi([
@@ -232,12 +232,17 @@ try {
   });
 
   // Bridge window.ethereum to live Anvil account #0 via Node RPC
+  let mockChainIdHex = "0x7a69";
+  let txCountDuringMismatch = 0;
   await page.exposeFunction("__anvilWalletRequest", async (method, params) => {
     if (method === "eth_requestAccounts" || method === "eth_accounts") {
       return [ANVIL_ADDR];
     }
     if (method === "eth_chainId") {
-      return "0x7a69";
+      return mockChainIdHex;
+    }
+    if (method === "wallet_switchEthereumChain") {
+      throw new Error("User rejected chain switch");
     }
     if (method === "eth_signTypedData_v4") {
       const [addr, typedDataStr] = params;
@@ -245,6 +250,7 @@ try {
       return await rpcCall("eth_signTypedData_v4", [addr, typedData]);
     }
     if (method === "eth_sendTransaction") {
+      if (mockChainIdHex !== "0x7a69") txCountDuringMismatch++;
       const tx = { ...params[0], from: ANVIL_ADDR };
       return await rpcCall("eth_sendTransaction", [tx]);
     }
@@ -360,11 +366,15 @@ try {
   assert(boundSiliconAfterClaim > 0n && boundCrystalAfterClaim > 0n,
     `Expected bound Silicon & Crystal > 0 after MainPool claim, got sil=${boundSiliconAfterClaim}, cry=${boundCrystalAfterClaim}`);
 
-  // STEP 4: 一鍵卸貨 (Silicon #1 & Crystal #2 from bound -> ERC-1155 wallet)
+  // STEP 4 (S-20 #1): 嘗試卸貨配給礦物必須被合約拒絕（ERC-1155 維持 0，封堵卸貨洗白洞）
+  await page.evaluate(() => { const el = document.querySelector("#economyLog"); if (el) el.textContent = "[系統] 測試配給卸貨攔截..."; });
   await page.selectOption("#unloadResourceId", "1");
   await page.fill("#unloadAmount", "1");
   await page.click("#btnOneClickUnload");
-  await page.waitForFunction(() => (document.querySelector("#economyLog")?.textContent || "").includes("卸貨"), null, { timeout: 15000 });
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#economyLog")?.textContent || "";
+    return t.includes("失敗") || t.includes("未通過") || t.includes("無法");
+  }, null, { timeout: 15000 });
 
   const silTokenAfterUnload = await publicClient.readContract({
     address: tokensAddr,
@@ -372,9 +382,18 @@ try {
     functionName: "balanceOf",
     args: [ANVIL_ADDR, 1n],
   });
-  assert(silTokenAfterUnload >= 1n, `Expected Silicon ERC-1155 >= 1 after unloadCargo, got ${silTokenAfterUnload}`);
+  assert(silTokenAfterUnload === 0n, `S-20 #1 FAIL: Expected Silicon ERC-1155 === 0 when unloading bound mineral, got ${silTokenAfterUnload}`);
 
-  // STEP 5: 精煉 (RecipeEngine.craft REC-01 Axis X using 1 Crystal)
+  // STEP 5 (S-20 #2 & #7): 檢查精煉混用配給提示，並驗證 REC-01 精煉產出強制入 boundBalance（布林污染）
+  const refineNotice = await page.evaluate(() => {
+    const n = document.querySelector("#refineBoundNotice");
+    return { display: n ? getComputedStyle(n).display : "none", text: n?.textContent?.trim() || "" };
+  });
+  assert(
+    refineNotice.display !== "none" && refineNotice.text.includes("本次操作將動用配給資源，產出將標記為配給（不可轉售）"),
+    `S-20 #7 FAIL: Missing visible refineBoundNotice, got ${JSON.stringify(refineNotice)}`
+  );
+
   await page.selectOption("#recRecipeSelect", "1");
   await page.fill("#recBatchCount", "1");
   await page.click("#btnExecuteRefine");
@@ -397,7 +416,7 @@ try {
     functionName: "balanceOf",
     args: [ANVIL_ADDR, BigInt(axisXId)],
   });
-  assert(axisXBound + axisXToken >= 100n, `Expected >= 100 Axis X after craft(1), got bound=${axisXBound}, token=${axisXToken}`);
+  assert(axisXBound >= 100n && axisXToken === 0n, `S-20 #2 FAIL: Expected Axis X >= 100 in bound and 0 in ERC-1155, got bound=${axisXBound}, token=${axisXToken}`);
 
   // STEP 5b: 精煉 REC-05 海克斯鋼 (30 batches -> 30 HexSteel purely from bound resources)
   await page.evaluate(() => { const el = document.querySelector("#economyLog"); if (el) el.textContent = "[系統] 等待 REC-05 精煉..."; });
@@ -423,10 +442,18 @@ try {
     args: [ANVIL_ADDR, 4n],
   });
   const totalHexSteel = boundHexSteel + tokenHexSteel;
-  assert(totalHexSteel >= 30n, `Expected >= 30 HexSteel after REC-05 craft(30), got bound=${boundHexSteel}, token=${tokenHexSteel}`);
+  assert(boundHexSteel >= 30n && tokenHexSteel === 0n, `S-20 #2 FAIL: Expected >= 30 HexSteel in bound and 0 tradable, got bound=${boundHexSteel}, token=${tokenHexSteel}`);
 
-  // STEP 5c: 純 bound 造第二艦（Assault T1 #101 via Shipyard.buildShip）並驗證標記為配給船不可轉售
+  // STEP 5c (S-20 #5 & #7): 驗證造船混用配給提示 + buildShip 造第二艦 (#101) 標記為 isShipBound == true
   await page.click('[data-tab="tab-industry"]');
+  const buildShipNotice = await page.evaluate(() => {
+    const n = document.querySelector("#buildShipBoundNotice");
+    return { display: n ? getComputedStyle(n).display : "none", text: n?.textContent?.trim() || "" };
+  });
+  assert(
+    buildShipNotice.display !== "none" && buildShipNotice.text.includes("本次操作將動用配給資源，產出將標記為配給（不可轉售）"),
+    `S-20 #7 FAIL: Missing visible buildShipBoundNotice, got ${JSON.stringify(buildShipNotice)}`
+  );
   await page.selectOption("#shipHullModelSelect", "101");
   await page.fill("#shipBuildFleetId", "1");
   await page.click("#btnShipyardBuildShip");
@@ -448,10 +475,55 @@ try {
   const secondShipBound = await publicClient.readContract({
     address: rosterAddr,
     abi: ROSTER_READ_ABI,
-    functionName: "isShipBoundBuilt",
+    functionName: "isShipBound",
     args: [1n, 1n],
   });
-  assert(secondShipBound === true, "Expected 2nd ship built with bound resources to be marked bound-built");
+  assert(secondShipBound === true, "S-20 #5 FAIL: Expected 2nd ship built with bound resources to be marked isShipBound=true");
+
+  // STEP 5c-2 (S-20 #5 & #7): dismantleShip(fleetId=1, shipIndex=1) 拆解第二艦（確認開拓者號 index 0 完好，且回收退回 boundBalance）
+  const boundHexBeforeDismantle = await publicClient.readContract({
+    address: addrs.ledger,
+    abi: LEDGER_READ_ABI,
+    functionName: "getBoundBalance",
+    args: [ANVIL_ADDR, 4],
+  });
+  await page.evaluate(() => { const el = document.querySelector("#industryLog"); if (el) el.textContent = "[系統] 等待拆解第二艦..."; });
+  await page.fill("#dismantleFleetId", "1");
+  await page.fill("#dismantleShipIndex", "1");
+  await page.click("#btnDismantleShip");
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#industryLog")?.textContent || "";
+    return t.includes("拆船完成") || t.includes("失敗");
+  }, null, { timeout: 15000 });
+  const dismantleLogTxt = await page.locator("#industryLog").textContent();
+  assert(dismantleLogTxt.includes("拆船完成"), `S-20 #7 FAIL: dismantleShip(1, 1) failed: ${dismantleLogTxt}`);
+
+  const hullModelsAfterDismantle = await publicClient.readContract({
+    address: rosterAddr,
+    abi: ROSTER_READ_ABI,
+    functionName: "getFleetHullModels",
+    args: [1n],
+  });
+  assert(
+    hullModelsAfterDismantle.length === 1 && Number(hullModelsAfterDismantle[0]) === Number(hullModels[0]),
+    `S-20 #7 FAIL: Expected Pioneer (index 0) intact after dismantling index 1, got ${JSON.stringify(hullModelsAfterDismantle)}`
+  );
+  const boundHexAfterDismantle = await publicClient.readContract({
+    address: addrs.ledger,
+    abi: LEDGER_READ_ABI,
+    functionName: "getBoundBalance",
+    args: [ANVIL_ADDR, 4],
+  });
+  const tokenHexAfterDismantle = await publicClient.readContract({
+    address: tokensAddr,
+    abi: TOKENS_READ_ABI,
+    functionName: "balanceOf",
+    args: [ANVIL_ADDR, 4n],
+  });
+  assert(
+    boundHexAfterDismantle > boundHexBeforeDismantle && tokenHexAfterDismantle === 0n,
+    `S-20 #5 FAIL: Expected dismantle refund strictly to boundBalance, got bound ${boundHexBeforeDismantle}->${boundHexAfterDismantle}, token=${tokenHexAfterDismantle}`
+  );
 
   // STEP 5d: 驗證棄船高風險確認視窗 & 物資市場稅額預覽與掛單簿刷新
   await page.click("#btnOpenAbandonModal");
@@ -482,6 +554,18 @@ try {
   assert(drandPrimaryHit >= 1 && drandBackupHit >= 1,
     `Expected drand dual-endpoint failover (primary>=1 & backup>=1), got primary=${drandPrimaryHit}, backup=${drandBackupHit}`);
 
+  // STEP 6b (T2): 驗證錢包切至錯誤鏈時，sendTx 強制攔截且不送出交易
+  mockChainIdHex = "0x1";
+  await page.click('[data-tab="tab-economy"]');
+  await page.evaluate(() => { const el = document.querySelector("#economyLog"); if (el) el.textContent = "[系統] 測試跨鏈防護..."; });
+  await page.click("#btnClaimMainPool");
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#economyLog")?.textContent || "";
+    return t.includes("鏈") || t.includes("切換") || t.includes("失敗");
+  }, null, { timeout: 10000 });
+  assert(txCountDuringMismatch === 0, `T2 FAIL: Expected 0 tx sent during chain mismatch, got ${txCountDuringMismatch}`);
+  mockChainIdHex = "0x7a69";
+
   // Final Narrative & HUD integrity assertions across all visible player logs
   const logsAudit = await page.evaluate(() => {
     const ids = ["tutorialLog", "economyLog", "industryLog", "marketLog", "exploreLog"];
@@ -501,7 +585,7 @@ try {
   assert(pageErrors.length === 0, `Uncaught page errors: ${pageErrors.join(" | ")}`);
 
   console.log(
-    `E2E-ANVIL S-19 PASS: StarterPack(100 FUEL) -> MintPioneer(#1) -> Dock(#1) -> MainPoolClaim(sil=${boundSiliconAfterClaim},cry=${boundCrystalAfterClaim}) -> UnloadCargo(erc1155=${silTokenAfterUnload}) -> CraftREC01(axisX=${axisXBound + axisXToken}) -> CraftREC05(hex=${totalHexSteel}) -> PureBoundShip2(count=${shipCount},bound=${secondShipBound}) -> Explore+Finalize(drand failover ${drandPrimaryHit}->${drandBackupHit}) | 0 404s | 0 leaks.`
+    `E2E-ANVIL S-20 PASS: StarterPack(100 FUEL) -> MintPioneer(#1) -> Dock(#1) -> MainPoolClaim(sil=${boundSiliconAfterClaim},cry=${boundCrystalAfterClaim}) -> UnloadCargo(erc1155=${silTokenAfterUnload}) -> CraftREC01(axisX=${axisXBound + axisXToken}) -> CraftREC05(hex=${totalHexSteel}) -> PureBoundShip2(count=${shipCount},bound=${secondShipBound}) -> Explore+Finalize(drand failover ${drandPrimaryHit}->${drandBackupHit}) | 0 404s | 0 leaks.`
   );
 } finally {
   if (browser) await browser.close().catch(() => {});

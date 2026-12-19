@@ -2,20 +2,16 @@ import {
   createPublicClient,
   createWalletClient,
   http,
-  parseAbi,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { DRAND_QUICKNET_ENDPOINTS, waitForDrandProof } from "../src/drand.ts";
+import { EXPLORATION_ABI } from "../src/generated/abis.js";
 
-const EXPLORATION_ABI = parseAbi([
-  "event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound)",
-  "event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId)",
-  "function commits(bytes32 chunkId) view returns (address explorer, uint256 fleetId, uint32 zoneId, uint32 sectorId, uint64 targetRound, bytes32 coordHash, bool finalized)",
-  "function finalizeExplore(bytes32 chunkId, bytes beaconProof) returns (bool spawned, uint256 planetId)",
-  "function RELAY_REWARD() view returns (uint256)",
-]);
+const CHUNK_EXPLORE_STARTED_EVENT = EXPLORATION_ABI.find(
+  (item: any) => item.type === "event" && item.name === "ChunkExploreStarted"
+) as any;
 
 const RPC_URL = process.env.RPC_URL || "https://sepolia.base.org";
 const EXPLORATION_ADDRESS = (process.env.EXPLORATION_ADDRESS ||
@@ -52,7 +48,7 @@ async function scanAndFinalizeOnce() {
 
   const logs = await publicClient.getLogs({
     address: EXPLORATION_ADDRESS,
-    event: EXPLORATION_ABI[0],
+    event: CHUNK_EXPLORE_STARTED_EVENT,
     fromBlock,
     toBlock: latestBlock,
   });

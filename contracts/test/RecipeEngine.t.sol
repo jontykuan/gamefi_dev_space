@@ -127,24 +127,24 @@ contract RecipeEngineTest is Test {
         vm.startPrank(alice);
         docking.dockAtPlanet(f1, pMain, 0);
 
-        // S-09b: REC-01 consumes 0 FUEL & cancels bound inheritance -> 600 tradable AXIS_X
+        // S-20: REC-01 from bound Crystal -> 600 bound AXIS_X (boolean contamination)
         (uint256 axisOut, bool axisBound) = engine.craft(1, f1, 6, false);
         assertEq(axisOut, 600);
-        assertFalse(axisBound);
-        assertEq(ledger.getBoundBalance(alice, engine.AXIS_X()), 0);
-        assertEq(tokens.balanceOf(alice, engine.AXIS_X()), 600);
+        assertTrue(axisBound);
+        assertEq(ledger.getBoundBalance(alice, engine.AXIS_X()), 600);
+        assertEq(tokens.balanceOf(alice, engine.AXIS_X()), 0);
 
         // Mixed input (bound FUEL + unbound Crystal + unbound Essence) for REC-06 (Aetherium Crystal = 4+4+4)
-        // S-09b: bound inheritance cancelled -> output is tradable, bound FUEL still spent first (10 - 4 = 6 left)
+        // S-20: boolean contamination -> output is bound, bound FUEL spent first (10 - 4 = 6 left)
         vm.stopPrank();
         tokens.mint(alice, 2, 4);
         tokens.mint(alice, 3, 4);
         vm.prank(alice);
         (uint256 aethOut, bool aethBound) = engine.craft(6, f1, 1, false);
         assertEq(aethOut, 1);
-        assertFalse(aethBound);
-        assertEq(ledger.getBoundBalance(alice, 6), 0);
-        assertEq(tokens.balanceOf(alice, 6), 1);
+        assertTrue(aethBound);
+        assertEq(ledger.getBoundBalance(alice, 6), 1);
+        assertEq(tokens.balanceOf(alice, 6), 0);
         assertEq(ledger.getBoundBalance(alice, 0), 6e18); // 10 - 4 = 6 bound FUEL left
     }
 

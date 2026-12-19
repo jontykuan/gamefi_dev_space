@@ -138,17 +138,12 @@ contract OrderbookMarket {
 
         // S-08 #5: Bound assets may be listed ONLY at main planet when mainPlanetTradeEnabled is true
         //          AND seller's staked/active fleet is physically docked at main planet in PlanetDocking.
-        bool isBoundOrder;
+        // S-20: bound orderbook 70% conversion channel permanently disabled; only tradable ERC-1155 may be listed.
+        bool isBoundOrder = false;
         if (resourceTokens.balanceOf(msg.sender, uint256(resourceId)) >= amount) {
             resourceTokens.burn(msg.sender, uint256(resourceId), amount);
         } else if (address(cargoLedger) != address(0) && cargoLedger.getBoundBalance(msg.sender, resourceId) > 0) {
-            if (planetId == mainPlanetId && _isMainPlanetTradeEnabled()) {
-                _requireDockedAtMainPlanet(msg.sender);
-                (uint256 usedBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, resourceId, amount);
-                isBoundOrder = usedBound > 0;
-            } else {
-                revert BoundAssetForbiddenForOrder(msg.sender, resourceId);
-            }
+            revert BoundAssetForbiddenForOrder(msg.sender, resourceId);
         } else {
             resourceTokens.burn(msg.sender, uint256(resourceId), amount);
         }

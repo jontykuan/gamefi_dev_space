@@ -304,124 +304,27 @@ contract EconomicCalibrationR08Test is Test {
     // -------------------------------------------------------------------------
 
     function test_R08_MainPlanetHighTaxBoundTradeOnOffDockingSingleTaxAndEvents() public {
-        assertTrue(gameConfig.mainPlanetTradeEnabled());
-        assertEq(gameConfig.mainPlanetTradeTaxBps(), 7_000);
-
-        // Onboard Alice & Bob with Pioneer ships
+        // S-20: 70% bound conversion channels (OrderbookMarket bound listing & CargoLedger.transferBoundAtMainPlanet)
+        // are permanently disabled to close the sybil laundering loophole.
         vm.startPrank(alice);
         pioneerShip.claimStarterPack();
         (, uint256 fAlice) = pioneerShip.mintPioneerShip(0, keccak256("alice_mp_pioneer"));
         vm.stopPrank();
 
-        vm.startPrank(bob);
-        pioneerShip.claimStarterPack();
-        (, uint256 fBob) = pioneerShip.mintPioneerShip(0, keccak256("bob_mp_pioneer"));
-        vm.stopPrank();
-
-        // Give Alice 400 bound Silicon Iron & extra bound FUEL
         vm.startPrank(deployer);
         ledger.creditBound(alice, 0, 100e18);
         ledger.creditBound(alice, 1, 400);
         vm.stopPrank();
 
-        // A. Location guard on placeOrder: Alice NOT docked at Main Planet -> reverts PartyNotDockedAtMainPlanet
         vm.prank(alice);
-        vm.expectRevert(
-            abi.encodeWithSelector(OrderbookMarket.PartyNotDockedAtMainPlanet.selector, alice, mainPlanetId)
-        );
+        docking.dockAtPlanet(fAlice, mainPlanetId, 4, 10e18);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.BoundAssetForbiddenForOrder.selector, alice, uint16(1)));
         market.placeOrder(mainPlanetId, 1, 100, 1e18, uint64(block.number + 100));
 
-        // Dock Alice at Main Planet #1 via PlanetDocking -> placeOrder succeeds (listing fee bound-first)
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 4, 10e18);
-        assertTrue(docking.isDockedAt(fAlice, mainPlanetId));
-
-        vm.prank(alice);
-        uint256 orderId = market.placeOrder(mainPlanetId, 1, 100, 1e18, uint64(block.number + 100));
-        assertEq(ledger.getBoundBalance(alice, 1), 300);
-
-        // B. Location guard on fillOrder: Bob NOT docked at Main Planet -> reverts PartyNotDockedAtMainPlanet
-        vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.PartyNotDockedAtMainPlanet.selector, bob, mainPlanetId));
-        market.fillOrder(orderId, 100, 500);
-
-        // Dock Bob at Main Planet #1, then Alice UNDOCKS -> fillOrder reverts PartyNotDockedAtMainPlanet(alice)
-        vm.prank(bob);
-        docking.dockAtPlanet(fBob, mainPlanetId, 4, 10e18);
-        vm.prank(alice);
-        docking.undock(fAlice);
-        vm.prank(bob);
-        vm.expectRevert(
-            abi.encodeWithSelector(OrderbookMarket.PartyNotDockedAtMainPlanet.selector, alice, mainPlanetId)
-        );
-        market.fillOrder(orderId, 100, 500);
-
-        // Re-dock Alice at Main Planet #1
-        vm.prank(alice);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 4, 10e18);
-
-        // C. Bound-FUEL payment guard: Bob has 80e18 bound FUEL and 0 tradable FUEL -> reverts BoundAssetForbiddenForPayment
-        vm.startPrank(bob);
-        fuel.approve(address(market), type(uint256).max);
-        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.BoundAssetForbiddenForPayment.selector, bob, 0));
-        market.fillOrder(orderId, 100, 500);
-        vm.stopPrank();
-
-        // D. Single-side 70% goods tax + 2% base tax on 30*price:
-        //    100 bound Silicon -> 70 burned, Bob receives 30 tradable Silicon
-        //    Bob pays 30e18 tradable FUEL -> 2% base tax (0.6e18) burned, Alice receives 29.4e18 tradable FUEL
-        vm.prank(deployer);
-        fuel.mint(bob, 100e18);
-        uint256 supplyBefore = fuel.totalSupply();
-        uint256 bobFuelBefore = fuel.balanceOf(bob);
-
-        vm.prank(bob);
-        vm.expectEmit(true, true, true, true);
-        emit OrderbookMarket.OrderSettledTaxes(
-            orderId, alice, bob, mainPlanetId, 1, 100, 30, 30e18, 0.6e18, 0, 70, true
-        );
-        market.fillOrder(orderId, 100, 500);
-
-        assertEq(tokens.balanceOf(bob, 1), 30); // 100 - 70% = 30 tradable
-        assertEq(bobFuelBefore - fuel.balanceOf(bob), 30e18); // Buyer paid 30 * 1e18 (NOT 100 * 1e18)
-        assertEq(supplyBefore - fuel.totalSupply(), 0.6e18); // 2% base tax of 30e18 burned
-        assertEq(fuel.balanceOf(alice), 29.4e18); // Seller received 30e18 - 0.6e18 tradable FUEL
-
-        // E. Self-trade allowed & observable in OrderSettledTaxes (buyer == seller == alice)
-        vm.prank(deployer);
-        fuel.mint(alice, 50e18);
-        vm.startPrank(alice);
-        fuel.approve(address(market), type(uint256).max);
-        uint256 selfOrderId = market.placeOrder(mainPlanetId, 1, 100, 1e18, uint64(block.number + 100));
-        vm.expectEmit(true, true, true, true);
-        emit OrderbookMarket.OrderSettledTaxes(
-            selfOrderId, alice, alice, mainPlanetId, 1, 100, 30, 30e18, 0.6e18, 0, 70, true
-        );
-        market.fillOrder(selfOrderId, 100, 500);
-        vm.stopPrank();
-        assertEq(tokens.balanceOf(alice, 1), 30);
-
-        // F. Toggle OFF: new placeOrder reverts, existing bound fillOrder reverts, cancelOrder refunds to BOUND balance
-        vm.prank(alice);
-        uint256 openBoundOrderId = market.placeOrder(mainPlanetId, 1, 50, 1e18, uint64(block.number + 100));
-
-        vm.prank(deployer);
-        gameConfig.setMainPlanetTradeEnabled(false);
-
-        // Request 50 (> 30 tradable balance from self-trade) so it requires bound balance -> reverts
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(OrderbookMarket.BoundAssetForbiddenForOrder.selector, alice, 1));
-        market.placeOrder(mainPlanetId, 1, 50, 1e18, uint64(block.number + 100));
-
-        vm.prank(bob);
-        vm.expectRevert(OrderbookMarket.MainPlanetTradeDisabled.selector);
-        market.fillOrder(openBoundOrderId, 10, 500);
-
-        uint256 aliceBoundBeforeCancel = ledger.getBoundBalance(alice, 1);
-        uint256 aliceUnboundBeforeCancel = tokens.balanceOf(alice, 1);
-        vm.prank(alice);
-        market.cancelOrder(openBoundOrderId);
-        assertEq(ledger.getBoundBalance(alice, 1), aliceBoundBeforeCancel + 50); // Refunded as BOUND
-        assertEq(tokens.balanceOf(alice, 1), aliceUnboundBeforeCancel); // Zero laundering to tradable
+        vm.expectRevert(abi.encodeWithSelector(CargoLedger.BoundAssetNonTransferable.selector, alice, uint16(1)));
+        ledger.transferBoundAtMainPlanet(fAlice, bob, 1, 100);
     }
 }

@@ -192,5 +192,8 @@
   "error.deedValFailed": "[系統] 查詢星球開發特許狀估值失敗：{reason}",
   "error.yieldCheckFailed": "[系統] 查詢待領產出與懸停油耗失敗：{reason}",
   "error.maintCheckFailed": "[系統] 查詢設施維護狀態失敗：{reason}",
-  "error.durabilityCheckFailed": "[系統] 查詢艦隊耐久失敗：{reason}"
+  "error.durabilityCheckFailed": "[系統] 查詢艦隊耐久失敗：{reason}",
+  "notice.boundMixWarning": "本次操作將動用配給資源，產出將標記為配給（不可轉售）",
+  "error.contractNotDeployed": "目前網路尚未部署對應合約（{name}），請確認已切換至正確網路或完成部署。",
+  "error.noActiveChainId": "尚未確認目標鏈 ID，請先連線錢包並確認網路設定。"
 }

@@ -223,24 +223,29 @@ contract RecipeEngine is Ownable {
             revert CentrifugeFacilityRequired(planetId);
         }
 
-        // Consume all inputs bound-first; S-09b cancels bound inheritance (bound is starter-pack only).
+        // S-20: boolean bound contamination — if ANY input consumes bound balance, entire output is bound.
+        bool anyBound = false;
         uint256 len = r.inputAssetIds.length;
         for (uint256 i = 0; i < len; ++i) {
             uint256 reqAmt = r.inputAmounts[i] * batches;
-            cargoLedger.consumeAssetBoundFirst(msg.sender, r.inputAssetIds[i], reqAmt);
+            (uint256 usedBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, r.inputAssetIds[i], reqAmt);
+            if (usedBound > 0) anyBound = true;
         }
 
         // S-09b: REC-04 additionally burns ceil(batches * 15 / 100) Silicon Iron.
         if (recipeId == REC_ESSENCE_TO_FUEL) {
             uint256 extraSilicon = computeRec04SiliconFee(batches);
             if (extraSilicon > 0) {
-                cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, extraSilicon);
+                (uint256 usedExtraBound,) = cargoLedger.consumeAssetBoundFirst(msg.sender, RES_SILICON, extraSilicon);
+                if (usedExtraBound > 0) anyBound = true;
             }
         }
 
-        outputBound = false;
+        outputBound = anyBound;
         totalOutput = r.outputAmount * batches;
-        if (toFleetCargo && r.outputAssetId != ASSET_FUEL) {
+        if (outputBound) {
+            cargoLedger.creditBound(msg.sender, r.outputAssetId, totalOutput);
+        } else if (toFleetCargo && r.outputAssetId != ASSET_FUEL) {
             cargoLedger.creditFleetCargo(fleetId, r.outputAssetId, totalOutput);
         } else if (r.outputAssetId == ASSET_FUEL) {
             fuelToken.mint(msg.sender, totalOutput);

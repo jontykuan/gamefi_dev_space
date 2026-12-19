@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:web": "node scripts/build-web.mjs",
+    "build:web": "node scripts/sync-abis.mjs && node scripts/build-web.mjs",
     "build:daemon": "esbuild src/cli-daemon.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/cli-daemon.mjs",
     "sync:circuit": "cd ../circuits/move_circuit && nargo compile && mkdir -p ../../client/web/artifacts && cp target/move_circuit.json ../../client/web/artifacts/move_circuit.json",
     "daemon": "npm run build:daemon && node dist/cli-daemon.mjs",
@@ -29,7 +29,8 @@
     "test:e2e:anvil": "esbuild scripts/e2e-anvil-fullflow.mjs --bundle --platform=node --format=esm --packages=external --outfile=dist/e2e-anvil-fullflow.mjs && node dist/e2e-anvil-fullflow.mjs",
     "prestart": "npm run build:web",
     "start": "npm run serve:web",
-    "package:playtest": "node scripts/package-playtest.mjs"
+    "package:playtest": "node scripts/package-playtest.mjs",
+    "sync:abis": "node scripts/sync-abis.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",

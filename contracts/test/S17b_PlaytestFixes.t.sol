@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
 import {DirectionTokens} from "../src/core/DirectionTokens.sol";
+import {ICargoLedger} from "../src/interfaces/ICargoLedger.sol";
 import {CargoLedger} from "../src/core/CargoLedger.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {PioneerShipNFT} from "../src/core/PioneerShipNFT.sol";
@@ -116,19 +117,17 @@ contract S17bPlaytestFixesTest is Test {
         assertEq(ledger.getBoundBalance(alice, 1), silOut);
         assertEq(ledger.getBoundBalance(alice, 2), cryOut);
 
-        // Unload supports bound fallback so UI one-click unload works seamlessly
+        // S-20: unloadCargo strictly rejects bound minerals (no laundering to ERC-1155)
+        vm.expectRevert(
+            abi.encodeWithSelector(ICargoLedger.InsufficientFleetCargo.selector, fId, uint16(1), uint256(0), silOut)
+        );
         ledger.unloadCargo(fId, 1, 1, silOut);
-        ledger.unloadCargo(fId, 1, 2, cryOut);
-        assertEq(ledger.getBoundBalance(alice, 1), 0);
-        assertEq(ledger.getBoundBalance(alice, 2), 0);
-        assertEq(tokens.balanceOf(alice, 1), silOut);
-        assertEq(tokens.balanceOf(alice, 2), cryOut);
 
-        // Craft REC-01 (Axis X from 1 Crystal) works via RecipeEngine.craft()
+        // Craft REC-01 (Axis X from 1 bound Crystal) works directly via RecipeEngine.craft() -> bound output
         (uint256 crafted, bool outputBound) = recipeEngine.craft(1, fId, 1, false);
         assertEq(crafted, 100);
-        assertFalse(outputBound);
-        assertEq(tokens.balanceOf(alice, recipeEngine.AXIS_X()), 100);
+        assertTrue(outputBound);
+        assertEq(ledger.getBoundBalance(alice, recipeEngine.AXIS_X()), 100);
         vm.stopPrank();
     }
 

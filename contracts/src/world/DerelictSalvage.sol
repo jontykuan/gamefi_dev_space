@@ -47,6 +47,7 @@ contract DerelictSalvage is Ownable {
     mapping(uint256 => bool) public salvaged;
 
     error AlreadyDerelict(uint256 fleetId);
+    error PlanetDockingNotConfigured();
     error FleetNotIdleLongEnough(uint256 fleetId, uint256 idleSeconds, uint256 requiredSeconds);
     error FleetNotDerelict(uint256 fleetId, IFleetState.FleetState currentState);
     error UnauthorizedSalvager(uint256 fleetId);
@@ -165,9 +166,10 @@ contract DerelictSalvage is Ownable {
         fleetState.transitionState(fleetId, IFleetState.FleetState.Derelict);
         becameDerelictAt[fleetId] = uint64(block.timestamp);
         if (info.dockedPlanetId != 0) {
+            if (planetDocking == address(0)) revert PlanetDockingNotConfigured();
             fleetState.setDockedPlanet(fleetId, 0);
-        }
-        if (planetDocking != address(0)) {
+            IPlanetDockingBerthReleaseDS(planetDocking).releaseDerelictBerth(fleetId);
+        } else if (planetDocking != address(0)) {
             IPlanetDockingBerthReleaseDS(planetDocking).releaseDerelictBerth(fleetId);
         }
 

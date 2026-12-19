@@ -71,7 +71,7 @@ contract FleetRoster is IFleetRoster, Ownable {
     // S-11g: First-purchase ship bound to owner (non-transferable, blocks resale/split arbitrage)
     mapping(uint256 => mapping(uint256 => bool)) public isFirstPurchaseBoundShip;
     // S-19: Ships built using any bound (配給) resources are non-transferable & dismantle back to bound
-    mapping(uint256 => bool) public isUnitBoundBuilt;
+    mapping(uint256 => bool) public isBoundShip;
 
     error CannotSplitSingleShipFleet(uint256 fleetId, uint256 currentLength);
     error InvalidShipIndex(uint256 fleetId, uint256 index, uint256 length);
@@ -141,16 +141,16 @@ contract FleetRoster is IFleetRoster, Ownable {
         _lockedForCombat[fleetId] = locked;
     }
 
-    function setUnitBoundBuilt(uint256 unitId, bool bound) external {
+    function setBoundShip(uint256 unitId, bool bound) external {
         if (msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedRosterCaller(msg.sender);
         }
-        isUnitBoundBuilt[unitId] = bound;
+        isBoundShip[unitId] = bound;
     }
 
-    function isShipBoundBuilt(uint256 fleetId, uint256 shipIndex) external view returns (bool) {
+    function isShipBound(uint256 fleetId, uint256 shipIndex) external view returns (bool) {
         if (shipIndex >= _rosterUnitIds[fleetId].length) return false;
-        return isUnitBoundBuilt[_rosterUnitIds[fleetId][shipIndex]];
+        return isBoundShip[_rosterUnitIds[fleetId][shipIndex]];
     }
 
     function getShipUnitId(uint256 fleetId, uint256 shipIndex) external view returns (uint256) {
@@ -333,7 +333,7 @@ contract FleetRoster is IFleetRoster, Ownable {
         }
         uint256 len = _rosters[sourceFleetId].length;
         if (shipIndex >= len) revert InvalidShipIndex(sourceFleetId, shipIndex, len);
-        if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex] || isUnitBoundBuilt[_rosterUnitIds[sourceFleetId][shipIndex]]) {
+        if (isFirstPurchaseBoundShip[sourceFleetId][shipIndex] || isBoundShip[_rosterUnitIds[sourceFleetId][shipIndex]]) {
             revert CannotTransferBoundFirstPurchaseShip(sourceFleetId, shipIndex);
         }
         if (shipScrapped[sourceFleetId][shipIndex]) {
