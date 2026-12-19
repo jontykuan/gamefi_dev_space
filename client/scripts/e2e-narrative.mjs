@@ -289,6 +289,7 @@ async function main() {
             if (method === "eth_blockNumber") {
               return "0x100";
             }
+            if (method === "eth_getCode") return "0x60806040";
             if (method === "eth_getBlockByNumber") {
               return { number: "0x100", timestamp: "0x6553f100" };
             }
@@ -298,6 +299,8 @@ async function main() {
             if (method === "eth_call") {
               const data = (params?.[0]?.data || "").toLowerCase();
               const sig = data.slice(0, 10);
+              if (sig === "0x95d89b41") return "0x" + "0".repeat(62) + "20" + "0".repeat(62) + "044655454c" + "0".repeat(56);
+              if (sig === "0x313ce567") return "0x" + (18).toString(16).padStart(64, "0");
               if (sig === SELECTORS.starterClaimed) return state.starterClaimed ? encBoolTrue : encBoolFalse;
               if (sig === SELECTORS.pioneerFleetOf) return state.pioneerMinted ? encUint1 : encUint0;
               if (sig === SELECTORS.getFleetInfo) return state.stealthRegistered ? encFleetStealth : encFleetActive;
@@ -323,7 +326,7 @@ async function main() {
                 status: "0x1",
                 blockNumber: "0x101",
                 gasUsed: "0x5208",
-                logs: [],
+                logs: [{ address: "0x0000000000000000000000000000000000000001", topics: ["0x" + "11".repeat(32)], data: "0x" }],
               };
             }
             return null;

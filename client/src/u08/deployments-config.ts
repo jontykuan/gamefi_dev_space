@@ -194,6 +194,57 @@ export async function verifyDeploymentRpcChainId(
 }
 
 /**
+ * U-14a: On-chain deployment verification (eth_getCode !== '0x' + basic read-only contract identity calls).
+ */
+export async function verifyDeploymentOnChain(
+  dep: NetworkDeployment,
+  fetchImpl?: typeof fetch
+): Promise<{ ok: true; checkedContracts: string[] } | { ok: false; error: string }> {
+  const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
+  if (!fetcher || !dep?.rpc || !dep?.contracts) {
+    return { ok: false, error: "無法連線 RPC 驗證合約位元碼" };
+  }
+  const rpcCall = async (method: string, params: unknown[]) => {
+    const res = await fetcher(dep.rpc, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+    const json = (await res.json()) as { result?: string; error?: { message?: string } };
+    if (json?.error) throw new Error(json.error.message || "RPC error");
+    return String(json.result ?? "");
+  };
+  try {
+    const coreKeys: (keyof DeploymentContracts)[] = ["fsm", "pioneer", "fuel", "docking", "mainPool"];
+    const checkedContracts: string[] = [];
+    for (const k of coreKeys) {
+      const addr = dep.contracts[k];
+      if (!isValidNonZeroAddress(addr)) {
+        return { ok: false, error: `必要合約地址無效：${k}` };
+      }
+      const code = await rpcCall("eth_getCode", [addr, "latest"]);
+      if (!code || code === "0x" || code === "0x0") {
+        return { ok: false, error: `鏈上找不到 ${k} 合約程式碼（空地址或部署未同步）：${addr}` };
+      }
+      checkedContracts.push(k);
+    }
+    // Basic read-only identity checks: fuel.symbol() (0x95d89b41) & fsm.nextFleetId() (0x5d8d3b37? use fuel.decimals() 0x313ce567)
+    const symHex = await rpcCall("eth_call", [{ to: dep.contracts.fuel, data: "0x95d89b41" }, "latest"]);
+    if (!symHex || symHex === "0x" || symHex.length < 66) {
+      return { ok: false, error: `fuel 合約介面驗證失敗（symbol() 回傳異常）：${dep.contracts.fuel}` };
+    }
+    const decHex = await rpcCall("eth_call", [{ to: dep.contracts.fuel, data: "0x313ce567" }, "latest"]);
+    if (!decHex || decHex === "0x" || BigInt(decHex) !== 18n) {
+      return { ok: false, error: `fuel 合約介面驗證失敗（decimals() 非 18）：${dep.contracts.fuel}` };
+    }
+    return { ok: true, checkedContracts };
+  } catch (err) {
+    return { ok: false, error: `鏈上合約位元碼驗證失敗：${String(err)}` };
+  }
+}
+
+/**
  * Unified EIP-712 session salt & WAL key manager:
  * - Caches masterSignature & derived AES-GCM CryptoKey in volatile memory for the active (account, chainId, verifyingContract) only.
  * - Cleared immediately on accountsChanged or chainChanged so the new account MUST re-sign EIP-712.

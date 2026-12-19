@@ -42,6 +42,8 @@ function mimeType(fp) {
 }
 
 function handleEthCall(to, data) {
+  if (data && data.startsWith("0x95d89b41")) return "0x" + "0".repeat(62) + "20" + "0".repeat(62) + "04" + Buffer.from("FUEL").toString("hex").padEnd(64, "0");
+  if (data && data.startsWith("0x313ce567")) return "0x" + (18).toString(16).padStart(64, "0");
   const addr = String(to || "").toLowerCase();
   const sel = String(data || "").slice(0, 10).toLowerCase();
 
@@ -140,6 +142,7 @@ async function main() {
     if (method === "eth_chainId") result = "0x14a34"; // 84532
     else if (method === "eth_blockNumber") result = "0x100";
     else if (method === "eth_getTransactionCount") result = "0x1";
+    else if (method === "eth_getCode") result = "0x60806040";
     else if (method === "eth_call") result = handleEthCall(body.params?.[0]?.to, body.params?.[0]?.data);
     else if (method === "eth_getTransactionReceipt") result = { status: "0x1", blockNumber: "0x101", gasUsed: "0x5208", logs: [] };
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result }) });

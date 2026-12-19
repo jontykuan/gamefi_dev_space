@@ -302,6 +302,32 @@ contract CargoLedger is ICargoLedger, Ownable {
         emit FleetCargoCredited(fleetId, resourceId, amount);
     }
 
+    /// @notice S-26b: Weight-clamped, 16-slot-safe cargo credit that degrades gracefully to 0/partial instead of reverting.
+    function creditFleetCargoSafe(uint256 fleetId, uint16 resourceId, uint256 amount)
+        external
+        override
+        onlyAuthorized
+        returns (uint256 credited)
+    {
+        if (amount == 0) return 0;
+        uint256 w = _unitWeightFor(resourceId);
+        if (w == 0) w = 1;
+        uint256 maxCap = _maxCapacityFor(fleetId);
+        uint256 curTotal = _fleetTotalCargo[fleetId];
+        uint256 freeCap = maxCap > curTotal ? maxCap - curTotal : 0;
+        uint256 maxUnits = freeCap / w;
+        if (maxUnits == 0) return 0;
+        if (
+            _fleetCargo[fleetId][resourceId] == 0 && _isLootable(resourceId)
+                && _fleetResourceIds[fleetId].length >= MAX_RESOURCE_SLOTS
+        ) {
+            return 0;
+        }
+        credited = amount > maxUnits ? maxUnits : amount;
+        _credit(fleetId, resourceId, credited);
+        emit FleetCargoCredited(fleetId, resourceId, credited);
+    }
+
     /// @notice Debits internal fleet cargo for combat loot settlement.
     function debitFleetCargoForCombat(uint256 fleetId, uint16 resourceId, uint256 amount)
         external

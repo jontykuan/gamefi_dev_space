@@ -327,6 +327,8 @@ contract SupercondCommAndBoundFuelTest is Test {
         assertEq(ledger.getBoundBalance(bob, 0), 90e18, "10 FUEL consumed from Bob's bound balance");
 
         // 2. Pure Burn: Tow rescue consumes bound FUEL FIRST (50e18 from bound, 0 from unbound)
+        // S-26b: warp past 2h prepaid window so full 10 FUEL docking fee is consumed before undock
+        vm.warp(block.timestamp + 2 hours);
         vm.prank(bob);
         docking.undock(fBob);
         vm.prank(bob);

@@ -97,7 +97,7 @@ contract DerelictSalvage is Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.state == IFleetState.FleetState.Derelict) return false;
         if (!fleetState.isTransitionAllowed(info.state, IFleetState.FleetState.Derelict)) return false;
-        uint256 required = gameConfig.derelictIdleSeconds();
+        uint256 required = gameConfig.effectiveDerelictIdleSeconds(info.lastActionAt);
         return block.timestamp >= uint256(info.lastActionAt) + required;
     }
 
@@ -159,7 +159,7 @@ contract DerelictSalvage is Ownable {
         if (info.state == IFleetState.FleetState.Derelict) revert AlreadyDerelict(fleetId);
         IFleetStateLockGuard(address(fleetState)).requireNotLockedOrImpounded(fleetId);
 
-        uint256 required = gameConfig.derelictIdleSeconds();
+        uint256 required = gameConfig.effectiveDerelictIdleSeconds(info.lastActionAt);
         uint256 idle = block.timestamp > info.lastActionAt ? block.timestamp - uint256(info.lastActionAt) : 0;
         if (idle < required) {
             revert FleetNotIdleLongEnough(fleetId, idle, required);

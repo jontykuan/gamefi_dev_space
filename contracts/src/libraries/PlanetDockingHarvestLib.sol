@@ -156,7 +156,7 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.PlanetHarvestPool memory pool = s.planetPools[planetId];
         amount = pool.ownerPendingYield;
         if (pool.totalStakedShips > 0 && pool.lastUpdateAt != 0 && block.timestamp > pool.lastUpdateAt) {
-            uint256 grossPool = _computeGrossPoolYield(d, block.timestamp - uint256(pool.lastUpdateAt), maxScale);
+            uint256 grossPool = _computeGrossPoolYield(d, pool.lastUpdateAt, uint64(block.timestamp), maxScale);
             uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(s, planetId)) / BPS_DENOMINATOR;
             amount += ownerCut;
         }
@@ -186,8 +186,12 @@ library PlanetDockingHarvestLib {
         } else {
             claimed = owed;
         }
-        if (claimed > 0 && address(d.resourceTokens) != address(0)) {
-            d.resourceTokens.mint(pOwner, uint256(resourceId), claimed);
+        if (claimed > 0) {
+            if (d.planets.isBoundPlanet(planetId) && address(d.cargoLedger) != address(0)) {
+                d.cargoLedger.creditBound(pOwner, resourceId, claimed);
+            } else if (address(d.resourceTokens) != address(0)) {
+                d.resourceTokens.mint(pOwner, uint256(resourceId), claimed);
+            }
         }
         emit OwnerPriorityYieldClaimed(planetId, pOwner, resourceId, claimed);
     }
@@ -302,7 +306,7 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.PlanetHarvestPool memory pool = s.planetPools[hs.planetId];
         uint256 simAcc = pool.accYieldPerShip;
         if (pool.totalStakedShips > 0 && pool.lastUpdateAt != 0 && block.timestamp > pool.lastUpdateAt) {
-            uint256 grossPool = _computeGrossPoolYield(d, block.timestamp - uint256(pool.lastUpdateAt), maxScale);
+            uint256 grossPool = _computeGrossPoolYield(d, pool.lastUpdateAt, uint64(block.timestamp), maxScale);
             uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(s, hs.planetId)) / BPS_DENOMINATOR;
             uint256 stakerPool = grossPool - ownerCut;
             simAcc += (stakerPool * ACC_PRECISION) / pool.totalStakedShips;
@@ -389,20 +393,13 @@ library PlanetDockingHarvestLib {
         uint16 resourceId,
         uint256 amt,
         bool boundP,
-        bool clampCargo
+        bool /* clampCargo */
     ) internal returns (uint256 credited) {
         if (boundP) {
             d.cargoLedger.creditBound(fleetOwner, resourceId, amt);
             return amt;
         }
-        if (clampCargo) {
-            (,, uint256 usedCap, uint256 maxCap) = d.cargoLedger.getCargoUsage(fleetId);
-            uint256 freeCap = maxCap > usedCap ? maxCap - usedCap : 0;
-            if (amt > freeCap) amt = freeCap;
-            if (amt == 0) return 0;
-        }
-        d.cargoLedger.creditFleetCargo(fleetId, resourceId, amt);
-        return amt;
+        return d.cargoLedger.creditFleetCargoSafe(fleetId, resourceId, amt);
     }
 
     error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
@@ -816,7 +813,7 @@ library PlanetDockingHarvestLib {
         if (nowTs <= pool.lastUpdateAt) return;
 
         (,,, uint8 maxScale) = d.planets.planetData(planetId);
-        uint256 grossPool = _computeGrossPoolYield(d, uint256(nowTs - pool.lastUpdateAt), maxScale);
+        uint256 grossPool = _computeGrossPoolYield(d, pool.lastUpdateAt, nowTs, maxScale);
         uint256 ownerCut = (grossPool * getPlanetOwnerShareBps(s, planetId)) / BPS_DENOMINATOR;
         uint256 stakerPool = grossPool - ownerCut;
 
@@ -825,16 +822,17 @@ library PlanetDockingHarvestLib {
         pool.lastUpdateAt = nowTs;
     }
 
-    function _computeGrossPoolYield(Deps memory d, uint256 elapsedSeconds, uint8 maxScale)
+    function _computeGrossPoolYield(Deps memory d, uint64 fromTs, uint64 toTs, uint8 maxScale)
         internal
         view
         returns (uint256)
     {
+        if (toTs <= fromTs) return 0;
         uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
-        uint256 baseRate = address(d.gameConfig) != address(0)
-            ? d.gameConfig.getConfig().extractorBaseRatePerHour
-            : DEFAULT_HARVEST_BASE_RATE;
-        return (elapsedSeconds * baseRate * scale) / 1 hours;
+        uint256 rateSec = address(d.gameConfig) != address(0)
+            ? d.gameConfig.integrateExtractorBaseRate(fromTs, toTs)
+            : uint256(toTs - fromTs) * DEFAULT_HARVEST_BASE_RATE;
+        return (rateSec * scale) / 1 hours;
     }
 
     function _fleetShipCount(Deps memory d, uint256 fleetId) internal view returns (uint256) {

@@ -50,7 +50,25 @@ function loadFleetCoordState(): FleetCoordState {
       "Cannot reconstruct oldCoordHash without private (x, y, z, salt)."
     );
   }
-  return JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as FleetCoordState;
+  const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as Record<string, any>;
+  // U-14b: Support direct {x,y,z,salt}, browser CLI snapshot {fleetId,x,y,z,salt}, or multi-fleet {entries/fleets}
+  let candidate: any = raw;
+  if (candidate && (candidate.x === undefined || candidate.salt === undefined)) {
+    const fleetKey = MY_FLEET_ID.toString();
+    const mapObj = candidate.fleets || candidate.entries || null;
+    if (mapObj && typeof mapObj === "object") {
+      candidate = mapObj[fleetKey] || Object.entries(mapObj).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] || Object.values(mapObj)[0];
+    }
+  }
+  if (!candidate || candidate.x === undefined || candidate.y === undefined || candidate.z === undefined || !candidate.salt) {
+    throw new Error(`Invalid fleet state snapshot format in ${STATE_FILE}: expected { x, y, z, salt }.`);
+  }
+  return {
+    x: String(candidate.x),
+    y: String(candidate.y),
+    z: String(candidate.z),
+    salt: String(candidate.salt),
+  };
 }
 
 function saveFleetCoordState(nextState: FleetCoordState) {

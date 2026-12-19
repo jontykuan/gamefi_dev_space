@@ -38,6 +38,15 @@ contract GameConfig is Ownable {
     uint256 public mainPlanetTradeTaxBps;
     bool public mainPlanetTradeEnabled;
 
+    struct RateEpoch {
+        uint64 effectiveAt;
+        uint256 value;
+    }
+
+    RateEpoch[] private _mainPoolRateEpochs;
+    RateEpoch[] private _extractorRateEpochs;
+    RateEpoch[] private _derelictIdleDaysEpochs;
+
     event GameConfigUpdated(address indexed updater);
 
     constructor() Ownable(msg.sender) {
@@ -64,6 +73,10 @@ contract GameConfig is Ownable {
         marketBaseTaxBps = 200; // R-08: 2% base market trade tax burned
         mainPlanetTradeTaxBps = 7_000; // R-08: 70% main-planet bound trade tax burned
         mainPlanetTradeEnabled = true; // R-08: enabled initially for observation, toggleable off anytime
+        uint64 nowTs = uint64(block.timestamp);
+        _mainPoolRateEpochs.push(RateEpoch({effectiveAt: nowTs, value: mainPoolBaseRatePerHour}));
+        _extractorRateEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.extractorBaseRatePerHour}));
+        _derelictIdleDaysEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.derelictIdleDays}));
     }
 
     function getConfig() external view returns (Config memory) {
@@ -84,10 +97,23 @@ contract GameConfig is Ownable {
         if (
             next.halfLifeBlocks < MIN_HALF_LIFE_BLOCKS || next.halfLifeBlocks > 10_000_000
                 || next.timeFactor < MIN_TIME_FACTOR || next.timeFactor > 3_600
+                || next.starterFuelGrant > 10_000e18
                 || next.pioneerMintCost == 0 || next.pioneerMintCost > 10_000e18
                 || next.fleetBuildFuelCost == 0 || next.fleetBuildFuelCost > 100_000e18
+                || next.commRadius == 0 || next.commRadius > 100_000
+                || next.extractorBaseRatePerHour == 0 || next.extractorBaseRatePerHour > 10_000
         ) {
             revert InvalidConfigBounds();
+        }
+        for (uint256 i = 0; i < 4; ++i) {
+            if (next.dailyQuotas[i] > 10_000_000) revert InvalidConfigBounds();
+        }
+        uint64 nowTs = uint64(block.timestamp);
+        if (next.extractorBaseRatePerHour != _config.extractorBaseRatePerHour) {
+            _pushEpoch(_extractorRateEpochs, nowTs, next.extractorBaseRatePerHour);
+        }
+        if (next.derelictIdleDays != _config.derelictIdleDays) {
+            _pushEpoch(_derelictIdleDaysEpochs, nowTs, next.derelictIdleDays);
         }
         _config = next;
         emit GameConfigUpdated(msg.sender);
@@ -108,16 +134,21 @@ contract GameConfig is Ownable {
     }
 
     function setCommRadii(uint256[4] calldata nextRadii) external onlyOwner {
+        for (uint256 i = 0; i < 4; ++i) {
+            if (nextRadii[i] == 0 || nextRadii[i] > 100_000) revert InvalidConfigBounds();
+        }
         _commRadii = nextRadii;
         emit GameConfigUpdated(msg.sender);
     }
 
     function setDefaultCargoCapacity(uint256 nextCap) external onlyOwner {
+        if (nextCap == 0 || nextCap > 1_000_000) revert InvalidConfigBounds();
         defaultCargoCapacity = nextCap;
         emit GameConfigUpdated(msg.sender);
     }
 
     function setTowCostFuel(uint256 nextCost) external onlyOwner {
+        if (nextCost > 10_000e18) revert InvalidConfigBounds();
         towCostFuel = nextCost;
         emit GameConfigUpdated(msg.sender);
     }
@@ -126,6 +157,9 @@ contract GameConfig is Ownable {
         if (baseRatePerHour > 10_000e18 || totalCapacity > 100_000_000e18 || regenBps > 10_000) {
             revert InvalidConfigBounds();
         }
+        if (baseRatePerHour != mainPoolBaseRatePerHour) {
+            _pushEpoch(_mainPoolRateEpochs, uint64(block.timestamp), baseRatePerHour);
+        }
         mainPoolBaseRatePerHour = baseRatePerHour;
         mainPoolTotalCapacity = totalCapacity;
         mainPoolRegenBps = regenBps;
@@ -133,6 +167,7 @@ contract GameConfig is Ownable {
     }
 
     function setMaxDockingFeePerHour(uint256 nextMaxFee) external onlyOwner {
+        if (nextMaxFee > 1_000e18) revert InvalidConfigBounds();
         maxDockingFeePerHour = nextMaxFee;
         emit GameConfigUpdated(msg.sender);
     }
@@ -211,5 +246,71 @@ contract GameConfig is Ownable {
 
     function derelictIdleSeconds() external view returns (uint256) {
         return _config.derelictIdleDays * 1 days;
+    }
+
+    /// @notice S-26a: Non-retroactive derelict idle threshold for a fleet idle since `idleSince`.
+    ///         Lowering `derelictIdleDays` never retroactively marks already-idle fleets derelict.
+    function effectiveDerelictIdleSeconds(uint64 idleSince) external view returns (uint256) {
+        uint256 atStart = _epochValueAt(_derelictIdleDaysEpochs, idleSince, _config.derelictIdleDays);
+        uint256 cur = _config.derelictIdleDays;
+        uint256 effDays = atStart > cur ? atStart : cur;
+        return effDays * 1 days;
+    }
+
+    /// @notice S-26a: Piecewise integral of `mainPoolBaseRatePerHour * seconds` over `[fromTs, toTs]`.
+    function integrateMainPoolBaseRate(uint64 fromTs, uint64 toTs) external view returns (uint256) {
+        return _integrateEpochs(_mainPoolRateEpochs, fromTs, toTs, mainPoolBaseRatePerHour);
+    }
+
+    /// @notice S-26a: Piecewise integral of `extractorBaseRatePerHour * seconds` over `[fromTs, toTs]`.
+    function integrateExtractorBaseRate(uint64 fromTs, uint64 toTs) external view returns (uint256) {
+        return _integrateEpochs(_extractorRateEpochs, fromTs, toTs, _config.extractorBaseRatePerHour);
+    }
+
+    function _pushEpoch(RateEpoch[] storage epochs, uint64 ts, uint256 val) internal {
+        uint256 len = epochs.length;
+        if (len > 0 && epochs[len - 1].effectiveAt == ts) {
+            epochs[len - 1].value = val;
+        } else {
+            epochs.push(RateEpoch({effectiveAt: ts, value: val}));
+        }
+    }
+
+    function _epochValueAt(RateEpoch[] storage epochs, uint64 ts, uint256 fallbackVal) internal view returns (uint256) {
+        uint256 len = epochs.length;
+        if (len == 0) return fallbackVal;
+        uint256 val = epochs[0].value;
+        for (uint256 i = 0; i < len; ++i) {
+            if (epochs[i].effectiveAt <= ts) {
+                val = epochs[i].value;
+            } else {
+                break;
+            }
+        }
+        return val;
+    }
+
+    function _integrateEpochs(RateEpoch[] storage epochs, uint64 fromTs, uint64 toTs, uint256 fallbackVal)
+        internal
+        view
+        returns (uint256 total)
+    {
+        if (toTs <= fromTs) return 0;
+        uint256 len = epochs.length;
+        if (len == 0) return uint256(toTs - fromTs) * fallbackVal;
+        uint64 cursor = fromTs;
+        uint256 curVal = epochs[0].value;
+        for (uint256 i = 0; i < len; ++i) {
+            uint64 eff = epochs[i].effectiveAt;
+            if (eff <= fromTs) {
+                curVal = epochs[i].value;
+                continue;
+            }
+            if (eff >= toTs) break;
+            total += uint256(eff - cursor) * curVal;
+            cursor = eff;
+            curVal = epochs[i].value;
+        }
+        total += uint256(toTs - cursor) * curVal;
     }
 }

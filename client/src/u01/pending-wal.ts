@@ -185,15 +185,18 @@ export class EncryptedIndexedDbWal {
     this.activeKey = key;
   }
 
-  private requireKey(): { account: string; key: CryptoKey } {
+  private captureSessionSnapshot(): { account: string; chainId: number; key: CryptoKey } {
     if (!this.activeAccount || !this.activeKey) {
       throw new Error("WAL 加密金鑰尚未解鎖，請先完成錢包 EIP-712 簽章。");
     }
-    return { account: this.activeAccount, key: this.activeKey };
+    return { account: this.activeAccount, chainId: this.activeChainId, key: this.activeKey };
   }
 
-  private async encryptRecord(entry: WalEntry): Promise<EncryptedWalRecord> {
-    const { account, key } = this.requireKey();
+  private async encryptRecord(
+    entry: WalEntry,
+    sessionSnap?: { account: string; chainId: number; key: CryptoKey }
+  ): Promise<EncryptedWalRecord> {
+    const { account, chainId, key } = sessionSnap ?? this.captureSessionSnapshot();
     const iv = new Uint8Array(12);
     globalThis.crypto.getRandomValues(iv);
     const secretPayload = JSON.stringify({
@@ -207,7 +210,7 @@ export class EncryptedIndexedDbWal {
       targetCoordHash: entry.targetCoordHash,
     });
     const encoded = new TextEncoder().encode(secretPayload);
-    const additionalData = this.buildAad(account, this.activeChainId);
+    const additionalData = this.buildAad(account, chainId);
     const cipherBuf = await globalThis.crypto.subtle.encrypt(
       { name: "AES-GCM", iv, additionalData: additionalData as BufferSource },
       key,
@@ -216,7 +219,7 @@ export class EncryptedIndexedDbWal {
     return {
       id: entry.id,
       account,
-      chainId: this.activeChainId,
+      chainId,
       fleetId: entry.fleetId,
       action: entry.action,
       status: entry.status,
@@ -230,10 +233,13 @@ export class EncryptedIndexedDbWal {
   }
 
   async reloadFromIdb(): Promise<WalEntry[]> {
-    const { account, key } = this.requireKey();
+    const snap = this.captureSessionSnapshot();
+    const { account, chainId, key } = snap;
     if (typeof indexedDB === "undefined") {
       return this.getAll();
     }
+    // Wait for any pending serialized writes before reading
+    await this.idbQueue;
     const rawRecords = await idbGetRecordsByAccount(account);
     const decrypted: WalEntry[] = [];
     for (const rec of rawRecords) {
@@ -279,6 +285,7 @@ export class EncryptedIndexedDbWal {
   }
 
   async appendPendingAsync(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">): Promise<WalEntry> {
+    const sessionSnap = this.captureSessionSnapshot();
     const now = Date.now();
     const entry: WalEntry = {
       ...input,
@@ -287,21 +294,34 @@ export class EncryptedIndexedDbWal {
       createdAt: now,
       updatedAt: now,
     };
-    const encrypted = await this.encryptRecord(entry);
-    if (typeof indexedDB !== "undefined") {
-      await idbPutRecord(encrypted);
-    }
     this.entries.push(entry);
+    const snap = { ...entry };
+    if (typeof indexedDB !== "undefined") {
+      await this.enqueueIdb(async () => {
+        if (this.deletedIds.has(snap.id)) return;
+        const encrypted = await this.encryptRecord(snap, sessionSnap);
+        if (this.deletedIds.has(snap.id)) return;
+        await idbPutRecord(encrypted);
+      });
+    }
     return { ...entry };
   }
 
   async markSubmittedAsync(id: string, txHash: string): Promise<WalEntry> {
+    const sessionSnap = this.captureSessionSnapshot();
     const entry = this.requireEntry(id);
     entry.status = "submitted";
     entry.txHash = txHash;
     entry.updatedAt = Date.now();
-    const encrypted = await this.encryptRecord(entry);
-    if (typeof indexedDB !== "undefined") await idbPutRecord(encrypted);
+    const snap = { ...entry };
+    if (typeof indexedDB !== "undefined") {
+      await this.enqueueIdb(async () => {
+        if (this.deletedIds.has(snap.id)) return;
+        const encrypted = await this.encryptRecord(snap, sessionSnap);
+        if (this.deletedIds.has(snap.id)) return;
+        await idbPutRecord(encrypted);
+      });
+    }
     return { ...entry };
   }
 
@@ -385,11 +405,12 @@ export class EncryptedIndexedDbWal {
       updatedAt: now,
     };
     this.entries.push(entry);
-    if (this.activeKey && typeof indexedDB !== "undefined") {
+    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
+      const sessionSnap = this.captureSessionSnapshot();
       const snap = { ...entry };
       this.enqueueIdb(async () => {
         if (this.deletedIds.has(snap.id)) return;
-        const enc = await this.encryptRecord(snap);
+        const enc = await this.encryptRecord(snap, sessionSnap);
         if (this.deletedIds.has(snap.id)) return;
         await idbPutRecord(enc);
       });
@@ -402,11 +423,12 @@ export class EncryptedIndexedDbWal {
     entry.status = "submitted";
     entry.txHash = txHash;
     entry.updatedAt = Date.now();
-    if (this.activeKey && typeof indexedDB !== "undefined") {
+    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
+      const sessionSnap = this.captureSessionSnapshot();
       const snap = { ...entry };
       this.enqueueIdb(async () => {
         if (this.deletedIds.has(snap.id)) return;
-        const enc = await this.encryptRecord(snap);
+        const enc = await this.encryptRecord(snap, sessionSnap);
         if (this.deletedIds.has(snap.id)) return;
         await idbPutRecord(enc);
       });

@@ -35,6 +35,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     uint256 public constant MAX_OWNER_MINING_TAX_BPS = 1_500;
     uint256 public constant DEFAULT_OWNER_MINING_TAX_BPS = 500;
     uint64 public constant MINING_TAX_TIMELOCK = 24 hours;
+    uint64 public constant MAIN_BERTH_REDOCK_COOLDOWN = 6 hours;
 
     uint256 public immutable maxBerthsPerPlanet;
     IFleetState public immutable fleetState;
@@ -60,6 +61,18 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     mapping(uint256 => uint256) public boundTowBeaconPlanet;
     mapping(uint256 => bool) public isPublicPlanet;
     mapping(uint256 => uint256) public planetHarvestShipSlotCap;
+    mapping(address => uint64) public mainBerthRedockAvailableAt;
+
+    struct PrepaidEscrow {
+        uint256 remainingFuel;
+        uint256 remainingBound;
+        uint64 paidStartAt;
+        uint64 paidUntilAt;
+        address payer;
+        address planetOwner;
+        bool isBoundPlanet;
+    }
+    mapping(uint256 => PrepaidEscrow) public prepaidEscrows;
 
     bool public rollingDockFeeEnabled = true;
     uint256 public rollingWindowDuration = 14 days;
@@ -106,6 +119,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     error HarvestShipSlotsFull(uint256 planetId, uint256 usedSlots, uint256 fleetShips, uint256 slotCap);
     error NoOwnerPriorityYield(uint256 planetId);
     error InvalidOwnerMiningTaxBps(uint256 bps);
+    error MainBerthRedockCooldownActive(address player, uint64 availableAt);
 
     event FleetDocked(uint256 indexed planetId, uint256 indexed fleetId);
     event FleetDockedPrepaid(
@@ -114,6 +128,12 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         uint64 paidUntilTimestamp,
         uint256 feePerHour,
         uint256 totalFeePaid
+    );
+    event PrepaidDockingSettled(
+        uint256 indexed planetId,
+        uint256 indexed fleetId,
+        uint256 ownerEarned,
+        uint256 payerRefunded
     );
     event DockingExtended(
         uint256 indexed planetId,
@@ -324,6 +344,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
                 || freeDuration > windowDuration
                 || resetUndockDuration < 1 hours || resetUndockDuration > 30 days
                 || baseFeePerHour > 100e18
+                || (enabled && baseFeePerHour == 0)
         ) {
             revert PlanetDockingHarvestLib.InvalidRollingDockParams();
         }
@@ -474,17 +495,19 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         }
 
         _settleRollingDockInternal(fleetId, info.owner, false);
-        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(planetId, additionalHours, maxFeePerHour);
-
-        RollingDockWindow storage rw = _rollingWindows[fleetId];
-        rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
-        rw.hasLockedBaseFee = true;
+        _settlePrepaidEscrow(fleetId, planetId, false);
 
         DockingStatus storage st = _dockingStatus[fleetId];
         uint64 baseTs = st.paidUntilTimestamp > uint64(block.timestamp)
             ? st.paidUntilTimestamp
             : uint64(block.timestamp);
         uint64 newPaidUntil = uint64(uint256(baseTs) + additionalHours * 1 hours);
+        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, additionalHours, maxFeePerHour, newPaidUntil);
+
+        RollingDockWindow storage rw = _rollingWindows[fleetId];
+        rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
+        rw.hasLockedBaseFee = true;
+
         st.paidUntilTimestamp = newPaidUntil;
         st.lockedFeePerHour = feePerHour;
 
@@ -582,8 +605,8 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         }
         _requirePlanetPublicOrOwner(planetId, msg.sender);
 
-        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(planetId, durationHours, maxFeePerHour);
         uint64 paidUntil = uint64(block.timestamp + durationHours * 1 hours);
+        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, durationHours, maxFeePerHour, paidUntil);
 
         _dockCore(fleetId, planetId, evictCandidateId, paidUntil, feePerHour);
         emit FleetDockedPrepaid(planetId, fleetId, paidUntil, feePerHour, totalFee);
@@ -598,7 +621,13 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         revert PlanetNotPublic(planetId);
     }
 
-    function _collectDockingFee(uint256 planetId, uint256 durationHours, uint256 maxFeePerHour)
+    function _collectDockingFee(
+        uint256 fleetId,
+        uint256 planetId,
+        uint256 durationHours,
+        uint256 maxFeePerHour,
+        uint64 paidUntil
+    )
         internal
         returns (uint256 feePerHour, uint256 totalFee)
     {
@@ -614,11 +643,12 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (totalFee > 0) {
             if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
             address planetOwner = planets.ownerOf(planetId);
+            uint256 usedBound = 0;
             uint256 usedUnbound = totalFee;
             if (address(cargoLedger) != address(0)) {
                 uint256 boundBal = cargoLedger.getBoundBalance(msg.sender, 0);
                 if (planetId == 1) {
-                    uint256 usedBound = boundBal < totalFee ? boundBal : totalFee;
+                    usedBound = boundBal < totalFee ? boundBal : totalFee;
                     if (usedBound > 0) {
                         cargoLedger.consumeAssetBoundFirst(msg.sender, 0, usedBound);
                         usedUnbound = totalFee - usedBound;
@@ -631,8 +661,59 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
                 }
             }
             if (usedUnbound > 0) {
-                fuelToken.transferFrom(msg.sender, planetOwner, usedUnbound);
+                fuelToken.transferFrom(msg.sender, address(this), usedUnbound);
             }
+            PrepaidEscrow storage esc = prepaidEscrows[fleetId];
+            esc.remainingFuel += usedUnbound;
+            esc.remainingBound += usedBound;
+            esc.paidStartAt = uint64(block.timestamp);
+            esc.paidUntilAt = paidUntil;
+            esc.payer = msg.sender;
+            esc.planetOwner = planetOwner;
+            esc.isBoundPlanet = address(planets) != address(0) && planets.isBoundPlanet(planetId);
+        }
+    }
+
+    function _settlePrepaidEscrow(uint256 fleetId, uint256 planetId, bool refundUnused) internal {
+        PrepaidEscrow memory esc = prepaidEscrows[fleetId];
+        if (esc.remainingFuel == 0 && esc.remainingBound == 0) return;
+
+        uint256 earnedFuel = esc.remainingFuel;
+        uint256 earnedBound = esc.remainingBound;
+        if (esc.paidUntilAt > esc.paidStartAt && block.timestamp < esc.paidUntilAt) {
+            uint256 elapsed = block.timestamp > esc.paidStartAt ? block.timestamp - uint256(esc.paidStartAt) : 0;
+            uint256 dur = uint256(esc.paidUntilAt - esc.paidStartAt);
+            earnedFuel = (esc.remainingFuel * elapsed) / dur;
+            earnedBound = (esc.remainingBound * elapsed) / dur;
+        }
+        uint256 refundFuel = esc.remainingFuel - earnedFuel;
+        uint256 refundBound = esc.remainingBound - earnedBound;
+
+        if (refundUnused) {
+            delete prepaidEscrows[fleetId];
+        } else {
+            PrepaidEscrow storage escS = prepaidEscrows[fleetId];
+            escS.remainingFuel = refundFuel;
+            escS.remainingBound = refundBound;
+            escS.paidStartAt = uint64(block.timestamp);
+        }
+
+        if (earnedFuel > 0) {
+            if (esc.isBoundPlanet && address(cargoLedger) != address(0)) {
+                fuelToken.burn(earnedFuel);
+                cargoLedger.creditBound(esc.planetOwner, 0, earnedFuel);
+            } else {
+                fuelToken.transfer(esc.planetOwner, earnedFuel);
+            }
+        }
+        if (refundUnused) {
+            if (refundFuel > 0) {
+                fuelToken.transfer(esc.payer, refundFuel);
+            }
+            if (refundBound > 0 && address(cargoLedger) != address(0)) {
+                cargoLedger.creditBound(esc.payer, 0, refundBound);
+            }
+            emit PrepaidDockingSettled(planetId, fleetId, earnedFuel + earnedBound, refundFuel + refundBound);
         }
     }
 
@@ -647,6 +728,9 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (info.dockedPlanetId != 0) revert AlreadyDocked(fleetId, info.dockedPlanetId);
+        if (planetId == 1 && mainBerthRedockAvailableAt[info.owner] > block.timestamp) {
+            revert MainBerthRedockCooldownActive(info.owner, mainBerthRedockAvailableAt[info.owner]);
+        }
         PlanetDockingHarvestLib.verifyDockCoords(planets, fleetId, planetId, info.coordHash, info.sectorId);
 
         if (info.state == IFleetState.FleetState.Stealth) {
@@ -691,6 +775,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     }
 
     function _evictToOrbitalSafeZone(uint256 planetId, uint256 candidateId) internal {
+        address candidateOwner = fleetState.getFleetInfo(candidateId).owner;
         uint64 finalImmune = PlanetDockingHarvestLib.evictToOrbitalSafeZone(
             _ext,
             _deps(),
@@ -708,6 +793,10 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
                 rollingBaseFeePerHour: rollingBaseFeePerHour
             })
         );
+        _settlePrepaidEscrow(candidateId, planetId, true);
+        if (planetId == 1) {
+            mainBerthRedockAvailableAt[candidateOwner] = uint64(block.timestamp) + MAIN_BERTH_REDOCK_COOLDOWN;
+        }
         emit ZombieFleetEvicted(planetId, candidateId, msg.sender);
         emit FleetEvictedToOrbitalSafeZone(planetId, candidateId, msg.sender, finalImmune);
     }
@@ -732,6 +821,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (planetId == 0) return;
         PlanetDockingHarvestLib.clearHarvestSession(_ext, _deps(), fleetId);
         address fleetOwner = fleetState.getFleetInfo(fleetId).owner;
+        _settlePrepaidEscrow(fleetId, planetId, true);
         _settleRollingDockInternal(fleetId, fleetOwner, true);
         _removeFromBerth(planetId, fleetId);
         fleetState.setDockedPlanet(fleetId, 0);
@@ -740,6 +830,9 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         st.isDocked = false;
         st.paidUntilTimestamp = 0;
         st.lockedFeePerHour = 0;
+        if (planetId == 1 && _ext.mainPaidDockExpiry[fleetId] != 0 && block.timestamp >= _ext.mainPaidDockExpiry[fleetId]) {
+            mainBerthRedockAvailableAt[fleetOwner] = uint64(block.timestamp) + MAIN_BERTH_REDOCK_COOLDOWN;
+        }
         delete _ext.mainPaidDockExpiry[fleetId];
         emit FleetUndocked(planetId, fleetId);
     }
@@ -756,7 +849,10 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             _ext, _deps(), _dockingStatus[fleetId], _rollingWindows[fleetId], _planetBerths, _berthIndexPlusOne,
             fleetId, PlanetDockingHarvestLib.RollingCfg(rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour)
         );
-        if (released) emit FleetUndocked(pid, fleetId);
+        if (released) {
+            _settlePrepaidEscrow(fleetId, pid, true);
+            emit FleetUndocked(pid, fleetId);
+        }
     }
 
     function _removeFromBerth(uint256 planetId, uint256 fleetId) internal {

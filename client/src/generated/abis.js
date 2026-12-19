@@ -6459,6 +6459,35 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "creditFleetCargoSafe",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "resourceId",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "credited",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "debitBound",
     "inputs": [
       {
@@ -12111,6 +12140,19 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "MAIN_BERTH_REDOCK_COOLDOWN",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_OWNER_MINING_TAX_BPS",
     "inputs": [],
     "outputs": [
@@ -13192,6 +13234,25 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "mainBerthRedockAvailableAt",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "mainPaidDockExpiry",
     "inputs": [
       {
@@ -13442,6 +13503,55 @@ export const PLANET_DOCKING_ABI = [
         "name": "",
         "type": "address",
         "internalType": "contract PlanetNFT"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "prepaidEscrows",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "remainingFuel",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "remainingBound",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "paidStartAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "paidUntilAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "payer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "planetOwner",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "isBoundPlanet",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -14358,6 +14468,37 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "event",
+    "name": "PrepaidDockingSettled",
+    "inputs": [
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "ownerEarned",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "payerRefunded",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "PublicPlanetStatusUpdated",
     "inputs": [
       {
@@ -15001,6 +15142,22 @@ export const PLANET_DOCKING_ABI = [
     "type": "error",
     "name": "InvalidRollingDockParams",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "MainBerthRedockCooldownActive",
+    "inputs": [
+      {
+        "name": "player",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "availableAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ]
   },
   {
     "type": "error",

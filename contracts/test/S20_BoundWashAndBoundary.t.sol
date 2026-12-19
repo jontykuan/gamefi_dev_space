@@ -233,6 +233,9 @@ contract S20_BoundWashAndBoundaryTest is Test {
         vm.startPrank(alice);
         deploy.fuel().approve(address(docking), 10e18);
         docking.dockAtPlanet(fId, outerPlanetId, 2, 10e18);
+        // S-26b: escrow settles to owner after prepaid window elapses & undock
+        vm.warp(block.timestamp + 2 hours);
+        docking.undock(fId);
         vm.stopPrank();
         assertEq(deploy.fuel().balanceOf(bob) - bobFuelBefore, 10e18, "outer planet receives tradable FUEL");
     }

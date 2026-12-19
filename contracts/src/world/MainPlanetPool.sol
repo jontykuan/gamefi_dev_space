@@ -235,13 +235,13 @@ contract MainPlanetPool is Ownable {
         );
     }
 
-    /// @notice S-11a: True while address is in first 14 days OR cumulative main-pool claim < 800 FUEL equiv.
+    /// @notice S-26a: True only while address is in first 14 days AND cumulative main-pool claim < 800 FUEL equiv.
     function isInNewbieOrbit(address player) public view returns (bool) {
         if (!newbieOrbitEnabled) return false;
         uint64 firstSeen = accountFirstSeenAt[player];
         if (firstSeen == 0) return true;
         return (block.timestamp < uint256(firstSeen) + newbieOrbitDuration)
-            || (accountTotalClaimed[player] < newbieOrbitFuelCap);
+            && (accountTotalClaimed[player] < newbieOrbitFuelCap);
     }
 
     /// @notice S-11a: False once account age > 45 days OR decayed rate < 10% of base rate.
@@ -421,13 +421,18 @@ contract MainPlanetPool is Ownable {
     }
 
     function _computeElapsedReward(address player, uint64 fromTs, uint256 reserveCap) internal view returns (uint256) {
-        if (block.timestamp <= fromTs || reserveCap == 0) return 0;
-        uint256 elapsed = block.timestamp - uint256(fromTs);
-        uint256 rate = getCurrentMainPoolRate(player);
-        if (rate == 0) return 0;
-        uint256 maxUsefulElapsed = Math.mulDiv(reserveCap, 1 hours, rate) + 1 hours;
-        uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
-        uint256 rawReward = Math.mulDiv(rate, boundedElapsed, 1 hours);
+        if (block.timestamp <= fromTs || reserveCap == 0 || !isEligibleForMainPool(player)) return 0;
+        uint256 rateSeconds = gameConfig.integrateMainPoolBaseRate(fromTs, uint64(block.timestamp));
+        if (rateSeconds == 0) return 0;
+        uint256 halfLife = gameConfig.getConfig().halfLifeBlocks;
+        uint256 created = accountCreatedBlock[player];
+        uint256 rawReward;
+        if (created == 0 || block.number <= created || halfLife == 0) {
+            rawReward = rateSeconds / 1 hours;
+        } else {
+            uint256 ageBlocks = block.number - created;
+            rawReward = Math.mulDiv(rateSeconds, halfLife, (halfLife + ageBlocks) * 1 hours);
+        }
         return Math.min(rawReward, reserveCap);
     }
 

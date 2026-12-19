@@ -23,13 +23,15 @@
 html, body {
   margin: 0;
   padding: 0;
-  height: 100dvh;
+  min-height: 100dvh;
+  height: auto;
   background: var(--bg-void);
   color: var(--text-main);
   font-family: var(--font-body);
   font-size: 15px;
   line-height: 1.5;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: auto;
 }
 
 /* Pixel Shell elements */

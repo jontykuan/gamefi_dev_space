@@ -50,6 +50,7 @@ interface ICargoLedger {
     function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external;
 
     function creditFleetCargo(uint256 fleetId, uint16 resourceId, uint256 amount) external;
+    function creditFleetCargoSafe(uint256 fleetId, uint16 resourceId, uint256 amount) external returns (uint256 credited);
     function debitFleetCargoForCombat(uint256 fleetId, uint16 resourceId, uint256 amount) external;
     function clearFleetCargo(uint256 fleetId) external;
     function setLootLocked(uint256 fleetId, bool locked) external;

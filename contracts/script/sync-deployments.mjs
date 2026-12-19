@@ -21,6 +21,10 @@ if (!fs.existsSync(broadcastPath)) {
 }
 
 const broadcast = JSON.parse(fs.readFileSync(broadcastPath, "utf8"));
+if (broadcast.chain != null && Number(broadcast.chain) !== chainIdNum) {
+  console.error(`Broadcast chain (${broadcast.chain}) does not match requested chainId (${chainIdNum})`);
+  process.exit(1);
+}
 const txs = broadcast.transactions || [];
 const receipts = broadcast.receipts || [];
 
@@ -107,11 +111,23 @@ for (const [k, addr] of Object.entries(deployed)) {
 
 const existing = JSON.parse(fs.readFileSync(deploymentsPath, "utf8"));
 const netKey = String(chainIdNum);
-const explicitRpc = args[2] || process.env.RPC_URL || process.env.ANVIL_RPC_URL || "";
+const explicitRpc = String(args[2] || process.env.RPC_URL || process.env.ANVIL_RPC_URL || "").trim();
 const prevNet = existing.networks?.[netKey] || null;
-const resolvedRpc = explicitRpc || prevNet?.rpc || (netKey === "84532" ? "https://sepolia.base.org" : "");
+// U-14a: Forbid silently reusing stale prevNet?.rpc across deploys
+const resolvedRpc = explicitRpc || (netKey === "84532" ? "https://sepolia.base.org" : "");
 if (!resolvedRpc) {
-  console.error(`Missing RPC URL for chain ${netKey}: pass RPC_URL / ANVIL_RPC_URL or 3rd CLI arg (no hardcoded 8545 fallback)`);
+  console.error(`Missing explicit RPC URL for chain ${netKey}: pass 3rd CLI arg or RPC_URL / ANVIL_RPC_URL (reusing old deployments.json rpc is forbidden)`);
+  process.exit(1);
+}
+try {
+  const parsedRpc = new URL(resolvedRpc);
+  const isLocal = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsedRpc.hostname);
+  if (parsedRpc.protocol !== "https:" && !(parsedRpc.protocol === "http:" && isLocal)) {
+    console.error(`Invalid RPC protocol for non-local URL: ${resolvedRpc}`);
+    process.exit(1);
+  }
+} catch {
+  console.error(`Malformed RPC URL: ${resolvedRpc}`);
   process.exit(1);
 }
 const resolvedName = prevNet?.name || (netKey === "84532" ? "Base Sepolia" : `Chain ${netKey}`);

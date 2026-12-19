@@ -52,6 +52,7 @@ import {
   selectNetworkDeployment,
   validateDeploymentConfig,
   verifyDeploymentRpcChainId,
+  verifyDeploymentOnChain,
   UnifiedEip712SaltSession,
   DEFAULT_TUTORIAL_COORDS,
   TACTICAL_HINTS_ZH,
@@ -343,12 +344,23 @@ function resetAccountSession(nextAccount = null) {
   for (const fieldId of [
     "osalt", "esalt", "nsalt", "ox", "oy", "oz", "nx", "ny", "nz",
     "ex", "ey", "ez", "exploreFleetId", "fleetId", "econFleetId", "lensFleetIds",
+    "recoverFleetId", "recoverNonce", "mothballFleetId", "abandonFleetId",
+    "shipBuildFleetId", "dismantleFleetId", "shipListFleetId", "shipBuyTargetFleetId",
+    "orderFillId", "orderFillAmount",
   ]) {
     if (el(fieldId)) el(fieldId).value = "";
   }
-  for (const logId of ["tutorialLog", "exploreLog", "proveLog", "economyLog", "saltVaultLog"]) {
+  for (const logId of [
+    "tutorialLog", "exploreLog", "proveLog", "economyLog", "saltVaultLog",
+    "industryLog", "marketLog", "combatLog", "dockLog",
+  ]) {
     if (el(logId)) el(logId).textContent = "";
   }
+  if (typeof cachedMothballState !== "undefined") {
+    cachedMothballState = { fleetId: "", isFleetOwner: true, isMothballed: false, remainingLockSec: 0, isLockedOrInTransit: false };
+  }
+  if (typeof txContextByHash !== "undefined" && txContextByHash?.clear) txContextByHash.clear();
+  if (typeof inFlightActions !== "undefined" && inFlightActions?.clear) inFlightActions.clear();
   try {
     for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
       const k = window.sessionStorage.key(i);
@@ -418,6 +430,7 @@ function bindWalletProviderEvents() {
           const check = validateDeploymentConfig(candidate, activeChainId);
           if (check.ok) {
             activeDeployment = candidate;
+            lastValidDeployment = candidate;
             deploymentsConfigValid = true;
             deploymentsConfigErrors = [];
             if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
@@ -442,10 +455,11 @@ function bindWalletProviderEvents() {
           if (el("chainMismatchText")) el("chainMismatchText").textContent = msg;
         }
         document.querySelectorAll("button").forEach((b) => {
-          if (b.id && !["btnConnect", "btnSwitchChain", "btnClearWal"].includes(b.id) && b.id.startsWith("btn")) {
+          if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal"].includes(b.id) && b.id.startsWith("btn")) {
             b.disabled = true;
           }
         });
+        if (el("btnSwitchTargetChain")) el("btnSwitchTargetChain").disabled = false;
       }
       if (matchedValid) {
         document.querySelectorAll("button").forEach((b) => {
@@ -553,6 +567,8 @@ async function syncBridgeHudFromChain() {
     delete updates._ownedFleetIdStr;
   }
   updateBridgeHud(updates);
+  syncMothballGuardFromChain().catch(() => {});
+  syncAbandonAvailabilityFromChain().catch(() => {});
   const bf = updates.boundFuelWei ?? 0n;
   const tf = updates.tradableFuelWei ?? 0n;
   if (el("splitFuelSummary")) {
@@ -663,6 +679,7 @@ export function saveLocalFleetSecret(chainId, fsmAddr, fleetId, data) {
 // U-08a: Auto-loaded deployments.json + Unified EIP-712 Salt Session + Pending WAL (zero random salt)
 let deploymentsManifest = null;
 let activeDeployment = null;
+let lastValidDeployment = null;
 let deploymentsConfigValid = false;
 let deploymentsConfigErrors = [];
 const eip712SaltSession = new UnifiedEip712SaltSession();
@@ -744,6 +761,12 @@ async function ensureRpcMatchesDeployment(dep) {
     deploymentsConfigErrors = [res.error];
     throw new Error(res.error);
   }
+  const codeRes = await verifyDeploymentOnChain(dep);
+  if (!codeRes.ok) {
+    deploymentsConfigValid = false;
+    deploymentsConfigErrors = [codeRes.error];
+    throw new Error(codeRes.error);
+  }
   verifiedRpcChains.add(cacheKey);
   return true;
 }
@@ -751,9 +774,19 @@ async function ensureRpcMatchesDeployment(dep) {
 export async function initDeploymentsConfig(preferredChainId = null) {
   deploymentsManifest = await loadDeploymentsManifest();
   activeDeployment = selectNetworkDeployment(deploymentsManifest, preferredChainId);
+  if (activeDeployment) lastValidDeployment = activeDeployment;
   applyDeploymentsValidation(activeDeployment, preferredChainId);
   renderDeploymentsTable();
   renderWalLog();
+  if (activeDeployment?.rpc && typeof fetch === "function") {
+    ensureRpcMatchesDeployment(activeDeployment).catch((err) => {
+      debugLog("boot-onchain-deployment-verify-warn", String(err));
+      if (el("deploymentsAddressTable") && !deploymentsConfigValid) {
+        el("deploymentsAddressTable").textContent = `【鏈上合約驗證失敗】${String(err?.message || err)}`;
+      }
+      updateChainMismatchBanner(activeChainId || activeDeployment?.chainId);
+    });
+  }
   return activeDeployment;
 }
 
@@ -897,15 +930,47 @@ async function ensureWalletChainMatchesDeployment() {
 if (el("btnSwitchTargetChain")) {
   el("btnSwitchTargetChain").onclick = async () => {
     try {
-      const targetChainId = Number(activeDeployment?.chainId || 0);
+      const targetDep =
+        activeDeployment ||
+        lastValidDeployment ||
+        (deploymentsManifest ? selectNetworkDeployment(deploymentsManifest, deploymentsManifest.defaultChainId) : null);
+      const targetChainId = Number(targetDep?.chainId || 0);
       if (!window.ethereum || !targetChainId) return;
-      await window.ethereum.request({
-        method: "wallet_switchEthereumChain",
-        params: [{ chainId: `0x${targetChainId.toString(16)}` }],
-      });
+      const chainIdHex = `0x${targetChainId.toString(16)}`;
+      try {
+        await window.ethereum.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: chainIdHex }],
+        });
+      } catch (switchErr) {
+        if (switchErr?.code === 4902 && targetDep?.rpc) {
+          await window.ethereum.request({
+            method: "wallet_addEthereumChain",
+            params: [{
+              chainId: chainIdHex,
+              chainName: targetDep.name || `Chain ${targetChainId}`,
+              rpcUrls: [targetDep.rpc],
+              nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+            }],
+          });
+        } else {
+          throw switchErr;
+        }
+      }
+      activeDeployment = targetDep;
+      lastValidDeployment = targetDep;
       activeChainId = targetChainId;
+      applyDeploymentsValidation(targetDep, targetChainId);
+      await ensureRpcMatchesDeployment(targetDep);
+      renderDeploymentsTable();
       updateChainMismatchBanner(targetChainId);
-      playerLog("connLog", t("copilot.chainSwitched", { network: activeDeployment.name, chainId: targetChainId }));
+      document.querySelectorAll("button").forEach((b) => {
+        if (b.id && b.id.startsWith("btn")) b.disabled = false;
+      });
+      await syncBridgeHudFromChain().catch(() => {});
+      refreshTutorialProgress().catch(() => {});
+      refreshAllActionGuards();
+      playerLog("connLog", t("copilot.chainSwitched", { network: targetDep.name, chainId: targetChainId }));
     } catch (err) {
       debugLog("chain-switch-error", String(err));
       playerLog("connLog", t("error.chainSwitchFailed", { reason: translateContractError(err) }));
@@ -922,14 +987,28 @@ let activeTxContext = null;
 const txContextByHash = new Map();
 const txLockChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("aether_u11_tx_locks") : null;
 
-function txLockStorageKey(actionKey) {
-  return `${TX_LOCK_PREFIX}${actionKey}`;
+let txLockPollTimer = null;
+
+function txLockScopeAccount(account = activeAccount) {
+  return String(account || "anon").toLowerCase();
 }
 
-function readTxLock(actionKey) {
+function txLockStorageKey(actionKey, account = activeAccount) {
+  return `${TX_LOCK_PREFIX}${txLockScopeAccount(account)}:${actionKey}`;
+}
+
+function readTxLock(actionKey, account = activeAccount) {
   try {
-    const raw = window.localStorage.getItem(txLockStorageKey(actionKey));
-    return raw ? JSON.parse(raw) : null;
+    const raw = window.localStorage.getItem(txLockStorageKey(actionKey, account));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed.account && activeAccount && parsed.account.toLowerCase() !== activeAccount.toLowerCase()) {
+      return null;
+    }
+    if (parsed.status === "confirmed" || parsed.status === "failed") {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -937,16 +1016,53 @@ function readTxLock(actionKey) {
 
 function writeTxLock(record) {
   try {
-    window.localStorage.setItem(txLockStorageKey(record.actionKey), JSON.stringify(record));
-    txLockChannel?.postMessage({ type: "lock", record });
+    const scoped = {
+      ...record,
+      account: (record.account || activeAccount || "").toLowerCase(),
+      status: record.status === "confirmed" || record.status === "failed" ? record.status : "pending",
+    };
+    window.localStorage.setItem(txLockStorageKey(scoped.actionKey, scoped.account), JSON.stringify(scoped));
+    txLockChannel?.postMessage({ type: "lock", record: scoped });
+    if (scoped.status === "pending" && scoped.txHash) {
+      startTxLockPoller();
+    }
   } catch {}
 }
 
-function clearTxLock(actionKey) {
+function clearTxLock(actionKey, finalStatus = "confirmed", account = activeAccount) {
   try {
-    window.localStorage.removeItem(txLockStorageKey(actionKey));
-    txLockChannel?.postMessage({ type: "unlock", actionKey });
+    const acc = txLockScopeAccount(account);
+    window.localStorage.removeItem(txLockStorageKey(actionKey, acc));
+    txLockChannel?.postMessage({ type: "unlock", actionKey, account: acc, status: finalStatus });
   } catch {}
+}
+
+function startTxLockPoller() {
+  if (txLockPollTimer || typeof window === "undefined") return;
+  txLockPollTimer = window.setInterval(async () => {
+    try {
+      const prefix = `${TX_LOCK_PREFIX}${txLockScopeAccount(activeAccount)}:`;
+      let pendingRemaining = 0;
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const k = window.localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const actionKey = k.slice(prefix.length);
+        const lock = readTxLock(actionKey, activeAccount);
+        if (!lock) continue;
+        const resolved = await tryResolvePendingTxLock(lock);
+        if (resolved) {
+          syncButtonLockFromCrossTab(actionKey, false);
+          refreshAllHuds().catch(() => {});
+        } else {
+          pendingRemaining++;
+        }
+      }
+      if (pendingRemaining === 0 && txLockPollTimer) {
+        window.clearInterval(txLockPollTimer);
+        txLockPollTimer = null;
+      }
+    } catch {}
+  }, 3000);
 }
 
 function syncButtonLockFromCrossTab(actionKey, locked) {
@@ -957,8 +1073,16 @@ function syncButtonLockFromCrossTab(actionKey, locked) {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (ev) => {
     if (!ev.key || !ev.key.startsWith(TX_LOCK_PREFIX)) return;
-    const actionKey = ev.key.slice(TX_LOCK_PREFIX.length);
-    syncButtonLockFromCrossTab(actionKey, Boolean(ev.newValue));
+    const rest = ev.key.slice(TX_LOCK_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep !== -1) {
+      const lockAcc = rest.slice(0, sep);
+      const actionKey = rest.slice(sep + 1);
+      if (activeAccount && lockAcc !== activeAccount.toLowerCase()) return;
+      syncButtonLockFromCrossTab(actionKey, Boolean(ev.newValue));
+    } else {
+      syncButtonLockFromCrossTab(rest, Boolean(ev.newValue));
+    }
   });
 }
 if (txLockChannel) {
@@ -966,8 +1090,10 @@ if (txLockChannel) {
     const msg = ev?.data;
     if (!msg) return;
     if (msg.type === "lock" && msg.record?.actionKey) {
-      syncButtonLockFromCrossTab(msg.record.actionKey, true);
+      if (msg.record.account && activeAccount && msg.record.account.toLowerCase() !== activeAccount.toLowerCase()) return;
+      syncButtonLockFromCrossTab(msg.record.actionKey, msg.record.status === "pending");
     } else if (msg.type === "unlock" && msg.actionKey) {
+      if (msg.account && activeAccount && msg.account.toLowerCase() !== activeAccount.toLowerCase()) return;
       syncButtonLockFromCrossTab(msg.actionKey, false);
     }
   };
@@ -995,8 +1121,12 @@ async function reconcilePendingTxLocksOnLoad() {
     let confirmedCount = 0;
     let stillPendingCount = 0;
     for (const k of keys) {
-      const actionKey = k.slice(TX_LOCK_PREFIX.length);
-      const lock = readTxLock(actionKey);
+      const rest = k.slice(TX_LOCK_PREFIX.length);
+      const sep = rest.indexOf(":");
+      const lockAcc = sep !== -1 ? rest.slice(0, sep) : "";
+      const actionKey = sep !== -1 ? rest.slice(sep + 1) : rest;
+      if (lockAcc && activeAccount && lockAcc !== activeAccount.toLowerCase()) continue;
+      const lock = readTxLock(actionKey, lockAcc || activeAccount);
       if (!lock) continue;
       if (lock.account && activeAccount && lock.account.toLowerCase() !== activeAccount.toLowerCase()) continue;
       const resolved = await tryResolvePendingTxLock(lock);
@@ -1084,7 +1214,7 @@ async function sendTx(to, data, gasLimit = "0x186a00") {
       account: activeAccount,
       chainId: targetChainId,
       timestamp: Date.now(),
-      status: "pending_tx",
+      status: "pending",
     });
   }
   return txHash;
@@ -1112,6 +1242,13 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
       if (!options.allowReverted && !isReceiptSuccess(receipt)) {
         debugLog("tx-receipt-reverted", { txHash, status: receipt.status });
         throw new Error(t("error.txRevertedOnChain"));
+      }
+      if (!options.allowReverted && !options.allowEmptyLogs && isReceiptSuccess(receipt)) {
+        const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
+        if (logs.length === 0) {
+          debugLog("tx-receipt-empty-logs", { txHash });
+          throw new Error("交易回執未產生任何鏈上事件日誌，請確認目標合約已正確部署");
+        }
       }
       return receipt;
     }
@@ -1152,7 +1289,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
     account: activeAccount,
     chainId: activeChainId,
     timestamp: Date.now(),
-    status: "locking",
+    status: "pending",
   });
   const prevDisabled = btnEl ? btnEl.disabled : false;
   if (btnEl) btnEl.disabled = true;
@@ -1176,11 +1313,11 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
         account: ctx.account || activeAccount,
         chainId: ctx.chainId || activeChainId,
         timestamp: Date.now(),
-        status: "timeout_pending",
+        status: "pending",
       });
       if (btnEl) btnEl.disabled = true;
     } else {
-      clearTxLock(actionKey);
+      clearTxLock(actionKey, succeeded ? "confirmed" : "failed", ctx.account || activeAccount);
       if (btnEl) btnEl.disabled = prevDisabled;
       if (succeeded) {
         refreshAllHuds().catch(() => {});
@@ -1719,57 +1856,100 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       exploreCoordHash = decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hashRaw });
     }
 
-    const exploreCost = 55n * 10n ** 18n;
-    playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreCheckingAuth")]);
-    await ensureFuelAllowance(fuelAddr, activeAccount, explorationAddr, exploreCost);
-
-    const exploreData = encodeFunctionData({
-      abi: EXPLORATION_ABI,
-      functionName: "exploreChunk",
-      args: [fleetId, exploreCoordHash],
-    });
-    const exploreTxHash = await sendTx(explorationAddr, exploreData, "0x927c0");
-    const exploreReceipt = await waitForReceipt(exploreTxHash);
-    if (exploreReceipt.status !== "0x1") {
-      debugLog("explore-reverted", { txHash: exploreTxHash });
-      throw new Error(t("error.exploreTxReverted"));
-    }
-
-    let chunkId = null;
-    let targetRound = null;
-    for (const l of exploreReceipt.logs || []) {
-      if (l.address?.toLowerCase() === explorationAddr.toLowerCase()) {
-        try {
-          const decoded = decodeEventLog({
-            abi: EXPLORATION_ABI,
-            data: l.data,
-            topics: l.topics,
-          });
-          if (decoded.eventName === "ChunkExploreStarted") {
-            chunkId = decoded.args.chunkId;
-            targetRound = decoded.args.targetRound;
-          }
-        } catch {
-          // ignore non-matching logs
+    const pendingExploreKey = `aether:u14:pending_explore:${(activeAccount || "").toLowerCase()}:${requireActiveChainId()}`;
+    let resumedCommit = null;
+    try {
+      const savedPending = JSON.parse(window.localStorage.getItem(pendingExploreKey) || "null");
+      if (savedPending && savedPending.chunkId && savedPending.targetRound) {
+        const cRaw = await ethCall(
+          explorationAddr,
+          encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [savedPending.chunkId] })
+        );
+        const cVal = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commits", data: cRaw });
+        const cExplorer = String(cVal[0] || "").toLowerCase();
+        const cFinalized = Boolean(cVal[3]);
+        if (cExplorer === activeAccount.toLowerCase() && !cFinalized) {
+          resumedCommit = { chunkId: savedPending.chunkId, targetRound: BigInt(savedPending.targetRound) };
+        } else {
+          window.localStorage.removeItem(pendingExploreKey);
         }
       }
+    } catch {}
+
+    let exploreTxHash = null;
+    let exploreReceipt = null;
+    let chunkId = resumedCommit ? resumedCommit.chunkId : null;
+    let targetRound = resumedCommit ? resumedCommit.targetRound : null;
+
+    if (!resumedCommit) {
+      const fCheckRaw = await ethCall(
+        getContract("fsm"),
+        encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fleetId] })
+      );
+      const fCheck = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: fCheckRaw });
+      if (String(fCheck.owner || "").toLowerCase() !== activeAccount.toLowerCase()) {
+        throw new Error(`艦隊 #${fleetId} 不屬於目前連線帳戶，已取消探索與授權。`);
+      }
+      if (Number(fCheck.state) === 2 || Number(fCheck.state) === 4) {
+        throw new Error("艦隊目前處於航行中或報廢狀態，無法發起探索。");
+      }
+
+      const exploreCost = 55n * 10n ** 18n;
+      playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreCheckingAuth")]);
+      await ensureFuelAllowance(fuelAddr, activeAccount, explorationAddr, exploreCost);
+
+      const exploreData = encodeFunctionData({
+        abi: EXPLORATION_ABI,
+        functionName: "exploreChunk",
+        args: [fleetId, exploreCoordHash],
+      });
+      exploreTxHash = await sendTx(explorationAddr, exploreData, "0x927c0");
+      exploreReceipt = await waitForReceipt(exploreTxHash);
+      if (exploreReceipt.status !== "0x1") {
+        debugLog("explore-reverted", { txHash: exploreTxHash });
+        throw new Error(t("error.exploreTxReverted"));
+      }
+
+      for (const l of exploreReceipt.logs || []) {
+        if (l.address?.toLowerCase() === explorationAddr.toLowerCase()) {
+          try {
+            const decoded = decodeEventLog({
+              abi: EXPLORATION_ABI,
+              data: l.data,
+              topics: l.topics,
+            });
+            if (decoded.eventName === "ChunkExploreStarted") {
+              chunkId = decoded.args.chunkId;
+              targetRound = decoded.args.targetRound;
+            }
+          } catch {}
+        }
+      }
+
+      if (!chunkId || targetRound === null) {
+        const chunkRaw = await ethCall(
+          explorationAddr,
+          encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "computeChunkIdFromHash", args: [exploreCoordHash] })
+        );
+        chunkId = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "computeChunkIdFromHash", data: chunkRaw });
+        const commitRaw = await ethCall(
+          explorationAddr,
+          encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [chunkId] })
+        );
+        const commit = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commits", data: commitRaw });
+        targetRound = commit[4];
+      }
+      try {
+        window.localStorage.setItem(pendingExploreKey, JSON.stringify({
+          chunkId,
+          targetRound: targetRound.toString(),
+          fleetId: fleetId.toString(),
+          savedAt: Date.now(),
+        }));
+      } catch {}
     }
 
-    if (!chunkId || targetRound === null) {
-      const chunkRaw = await ethCall(
-        explorationAddr,
-        encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "computeChunkIdFromHash", args: [exploreCoordHash] })
-      );
-      chunkId = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "computeChunkIdFromHash", data: chunkRaw });
-      const commitRaw = await ethCall(
-        explorationAddr,
-        encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [chunkId] })
-      );
-      const commit = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commits", data: commitRaw });
-      targetRound = commit[4];
-    }
-
-    debugLog("explore-submitted", { txHash: exploreTxHash, chunkId, targetRound: targetRound.toString() });
+    debugLog("explore-submitted", { txHash: exploreTxHash, chunkId, targetRound: targetRound.toString(), resumed: Boolean(resumedCommit) });
     playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreWaitingBeacon", { remainingSec: 3 })]);
     const { beaconProof } = await waitForDrandProof(targetRound, {
       endpoints: DRAND_QUICKNET_ENDPOINTS,
@@ -1811,6 +1991,7 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
     }
 
     if (finalizeReceipt.status === "0x1" && activeAccount && activeChainId) {
+      try { window.localStorage.removeItem(pendingExploreKey); } catch {}
       localStorage.setItem(`aether:tut:explored:${activeChainId}:${activeAccount.toLowerCase()}`, "1");
       refreshTutorialProgress().catch(() => {});
     }
@@ -1818,7 +1999,7 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       chunkId,
       targetRound: targetRound.toString(),
       exploreTxHash,
-      exploreGasUsed: parseInt(exploreReceipt.gasUsed, 16),
+      exploreGasUsed: exploreReceipt ? parseInt(exploreReceipt.gasUsed, 16) : 0,
       finalizeTxHash,
       finalizeStatus: finalizeReceipt.status,
       finalizeGasUsed: parseInt(finalizeReceipt.gasUsed, 16),
@@ -2138,6 +2319,12 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
     const y = Number(el("py").value.trim());
     const z = Number(el("pz").value.trim());
     const chainIdForMint = requireActiveChainId();
+    let predictedFleetId = 1n;
+    try {
+      const nfRaw = await ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "nextFleetId" }));
+      const nfVal = decodeFunctionResult({ abi: FSM_ABI, functionName: "nextFleetId", data: nfRaw });
+      if (BigInt(nfVal) > 0n) predictedFleetId = BigInt(nfVal);
+    } catch {}
     const { saltHex, saltDecimal: saltDec, coordHash, walEntry: mintWalEntry } =
       await eip712SaltSession.deriveAndRecordWal({
         signer: createWalletEip712Signer(),
@@ -2145,7 +2332,7 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
         verifyingContract: getContract("fsm"),
         account: activeAccount,
         wal: coordWal,
-        fleetId: 0n,
+        fleetId: predictedFleetId,
         nonce: 0n,
         action: "stealth_register",
         from: { x: 0, y: 0, z: 0 },
@@ -2184,15 +2371,30 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
         encodeFunctionData({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", args: [activeAccount] })
       );
       const pioneerFleetId = decodeFunctionResult({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", data: fleetRaw });
+      if (BigInt(pioneerFleetId) <= 0n) {
+        throw new Error("鏈上狀態驗證失敗：未查到新鑄造的開拓者號艦隊編號");
+      }
       const chainId = activeChainId ?? parseInt(await rpc("eth_chainId"), 16);
+      let finalSaltDec = saltDec;
+      if (BigInt(pioneerFleetId) !== predictedFleetId) {
+        const { masterSignature } = await eip712SaltSession.ensureMasterSignature(
+          createWalletEip712Signer(),
+          chainId,
+          fsmAddr,
+          activeAccount
+        );
+        finalSaltDec = BigInt(deriveDeterministicSaltFromSignature(masterSignature, BigInt(pioneerFleetId), 0n)).toString();
+      }
       saveLocalFleetSecret(chainId, fsmAddr, pioneerFleetId.toString(), {
         x: String(x),
         y: String(y),
         z: String(z),
-        salt: saltDec,
+        salt: finalSaltDec,
       });
       el("fleetId").value = pioneerFleetId.toString();
       el("exploreFleetId").value = pioneerFleetId.toString();
+      if (el("recoverFleetId")) el("recoverFleetId").value = pioneerFleetId.toString();
+      if (el("mothballFleetId")) el("mothballFleetId").value = pioneerFleetId.toString();
       hydrateLocalFleetFields();
     }
     debugLog("mint-pioneer", { txHash, status: receipt.status, coordHash, walId: mintWalEntry.id });
@@ -2712,6 +2914,9 @@ if (el("btnBuyDeed")) {
       );
       const l = decodeFunctionResult({ abi: DEED_MARKET_ABI, functionName: "getListing", data: raw });
       if (!l.active) throw new Error(`掛單 #${listingId} 非有效狀態`);
+      if (String(l.seller || "").toLowerCase() === (activeAccount || "").toLowerCase()) {
+        throw new Error("不可購買自己的星球開發特許狀掛單。");
+      }
 
       playerLog(log, t("copilot.deedBuying", { price: formatFuelWei(l.priceFuel), listingId: listingId.toString() }));
       await ensureFuelAllowance(fuelAddr, activeAccount, deedMarketAddr, l.priceFuel);
@@ -3012,7 +3217,9 @@ if (el("btnRecoverEip712Salt")) {
   el("btnRecoverEip712Salt").onclick = async () => {
     const out = el("saltVaultLog");
     try {
-      const fleetId = BigInt(el("recoverFleetId")?.value?.trim() || "1");
+      const fleetId = BigInt(el("recoverFleetId")?.value?.trim() || el("fleetId")?.value?.trim() || "1");
+      if (el("recoverFleetId")) el("recoverFleetId").value = fleetId.toString();
+      if (el("fleetId")) el("fleetId").value = fleetId.toString();
       const nonce = BigInt(el("recoverNonce")?.value?.trim() || "0");
       const chainId = requireActiveChainId();
       eip712SaltSession.clearSession();
@@ -3327,13 +3534,16 @@ if (el("btnClaimMainPool")) {
         if (l.address?.toLowerCase() === mpAddr.toLowerCase()) {
           try {
             const dec = decodeEventLog({ abi: MAIN_POOL_U08_ABI, data: l.data, topics: l.topics });
-            if (dec.eventName === "TriSplitRewardClaimed") {
+            if (dec.eventName === "MainPoolTriSplitClaimed" || dec.eventName === "TriSplitRewardClaimed") {
               const a = dec.args;
-              const fuelAmt = formatFuel(a.fuelAmount ?? 0n);
-              const siAmt = String(a.siliconAmount ?? 0n);
-              const crAmt = String(a.crystalAmount ?? 0n);
+              const fuelAmt = formatFuel(a.fuelBound ?? a.fuelAmount ?? 0n);
+              const siAmt = String(a.siliconBound ?? a.siliconAmount ?? 0n);
+              const crAmt = String(a.crystalBound ?? a.crystalAmount ?? 0n);
               const trunc = Boolean(a.truncated) ? "（貨艙已滿，部分礦物已截斷，請先卸貨或精煉）" : "";
               detailLine = `實領入帳：${fuelAmt}、矽鐵 ${siAmt}、振晶 ${crAmt}${trunc}`;
+            } else if (dec.eventName === "MainPoolRewardClaimed" && !detailLine) {
+              const a = dec.args;
+              detailLine = `實領入帳：${formatFuel(a.reward ?? 0n)}`;
             }
           } catch {}
         }
@@ -3581,6 +3791,48 @@ const FSM_MOTH_U08_ABI = FLEET_STATE_MACHINE_ABI;
 const ORDERBOOK_U08_ABI = ORDERBOOK_MARKET_ABI;
 const PLANET_MARKET_U08_ABI = PLANET_MARKET_ABI;
 
+let cachedMothballState = {
+  fleetId: "",
+  isFleetOwner: true,
+  isMothballed: false,
+  remainingLockSec: 0,
+  isLockedOrInTransit: false,
+};
+
+export async function syncMothballGuardFromChain() {
+  if (!activeAccount || !deploymentsConfigValid) return;
+  const fidStr = el("mothballFleetId")?.value?.trim() || el("fleetId")?.value?.trim() || "";
+  if (!fidStr || !/^\d+$/.test(fidStr) || BigInt(fidStr) <= 0n) return;
+  try {
+    const fsmAddr = getContract("fsm");
+    const fid = BigInt(fidStr);
+    const [infoRaw, mothAtRaw, minLockRaw, latestBlk] = await Promise.all([
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", args: [fid] })),
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballedAt", args: [fid] })),
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballMinLockDuration" })),
+      rpc("eth_getBlockByNumber", ["latest", false]).catch(() => null),
+    ]);
+    const info = decodeFunctionResult({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", data: infoRaw });
+    const mothAt = Number(decodeFunctionResult({ abi: FSM_MOTH_U08_ABI, functionName: "mothballedAt", data: mothAtRaw }) || 0n);
+    const minLock = Number(decodeFunctionResult({ abi: FSM_MOTH_U08_ABI, functionName: "mothballMinLockDuration", data: minLockRaw }) || 86400n);
+    const nowSec = latestBlk?.timestamp ? parseInt(latestBlk.timestamp, 16) : Math.floor(Date.now() / 1000);
+    const isMothballed = mothAt > 0;
+    const remainingLockSec = isMothballed ? Math.max(0, mothAt + minLock - nowSec) : 0;
+    const isFleetOwner = String(info.owner || "").toLowerCase() === activeAccount.toLowerCase();
+    const stateNum = Number(info.state ?? 0);
+    cachedMothballState = {
+      fleetId: fidStr,
+      isFleetOwner,
+      isMothballed,
+      remainingLockSec,
+      isLockedOrInTransit: stateNum === 2 || stateNum === 3 || stateNum === 4,
+    };
+    refreshAllActionGuards(cachedMothballState);
+  } catch (err) {
+    debugLog("sync-mothball-guard-warn", String(err));
+  }
+}
+
 function applyGuardToDom(btnId, reasonId, res) {
   const btn = el(btnId);
   const reasonEl = el(reasonId);
@@ -3647,15 +3899,15 @@ export function refreshAllActionGuards(overrides = {}) {
   }));
   applyGuardToDom("btnMothballFleet", "reasonMothballFleet", guardMothballFleet({
     isConnected,
-    isFleetOwner: overrides.isFleetOwner ?? isConnected,
-    isMothballed: overrides.isMothballed ?? false,
-    isLockedOrInTransit: overrides.isLockedOrInTransit ?? false,
+    isFleetOwner: overrides.isFleetOwner ?? cachedMothballState.isFleetOwner ?? isConnected,
+    isMothballed: overrides.isMothballed ?? cachedMothballState.isMothballed ?? false,
+    isLockedOrInTransit: overrides.isLockedOrInTransit ?? cachedMothballState.isLockedOrInTransit ?? false,
   }));
   applyGuardToDom("btnUnmothballFleet", "reasonUnmothballFleet", guardUnmothballFleet({
     isConnected,
-    isFleetOwner: overrides.isFleetOwner ?? isConnected,
-    isMothballed: overrides.isMothballed ?? false,
-    remainingLockSec: overrides.remainingLockSec ?? 0,
+    isFleetOwner: overrides.isFleetOwner ?? cachedMothballState.isFleetOwner ?? isConnected,
+    isMothballed: overrides.isMothballed ?? cachedMothballState.isMothballed ?? false,
+    remainingLockSec: overrides.remainingLockSec ?? cachedMothballState.remainingLockSec ?? 0,
   }));
   applyGuardToDom("btnPlaceOrder", "reasonPlaceOrder", guardOrderbookPlace({
     isConnected,
@@ -3800,6 +4052,7 @@ if (el("btnMothballFleet")) {
       const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("mothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      await syncMothballGuardFromChain();
       playerLog(log, formatCopilotNotice("copilot.mothballSuccess", { fleetId: fleetId.toString() }));
     } catch (err) {
       debugLog("mothball-fleet-error", String(err));
@@ -3817,11 +4070,18 @@ if (el("btnUnmothballFleet")) {
       const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("unmothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+      await syncMothballGuardFromChain();
       playerLog(log, formatCopilotNotice("copilot.unmothballSuccess", { fleetId: fleetId.toString() }));
     } catch (err) {
       debugLog("unmothball-fleet-error", String(err));
       playerLog(log, t("error.unmothballFailed", { reason: translateContractError(err) }));
     }
+  });
+}
+
+if (el("mothballFleetId")) {
+  el("mothballFleetId").addEventListener("change", () => {
+    syncMothballGuardFromChain().catch(() => {});
   });
 }
 
@@ -3854,6 +4114,57 @@ function openAbandonModal(mode) {
 function closeAbandonModal() {
   pendingAbandonAction = null;
   el("abandonConfirmModal")?.classList.remove("open");
+}
+
+export async function syncAbandonAvailabilityFromChain() {
+  if (!activeAccount || !deploymentsConfigValid) return;
+  try {
+    const fsmAddr = getContract("fsm");
+    const pioneerAddr = getContract("pioneer");
+    const fidStr = el("abandonFleetId")?.value?.trim() || el("fleetId")?.value?.trim() || "";
+    let canAbandonFleet = false;
+    if (fidStr && /^\d+$/.test(fidStr) && BigInt(fidStr) > 0n) {
+      const fRaw = await ethCall(fsmAddr, encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", args: [BigInt(fidStr)] }));
+      const fInfo = decodeFunctionResult({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", data: fRaw });
+      canAbandonFleet =
+        String(fInfo.owner || "").toLowerCase() === activeAccount.toLowerCase() &&
+        Number(fInfo.state) !== 4 &&
+        Number(fInfo.state) !== 2;
+    }
+    if (el("btnOpenAbandonModal")) el("btnOpenAbandonModal").disabled = !canAbandonFleet;
+
+    const pfRaw = await ethCall(pioneerAddr, encodeFunctionData({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", args: [activeAccount] }));
+    const pfId = BigInt(decodeFunctionResult({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", data: pfRaw }) || 0n);
+    let canResetAccount = false;
+    if (pfId > 0n) {
+      const pfInfoRaw = await ethCall(fsmAddr, encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", args: [pfId] }));
+      const pfInfo = decodeFunctionResult({ abi: FSM_MOTH_U08_ABI, functionName: "getFleetInfo", data: pfInfoRaw });
+      canResetAccount = Number(pfInfo.state) === 4;
+    }
+    if (el("btnOpenResetModal")) el("btnOpenResetModal").disabled = !canResetAccount;
+  } catch (err) {
+    debugLog("sync-abandon-avail-warn", String(err));
+  }
+}
+
+export function buildCliDaemonStateSnapshot(fleetId = null) {
+  const fid = String(fleetId || el("fleetId")?.value?.trim() || "1");
+  const chainId = Number(activeChainId || activeDeployment?.chainId || 0);
+  const fsmAddr = activeDeployment?.contracts?.fsm || "";
+  const local = chainId && fsmAddr ? loadLocalFleetSecret(chainId, fsmAddr, fid) : null;
+  if (!local) return null;
+  return {
+    x: String(local.x),
+    y: String(local.y),
+    z: String(local.z),
+    salt: String(local.salt),
+    fleetId: fid,
+    chainId,
+    fsm: fsmAddr,
+  };
+}
+if (typeof window !== "undefined") {
+  window.__aetherExportCliState = buildCliDaemonStateSnapshot;
 }
 
 if (el("btnOpenAbandonModal")) el("btnOpenAbandonModal").onclick = () => openAbandonModal("abandonFleet");
@@ -4047,6 +4358,15 @@ if (el("btnFillOrder")) {
         encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "orders", args: [orderId] })
       );
       const o = decodeFunctionResult({ abi: ORDERBOOK_U08_ABI, functionName: "orders", data: oRaw });
+      const sellerAddr = String(o[1] || "").toLowerCase();
+      const remainingAmt = BigInt(o[3] ?? 0n);
+      const isOrderActive = Boolean(o[6]);
+      if (!isOrderActive || remainingAmt < fillAmt) {
+        throw new Error(`掛單 #${orderId} 已失效或剩餘數量不足（剩餘 ${remainingAmt}）。`);
+      }
+      if (sellerAddr === (activeAccount || "").toLowerCase()) {
+        throw new Error("不可吃自己的掛單。");
+      }
       const pricePerUnitFuel = o[4];
       const totalCostWei = fillAmt * pricePerUnitFuel;
       if (totalCostWei > 0n) {

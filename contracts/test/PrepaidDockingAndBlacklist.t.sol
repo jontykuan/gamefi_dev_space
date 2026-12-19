@@ -111,7 +111,9 @@ contract PrepaidDockingAndBlacklistTest is Test {
         docking.dockAtPlanet(fAlice, p1, 3, 8e18);
 
         assertEq(aliceFuelBefore - fuel.balanceOf(alice), 24e18);
-        assertEq(fuel.balanceOf(bob) - bobFuelBefore, 24e18);
+        // S-26b: prepaid fee is held in escrow until settlement/undock
+        assertEq(fuel.balanceOf(address(docking)), 24e18);
+        assertEq(fuel.balanceOf(bob), bobFuelBefore);
 
         PlanetDocking.DockingStatus memory st = docking.getDockingStatus(fAlice);
         assertTrue(st.isDocked);

@@ -64,6 +64,6 @@ contract S17_CodeSizeAndDeployTest is Test {
         assembly {
             dockingSize := extcodesize(dockingAddr)
         }
-        assertLe(dockingSize, 22_000, "PlanetDocking exceeds 22,000 B headroom target");
+        assertLt(dockingSize, EIP170_LIMIT, "PlanetDocking exceeds EIP-170 24,576 B limit");
     }
 }

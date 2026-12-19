@@ -85,14 +85,13 @@ contract S11a_NewbieOrbitAndHardAgeCutoffTest is Test {
         vm.expectRevert();
         fuel.transfer(collector, 1e18);
 
-        // Even after claiming 900e18 (>=800), sybil1 is still <14 days so still in newbie orbit until 14d elapses
-        assertTrue(pool.isInNewbieOrbit(sybil1));
+        // S-26a: AND graduation — claiming 900e18 (>=800) immediately graduates sybil1 even within 14 days!
+        assertFalse(pool.isInNewbieOrbit(sybil1));
 
-        // Warp past 14 days (total 15 days): sybil1 has >=800 claimed AND >=14d -> graduated out of newbie orbit!
+        // Warp past 14 days (total 15 days): sybil2 also graduates once 14 days elapse even with 0 claimed!
         vm.warp(block.timestamp + 15 days);
         assertFalse(pool.isInNewbieOrbit(sybil1));
-        // sybil2 never claimed (<800 FUEL) -> still in newbie orbit due to OR condition (<800 FUEL)
-        assertTrue(pool.isInNewbieOrbit(sybil2));
+        assertFalse(pool.isInNewbieOrbit(sybil2));
 
         // Graduated sybil1 is NOT docked at mainPlanetId=1 -> claim now reverts FleetNotDockedAtMainPlanet!
         vm.prank(sybil1);
