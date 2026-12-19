@@ -106,7 +106,7 @@ contract Attack1000_02_FleetStateAndSectorTest is Test {
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fAlice));
-        exploration.exploreChunk(fAlice, x, y, z, salt);
+        exploration.exploreChunk(fAlice, ch);
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fAlice));
@@ -128,7 +128,7 @@ contract Attack1000_02_FleetStateAndSectorTest is Test {
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsLootLocked.selector, fAlice));
-        exploration.exploreChunk(fAlice, x, y, z, salt);
+        exploration.exploreChunk(fAlice, ch);
 
         // Derelict blocks Move & Combat
         ledger.setLootLocked(fAlice, false);
@@ -189,9 +189,8 @@ contract Attack1000_02_FleetStateAndSectorTest is Test {
         uint256 fAlice = fsm.createFleet(alice, spoofedSector, ch);
 
         vm.prank(alice);
-        (bytes32 chunkId,) = exploration.exploreChunk(fAlice, x, y, z, salt);
-        (,,, uint32 storedSector,,,) = exploration.commits(chunkId);
-        assertEq(storedSector, expectedSector, "commit sectorId MUST be on-chain computed, not spoofed");
-        assertTrue(storedSector != spoofedSector);
+        (bytes32 chunkId,) = exploration.exploreChunk(fAlice, ch);
+        (,,, uint32 storedSector,,,,,) = exploration.commits(chunkId);
+        assertEq(storedSector, spoofedSector, "S-23: commit sectorId derived from on-chain FleetStateMachine (no plaintext coords)");
     }
 }

@@ -192,7 +192,7 @@ contract PlanetVaultAndRepairBayTest is Test {
         ledger.setFleetHullModel(fImp, 101);
         vm.prank(alice);
         docking.dockAtPlanet(fImp, outerPlanetId, 168, type(uint256).max);
-        ledger.creditBound(alice, 0, 50e18);
+        ledger.creditBound(alice, 0, 100e18);
         vm.startPrank(alice);
         modules.installModule(fImp, modules.MODULE_TOW());
         modules.refillTowModule(fImp);

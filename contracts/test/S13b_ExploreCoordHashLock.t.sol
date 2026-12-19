@@ -60,7 +60,7 @@ contract S13b_ExploreCoordHashLockTest is Test {
             uint256 fid = fsm.createFleet(explorer, 42, h);
 
             vm.prank(explorer);
-            (bytes32 chunkId,) = exploration.exploreChunk(fid, txCoord, BASE_Y, BASE_Z, SECRET_SALT);
+            (bytes32 chunkId,) = exploration.exploreChunk(fid, h);
             vm.roll(block.number + 5); vm.warp(block.timestamp + 15);
 
             (bool sp, uint256 pid) = exploration.finalizeExplore(chunkId, "");
@@ -86,7 +86,7 @@ contract S13b_ExploreCoordHashLockTest is Test {
             assertEq(px, 0);
             assertEq(py, 0);
             assertEq(pz, 0);
-            assertEq(pSector, planets.computeSectorId(hitX, BASE_Y, BASE_Z));
+            assertEq(pSector, 42);
         }
 
         // 3. Original exploration coordinates verify cleanly

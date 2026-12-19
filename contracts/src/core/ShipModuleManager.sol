@@ -28,6 +28,8 @@ contract ShipModuleManager is Ownable {
 
     uint16 public constant RES_HEX_STEEL = 4; // T2 material for warship tow balance (Pioneer exempt)
     uint256 public constant TOW_PREFILL_FUEL = 50e18;
+    uint256 public constant MODULE_TOW_INSTALL_COST = 25e18;
+    uint256 public constant MODULE_RADAR_INSTALL_COST = 50e18;
     uint256 public constant FUEL_PER_DISTANCE_UNIT = 5e16; // 0.05 FUEL/unit (matches FleetStateMachine)
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant MIN_TOW_MULTIPLIER_BPS = 13_000; // 1.3x
@@ -264,6 +266,9 @@ contract ShipModuleManager is Ownable {
         uint8 maxSlots = shipHullRegistry.getShipHull(modelId).moduleSlots;
         uint8 curUsed = usedModuleSlots[fleetId];
         if (curUsed >= maxSlots) revert ModuleSlotsExceeded(fleetId, curUsed, maxSlots);
+
+        uint256 installCost = moduleType == MODULE_TOW ? MODULE_TOW_INSTALL_COST : MODULE_RADAR_INSTALL_COST;
+        cargoLedger.consumeAssetBoundFirst(msg.sender, 0, installCost);
 
         usedModuleSlots[fleetId] = curUsed + 1;
         installedModuleCount[fleetId][moduleType] += 1;

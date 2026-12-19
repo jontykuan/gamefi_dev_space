@@ -43,7 +43,6 @@ contract S17_CodeSizeAndDeployTest is Test {
         _assertUnderEip170("Exploration", address(deployer.exploration()));
         _assertUnderEip170("PlanetDocking", address(deployer.docking()));
         _assertUnderEip170("MainPlanetPool", address(deployer.mainPool()));
-        _assertUnderEip170("Extractor", address(deployer.extractor()));
         _assertUnderEip170("PlanetInfra", address(deployer.infra()));
         _assertUnderEip170("FacilityRegistry", address(deployer.facilityRegistry()));
         _assertUnderEip170("YieldRegistry", address(deployer.yieldRegistry()));

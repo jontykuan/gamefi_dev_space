@@ -441,7 +441,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fCarol = fsm.createFleet(carol, planets.computeSectorId(500, 500, 500), ch);
 
         vm.prank(carol);
-        (bytes32 chunkId,) = exploration.exploreChunk(fCarol, 500, 500, 500, salt);
+        (bytes32 chunkId,) = exploration.exploreChunk(fCarol, ch);
         assertTrue(exploration.commitPaidWithBound(chunkId));
 
         // Roll forward and finalize until spawned (deterministic blockhash check or just verify tradable balance == 0)

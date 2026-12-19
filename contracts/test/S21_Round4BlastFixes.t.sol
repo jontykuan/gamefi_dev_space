@@ -122,7 +122,7 @@ contract S21_Round4BlastFixesTest is Test {
                 FleetStateMachine.FleetStateLocked.selector, fAlice, IFleetState.FleetState.InTransit
             )
         );
-        exploration.exploreChunk(fAlice, 10, 20, 30, keccak256("c_transit"));
+        exploration.exploreChunk(fAlice, keccak256("c_transit"));
 
         // 2. InTransit cannot instant-dock to cancel travel time
         vm.expectRevert(
@@ -178,7 +178,7 @@ contract S21_Round4BlastFixesTest is Test {
                 FleetStateMachine.FleetStateLocked.selector, fAlice, IFleetState.FleetState.SignalLost
             )
         );
-        exploration.exploreChunk(fAlice, 1, 2, 3, keccak256("c_sig"));
+        exploration.exploreChunk(fAlice, keccak256("c_sig"));
 
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -248,10 +248,12 @@ contract S21_Round4BlastFixesTest is Test {
         int32 oz = 0;
         bytes32 salt = bytes32(uint256(12345));
         bytes32 originHash = coordHasher.hashCoord(ox, oy, oz, salt);
-        uint256 fAlice = _spawnFleet(alice, 1, originHash);
+        uint32 mainSec = planets.computeSectorId(0, 0, 0);
+        bytes32 mainHash = planets.planetCoordHash(1);
+        uint256 fAlice = _spawnFleet(alice, mainSec, mainHash);
 
         vm.prank(deployer);
-        shipModuleManager.setPlanetCoord(1, 0, 0, 0, 1, bytes32(0));
+        shipModuleManager.setPlanetCoord(1, 0, 0, 0, mainSec, mainHash);
 
         vm.startPrank(alice);
         fuel.approve(address(shipModuleManager), type(uint256).max);
@@ -261,6 +263,11 @@ contract S21_Round4BlastFixesTest is Test {
         shipModuleManager.installModule(fAlice, 1); // MODULE_TOW
         shipModuleManager.refillTowModule(fAlice);
         docking.undock(fAlice);
+        vm.mockCall(address(fsm.moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
+        (uint64 arr,) = fsm.initiateMove(fAlice, mainSec, originHash, 1, 0, 0, hex"01");
+        vm.clearMockedCalls();
+        vm.warp(uint256(arr) + 1);
+        fsm.completeMove(fAlice);
         shipModuleManager.activateEmergencyTow(fAlice, ox, oy, oz, salt, 1);
         assertTrue(shipModuleManager.isTowImpounded(fAlice));
 
@@ -287,9 +294,8 @@ contract S21_Round4BlastFixesTest is Test {
     function test_S21_2_DerelictGuardsAndFinalizePreStateChecks() public {
         uint256 fTransit = _spawnFleet(alice, 1, keccak256("s21_der_tr"));
         uint256 fBattle = _spawnFleet(alice, 1, keccak256("s21_der_bt"));
-        bytes32 derSalt = keccak256("c_der");
-        bytes32 derHash = coordHasher.hashCoord(50, 60, 70, derSalt);
-        uint256 fDerelict = _spawnFleet(alice, 1, derHash);
+        bytes32 derHash = planets.planetCoordHash(1);
+        uint256 fDerelict = _spawnFleet(alice, planets.computeSectorId(0, 0, 0), derHash);
 
         vm.startPrank(deployer);
         fsm.transitionState(fTransit, IFleetState.FleetState.InTransit);
@@ -302,7 +308,7 @@ contract S21_Round4BlastFixesTest is Test {
         fuel.approve(address(exploration), type(uint256).max);
         fuel.approve(address(ledger), type(uint256).max);
         fuel.approve(address(docking), type(uint256).max);
-        (bytes32 chunkId,) = exploration.exploreChunk(fDerelict, 50, 60, 70, derSalt);
+        (bytes32 chunkId,) = exploration.exploreChunk(fDerelict, derHash);
         docking.dockAtPlanet(fDerelict, 1, 1, type(uint256).max);
         fsm.abandonFleet(fDerelict);
         vm.stopPrank();

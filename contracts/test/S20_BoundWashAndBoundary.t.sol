@@ -36,7 +36,7 @@ contract S20_BoundWashAndBoundaryTest is Test {
     function _onboardAndDockAtSilentHarbor(address player, bytes32 saltTag) internal returns (uint256 fleetId) {
         vm.startPrank(player);
         deploy.pioneerShip().claimStarterPack();
-        (, fleetId) = deploy.pioneerShip().mintPioneerShip(0, keccak256(abi.encodePacked(saltTag)));
+        (, fleetId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(fleetId, 1, 1, 1e18);
         vm.stopPrank();
     }
@@ -194,7 +194,7 @@ contract S20_BoundWashAndBoundaryTest is Test {
         // Onboard Alice (80 bound FUEL remaining after minting Pioneer, 0 tradable FUEL)
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s20-5"));
+        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         assertEq(deploy.fuel().balanceOf(alice), 0);
         uint256 boundBefore = ledger.getBoundBalance(alice, 0);
         assertGe(boundBefore, 80e18);
@@ -236,11 +236,8 @@ contract S20_BoundWashAndBoundaryTest is Test {
         deploy.pioneerShip().claimStarterPack();
         bytes32 salt = keccak256("t1-salt");
         bytes32 coordHash = deploy.coordHasher().hashCoord(100, 200, 300, salt);
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(
-            deploy.fsm().computeSectorId(100, 200, 300),
-            coordHash
-        );
-        (bytes32 chunkId,) = deploy.exploration().exploreChunk(fId, 100, 200, 300, salt);
+        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
+        (bytes32 chunkId,) = deploy.exploration().exploreChunk(fId, deploy.pioneerShip().spawnCoordHash());
         vm.stopPrank();
 
         uint256 aliceBoundBefore = ledger.getBoundBalance(alice, 0);

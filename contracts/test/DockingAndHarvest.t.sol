@@ -104,9 +104,10 @@ contract DockingAndHarvestTest is Test {
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 
-        // 2. Alice (planet owner) installs Lv.1 extractor -> auto-production credits address directly (no docked fleet)
+        // 2. S-23: Legacy Extractor install/claim are permanently deprecated
         vm.prank(alice);
-        extractor.installExtractor(planetId, 1); // rate = 100 * 1 * 2 = 200/hr, duty cycle 4h
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
+        extractor.installExtractor(planetId, 1);
 
         vm.warp(block.timestamp + 3 hours);
 
@@ -119,12 +120,9 @@ contract DockingAndHarvestTest is Test {
         assertEq(ledger.getFleetCargo(f1, 3), 39);
         assertEq(tokens.balanceOf(bob, 3), 0);
 
-        // Alice claims planet infra auto-output -> credited to Alice's address, NOT any fleet cargo
         vm.prank(alice);
-        uint256 infraAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(infraAmt, 30);
-        assertEq(extractor.getInfraAccountBalance(alice, 3), 30);
-        assertEq(tokens.balanceOf(alice, 3), 30);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
+        extractor.claimInfraToAddress(planetId);
     }
 
     /// @notice Strict permission isolation across fleet owner, planet owner/renter, and stranger.
@@ -155,26 +153,21 @@ contract DockingAndHarvestTest is Test {
         vm.expectRevert(PlanetDocking.UnauthorizedFleetOwner.selector);
         docking.undock(f1);
 
-        // Stranger cannot install or claim planet infra auto-production
+        // S-23: Legacy Extractor install & claim are permanently deprecated for all callers
         vm.prank(carol);
-        vm.expectRevert(abi.encodeWithSelector(Extractor.UnauthorizedPlanetOperator.selector, carol, planetId));
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
         extractor.installExtractor(planetId, 1);
 
         vm.prank(alice);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
         extractor.installExtractor(planetId, 1);
 
-        vm.warp(block.timestamp + 1 hours);
-        vm.prank(carol);
-        vm.expectRevert(abi.encodeWithSelector(Extractor.UnauthorizedPlanetOperator.selector, carol, planetId));
-        extractor.claimInfraToAddress(planetId);
-
-        // ERC-4907 renter CAN claim infra auto-production to their address
         vm.prank(alice);
         planets.setUser(planetId, bob, uint64(block.timestamp + 1 days));
         vm.prank(bob);
-        uint256 renterAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(renterAmt, 10);
-        assertEq(tokens.balanceOf(bob, 3), 10);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
+        extractor.claimInfraToAddress(planetId);
+        assertEq(tokens.balanceOf(bob, 3), 0);
     }
 
     /// @notice Comm-radius only (same sector, not physically docked) cannot load/unload cargo or start harvest.

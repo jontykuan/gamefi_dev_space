@@ -70,18 +70,18 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
         assertEq(deploy.ledger().getBoundBalance(alice, 0), 100e18);
-        (, ctx.aliceFleet) = deploy.pioneerShip().mintPioneerShip(ctx.startSector, ctx.startCoordHash);
+        (, ctx.aliceFleet) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         assertEq(deploy.ledger().getBoundBalance(alice, 0), 80e18);
         vm.stopPrank();
 
         vm.startPrank(bob);
         deploy.pioneerShip().claimStarterPack();
-        (, ctx.bobFleet) = deploy.pioneerShip().mintPioneerShip(ctx.startSector, ctx.startCoordHash);
+        (, ctx.bobFleet) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
 
         // Stage 4a: Exploration with authentic Drand Quicknet Round 1000 BLS12-381 proof
         vm.startPrank(alice);
-        (bytes32 chunkId,) = deploy.exploration().exploreChunk(ctx.aliceFleet, START_X, START_Y, START_Z, SALT);
+        (bytes32 chunkId,) = deploy.exploration().exploreChunk(ctx.aliceFleet, deploy.pioneerShip().spawnCoordHash());
         vm.stopPrank();
 
         vm.warp(vm.getBlockTimestamp() + QUICKNET_PERIOD);
@@ -187,7 +187,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.stopPrank();
 
         vm.startPrank(alice);
-        ctx.minerFleet = deploy.fsm().createFleetForSelf(ctx.startSector, ctx.startCoordHash);
+        ctx.minerFleet = deploy.fsm().createFleetForSelf(deploy.pioneerShip().spawnSectorId(), deploy.pioneerShip().spawnCoordHash());
         deploy.fuel().approve(address(deploy.docking()), 1_000e18);
         deploy.docking().dockAtPlanet(ctx.minerFleet, MAIN_PLANET_ID, 2, 10e18);
         deploy.shipyard().buildShip(ctx.minerFleet, 101);
@@ -458,14 +458,14 @@ contract FullPlayerJourneyAndLensTest is Test {
         // 1. Seed Alice & Bob with starter packs + Pioneer ships + FUEL/resources
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fAlice) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s09i_alice"));
+        (, uint256 fAlice) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(fAlice, MAIN_PLANET_ID, 2, 10e18);
         deploy.mainPool().startMining(fAlice);
         vm.stopPrank();
 
         vm.startPrank(bob);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fBob) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s09i_bob"));
+        (, uint256 fBob) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
 
         vm.startPrank(deployer);

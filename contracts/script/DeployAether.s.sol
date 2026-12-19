@@ -23,7 +23,6 @@ import {PlanetDeedNFT} from "../src/world/PlanetDeedNFT.sol";
 import {Exploration} from "../src/world/Exploration.sol";
 import {PlanetDocking} from "../src/world/PlanetDocking.sol";
 import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
-import {Extractor} from "../src/world/Extractor.sol";
 import {PlanetInfra} from "../src/world/PlanetInfra.sol";
 import {FacilityRegistry} from "../src/world/FacilityRegistry.sol";
 import {YieldRegistry} from "../src/world/YieldRegistry.sol";
@@ -65,7 +64,6 @@ contract DeployAether is Script {
     Exploration public exploration;
     PlanetDocking public docking;
     MainPlanetPool public mainPool;
-    Extractor public extractor;
     PlanetInfra public infra;
     FacilityRegistry public facilityRegistry;
     YieldRegistry public yieldRegistry;
@@ -103,7 +101,6 @@ contract DeployAether is Script {
         exploration = new Exploration(address(beacon), address(fsm), address(fuel), address(planets), address(coordHasher));
         docking = new PlanetDocking(address(fsm), 8);
         mainPool = new MainPlanetPool(address(pioneerShip), address(fsm), address(fuel), address(ledger), address(gameConfig));
-        extractor = new Extractor(address(planets), address(fsm), address(ledger));
         infra = new PlanetInfra(address(planets));
         facilityRegistry = new FacilityRegistry(address(planets), address(infra), address(fuel), address(tokens));
         yieldRegistry = new YieldRegistry();
@@ -154,7 +151,6 @@ contract DeployAether is Script {
         // FSM & Radar & Modules
         fsm.setAuthorizedModule(address(exploration), true);
         fsm.setAuthorizedModule(address(docking), true);
-        fsm.setAuthorizedModule(address(extractor), true);
         fsm.setAuthorizedModule(address(radar), true);
         fsm.setAuthorizedModule(address(combat), true);
         fsm.setAuthorizedModule(address(shipModuleManager), true);
@@ -206,17 +202,11 @@ contract DeployAether is Script {
         mainPool.setBoundOutputEnabled(true);
         mainPool.setTriSplitBoundEnabled(true);
 
-        // Extractor & FacilityRegistry
-        extractor.setGameConfig(address(gameConfig));
-        extractor.setResourceTokens(address(tokens));
-        tokens.setOperator(address(extractor), true);
         tokens.setOperator(address(facilityRegistry), true);
         fuel.setMinter(address(facilityRegistry), true);
         facilityRegistry.setGameConfig(address(gameConfig));
         facilityRegistry.setCargoLedger(address(ledger));
         ledger.setAuthorizedModule(address(facilityRegistry), true);
-        facilityRegistry.setAuthorizedVeinConsumer(address(extractor), true);
-        extractor.setFacilityRegistry(address(facilityRegistry));
 
         // FSM & PioneerShip
         fsm.setFuelToken(address(fuel));
@@ -253,7 +243,6 @@ contract DeployAether is Script {
         tokens.setOperator(address(shipyard), true);
         shipRepair.setRepairBayProvider(address(planetVaultAndRepairBay));
         combat.setPlanetDocking(address(docking));
-        ledger.setAuthorizedModule(address(extractor), true);
         ledger.setAuthorizedModule(address(combat), true);
         fsm.setAuthorizedModule(address(deepSpaceTrade), true);
         ledger.setAuthorizedModule(address(deepSpaceTrade), true);
@@ -298,8 +287,17 @@ contract DeployAether is Script {
         infra.setFacilityRegistry(address(facilityRegistry));
         infra.setAuthorizedMarket(address(market), true);
 
-        // Genesis Main Planet #1 (origin hub): Infra Lv.3 + Public so docking, refining, and main shipyard work immediately
-        uint256 mainPlanetId = planets.mintPlanet(planets.owner(), 0, 1, 129_600, 3);
+        // Genesis Main Planet #1 (Silent Harbor): locked real coordHash + non-zero sectorId, wired across Onboarding/Ledger/DeepSpaceTrade
+        uint32 mainSectorId = planets.computeSectorId(0, 0, 0);
+        bytes32 mainCoordHash = keccak256("AETHER_DEFAULT_HOME_PLANET_1");
+        require(mainSectorId != 0, "mainSectorId must be non-zero");
+        uint256 mainPlanetId = planets.mintPlanetWithCoordHash(planets.owner(), 0, mainSectorId, 1, 129_600, 3, mainCoordHash);
+        require(planets.planetCoordHash(mainPlanetId) == mainCoordHash && mainCoordHash != bytes32(0), "mainPlanet coordHash not locked");
+        pioneerShip.setSpawnLocation(mainSectorId, mainCoordHash);
+        shipModuleManager.setPlanetCoord(1, 0, 0, 0, mainSectorId, mainCoordHash);
+        ledger.setDefaultHomePlanet(mainPlanetId, mainSectorId, mainCoordHash);
+        deepSpaceTrade.setMainPlanetSectorId(mainSectorId);
+        require(deepSpaceTrade.mainPlanetSectorId() == mainSectorId, "deepSpaceTrade mainSectorId mismatch");
         infra.setInfraLevel(mainPlanetId, 3);
         infra.setMainPlanetCommFloor(mainPlanetId, 2);
         docking.setPublicPlanet(mainPlanetId, true);

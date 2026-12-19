@@ -65,11 +65,11 @@ const SELECTORS = {
   allowance: sel("allowance(address,address)"),
   balanceOf: sel("balanceOf(address)"),
   getBoundBalance: sel("getBoundBalance(address,uint16)"),
-  computeChunkId: sel("computeChunkId(int32,int32,int32)"),
+  computeChunkId: sel("computeChunkIdFromHash(bytes32)"),
   commits: sel("commits(bytes32)"),
   claimStarterPack: sel("claimStarterPack()"),
   mintPioneerShip: sel("mintPioneerShip(uint32,bytes32)"),
-  exploreChunk: sel("exploreChunk(uint256,int32,int32,int32,bytes32)"),
+  exploreChunk: sel("exploreChunk(uint256,bytes32)"),
   finalizeExplore: sel("finalizeExplore(bytes32,bytes)"),
   registerStealth: sel("registerStealth(uint32,uint256)"),
   dockAtPlanet: sel("dockAtPlanet(uint256,uint256,uint256,uint256)"),
@@ -136,10 +136,12 @@ async function main() {
         { type: "uint32" },
         { type: "uint32" },
         { type: "uint64" },
+        { type: "uint64" },
+        { type: "uint16" },
         { type: "bytes32" },
         { type: "bool" },
       ],
-      [mockAccount, 1n, 1, 1, 1000n, mockHashCoord, false]
+      [mockAccount, 1n, 1, 1, 1000n, 1300n, 2000, mockHashCoord, false]
     );
     const encFleetActive = encodeAbiParameters(
       [

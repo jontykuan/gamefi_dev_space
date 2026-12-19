@@ -76,17 +76,16 @@ contract WorldAndTradeTest is Test {
 
         vm.startPrank(alice);
         fuel.approve(address(exploration), 55e18);
-        (bytes32 chunkId, uint32 zoneId) = exploration.exploreChunk(fleetId, 10, 20, 30, salt);
-        assertEq(chunkId, exploration.computeChunkId(10, 20, 30));
-        assertEq(zoneId, exploration.computeZoneId(10, 20, 30));
+        (bytes32 chunkId, uint32 zoneId) = exploration.exploreChunk(fleetId, hasher.hashCoord(10, 20, 30, salt));
+        assertEq(chunkId, exploration.computeChunkIdFromHash(hasher.hashCoord(10, 20, 30, salt)));
+        assertEq(zoneId, exploration.computeZoneIdFromHash(1, hasher.hashCoord(10, 20, 30, salt)));
         vm.stopPrank();
 
-        // Another fleet in the same 16x16x16 chunk cannot spoof zoneId to re-explore
-        bytes32 coordHash2 = hasher.hashCoord(11, 21, 31, salt);
-        uint256 fleetId2 = fsm.createFleet(bob, 1, coordHash2);
+        // Another fleet at the same coordHash cannot re-explore the same chunk
+        uint256 fleetId2 = fsm.createFleet(bob, 1, coordHash);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(Exploration.ChunkAlreadyExplored.selector, chunkId));
-        exploration.exploreChunk(fleetId2, 11, 21, 31, salt);
+        exploration.exploreChunk(fleetId2, coordHash);
 
         vm.warp(block.timestamp + 6);
         uint256 aliceBeforeFinalize = fuel.balanceOf(alice);
@@ -121,20 +120,9 @@ contract WorldAndTradeTest is Test {
 
     function test_T203_ExtractorDutyCycleAndERC4907() public {
         uint256 planetId = planets.mintPlanet(alice, 1, 1, 100_000, 1);
-        uint256 f1 = fsm.createFleet(alice, 1, keccak256("f1"));
         vm.prank(alice);
-        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
-
-        vm.startPrank(alice);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
         extractor.installExtractor(planetId, 1);
-        planets.setUser(planetId, bob, uint64(block.timestamp + 2 days));
-        vm.stopPrank();
-
-        vm.warp(block.timestamp + 12 hours);
-        assertEq(extractor.pendingOutput(planetId), 40);
-
-        vm.prank(bob);
-        extractor.maintainExtractor(planetId);
     }
 
     function test_T204_T205_AntiGriefingUnitWeightQuotaAndCancelRefund() public {

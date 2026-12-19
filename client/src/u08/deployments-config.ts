@@ -1,15 +1,17 @@
-// U-08a: Auto-loaded deployments.json registry + unified EIP-712 deterministic salt & WAL enforcement.
-// Zero manual contract address entry; zero random salt generation.
+// U-08a / U-11: Auto-loaded deployments.json registry with strict startup validation +
+// unified EIP-712 deterministic salt & AES-GCM WAL key session (locked verifyingContract).
 
 import type { Hex } from "viem";
 import {
   buildEip712SaltTypedData,
   deriveDeterministicSaltFromSignature,
+  deriveWalAesGcmKey,
+  isValidNonZeroAddress,
   EIP712_PHISHING_WARNING_ZH,
   EIP712_SALT_BOUNDARY_NOTICE_ZH,
   type Eip712TypedDataSigner,
 } from "../u01/eip712-vault.ts";
-import { PendingCoordWal, type WalEntry } from "../u01/pending-wal.ts";
+import { EncryptedIndexedDbWal, PendingCoordWal, type WalEntry } from "../u01/pending-wal.ts";
 import bundledDeployments from "../../web/deployments.json";
 
 export interface DeploymentContracts {
@@ -37,6 +39,21 @@ export interface DeploymentContracts {
   combat: `0x${string}`;
 }
 
+export const REQUIRED_DEPLOYMENT_CONTRACT_KEYS: readonly (keyof DeploymentContracts)[] = [
+  "radar",
+  "fsm",
+  "pioneer",
+  "hasher",
+  "exploration",
+  "fuel",
+  "infra",
+  "market",
+  "planets",
+  "docking",
+  "mainPool",
+  "ledger",
+] as const;
+
 export interface NetworkDeployment {
   chainId: number;
   name: string;
@@ -62,6 +79,45 @@ export const TACTICAL_HINTS_ZH = {
   step3: "鎖定目前座標發起探索，結算後有機會發現新星球或獲返還燃料。",
   step4: "進入靜默模式隱藏座標，並於深空航行中維持訊號靜默。",
 } as const;
+
+/**
+ * U-11: Strictly validates a NetworkDeployment at startup:
+ * - Positive integer chainId (matching expectedChainId if provided)
+ * - Every required contract address is a valid 40-hex EVM address and NOT the zero address.
+ */
+export function validateDeploymentConfig(
+  dep: NetworkDeployment | null | undefined,
+  expectedChainId?: number | null
+): { ok: true } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  if (!dep || typeof dep !== "object") {
+    return { ok: false, errors: ["deployments.json 缺少有效的網路部署設定。"] };
+  }
+  const cid = Number(dep.chainId);
+  if (!Number.isInteger(cid) || cid <= 0) {
+    errors.push(`無效的目標鏈編號 (chainId=${String(dep.chainId)})`);
+  }
+  if (expectedChainId != null && Number(expectedChainId) > 0 && cid !== Number(expectedChainId)) {
+    errors.push(`網路 chainId 不符：預期 ${expectedChainId}，設定檔為 ${cid}`);
+  }
+  const contracts = (dep.contracts || {}) as Record<string, unknown>;
+  for (const key of REQUIRED_DEPLOYMENT_CONTRACT_KEYS) {
+    const val = contracts[key];
+    if (!isValidNonZeroAddress(val)) {
+      errors.push(`必要合約地址無效或為零地址：${key} = ${String(val ?? "(missing)")}`);
+    }
+  }
+  // Any populated optional contract must also be a valid non-zero EVM address (never 0x000...000 or malformed hex)
+  for (const [key, val] of Object.entries(contracts)) {
+    if (typeof val === "string" && val.trim() !== "" && !isValidNonZeroAddress(val)) {
+      errors.push(`合約地址格式無效或為零地址：${key} = ${val}`);
+    }
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true };
+}
 
 export async function loadDeploymentsManifest(
   url = "./deployments.json",
@@ -97,37 +153,74 @@ export function selectNetworkDeployment(
 }
 
 /**
- * Unified EIP-712 session salt manager:
- * - Caches masterSignature in memory for the current session only (never stores raw signature in localStorage).
- * - In incognito / new browser, re-signing EIP-712 deterministically restores the exact same salt for any (fleetId, nonce).
- * - Always writes a PendingCoordWal entry BEFORE broadcasting mint or move transactions.
+ * Unified EIP-712 session salt & WAL key manager:
+ * - Caches masterSignature & derived AES-GCM CryptoKey in volatile memory for the active (account, chainId, verifyingContract) only.
+ * - Cleared immediately on accountsChanged or chainChanged so the new account MUST re-sign EIP-712.
  */
 export class UnifiedEip712SaltSession {
   private cachedSignature: Hex | null = null;
   private cachedChainId: number | null = null;
+  private cachedVerifyingContract: string | null = null;
+  private cachedAccount: string | null = null;
+  private cachedWalKey: CryptoKey | null = null;
 
   clearSession(): void {
     this.cachedSignature = null;
     this.cachedChainId = null;
+    this.cachedVerifyingContract = null;
+    this.cachedAccount = null;
+    this.cachedWalKey = null;
+  }
+
+  hasCachedSignature(): boolean {
+    return this.cachedSignature !== null;
+  }
+
+  getCachedWalKey(): CryptoKey | null {
+    return this.cachedWalKey;
   }
 
   async ensureMasterSignature(
     signer: Eip712TypedDataSigner,
-    chainId: number
-  ): Promise<{ masterSignature: Hex; warningZh: string; boundaryNoticeZh: string }> {
-    if (this.cachedSignature && this.cachedChainId === chainId) {
+    chainId: number,
+    verifyingContract?: string,
+    account?: string
+  ): Promise<{ masterSignature: Hex; verifyingContract: `0x${string}`; walKey: CryptoKey | null; warningZh: string; boundaryNoticeZh: string }> {
+    const typedData = buildEip712SaltTypedData(chainId, verifyingContract);
+    const resolvedContract = typedData.domain.verifyingContract;
+    const normAcc = (account || "").toLowerCase();
+
+    if (
+      this.cachedSignature &&
+      this.cachedChainId === chainId &&
+      this.cachedVerifyingContract?.toLowerCase() === resolvedContract.toLowerCase() &&
+      (!normAcc || this.cachedAccount === normAcc)
+    ) {
       return {
         masterSignature: this.cachedSignature,
+        verifyingContract: resolvedContract,
+        walKey: this.cachedWalKey,
         warningZh: EIP712_PHISHING_WARNING_ZH,
         boundaryNoticeZh: EIP712_SALT_BOUNDARY_NOTICE_ZH,
       };
     }
-    const typedData = buildEip712SaltTypedData(chainId);
+
     const sig = await signer.signTypedData(typedData);
     this.cachedSignature = sig;
     this.cachedChainId = chainId;
+    this.cachedVerifyingContract = resolvedContract;
+    this.cachedAccount = normAcc || null;
+
+    let walKey: CryptoKey | null = null;
+    if (normAcc && globalThis.crypto?.subtle) {
+      walKey = await deriveWalAesGcmKey(sig, normAcc, chainId, resolvedContract);
+      this.cachedWalKey = walKey;
+    }
+
     return {
       masterSignature: sig,
+      verifyingContract: resolvedContract,
+      walKey,
       warningZh: EIP712_PHISHING_WARNING_ZH,
       boundaryNoticeZh: EIP712_SALT_BOUNDARY_NOTICE_ZH,
     };
@@ -136,7 +229,9 @@ export class UnifiedEip712SaltSession {
   async deriveAndRecordWal(params: {
     signer: Eip712TypedDataSigner;
     chainId: number;
-    wal: PendingCoordWal;
+    verifyingContract?: string;
+    account?: string;
+    wal: PendingCoordWal | EncryptedIndexedDbWal;
     fleetId: bigint | number | string;
     nonce: bigint | number | string;
     action: "move" | "explore" | "stealth_register";
@@ -144,7 +239,12 @@ export class UnifiedEip712SaltSession {
     to: { x: string | number; y: string | number; z: string | number };
     computeCoordHash: (x: number, y: number, z: number, saltHex: Hex) => Promise<string> | string;
   }): Promise<{ saltHex: Hex; saltDecimal: string; coordHash: string; walEntry: WalEntry }> {
-    const { masterSignature } = await this.ensureMasterSignature(params.signer, params.chainId);
+    const { masterSignature, walKey } = await this.ensureMasterSignature(
+      params.signer,
+      params.chainId,
+      params.verifyingContract,
+      params.account
+    );
     const saltHex = deriveDeterministicSaltFromSignature(masterSignature, params.fleetId, params.nonce);
     const saltDecimal = BigInt(saltHex).toString();
     const coordHash = await params.computeCoordHash(
@@ -153,7 +253,7 @@ export class UnifiedEip712SaltSession {
       Number(params.to.z),
       saltHex
     );
-    const walEntry = params.wal.appendPending({
+    const entryInput = {
       fleetId: String(params.fleetId),
       action: params.action,
       fromX: String(params.from.x),
@@ -164,7 +264,16 @@ export class UnifiedEip712SaltSession {
       toZ: String(params.to.z),
       salt: saltHex,
       targetCoordHash: coordHash,
-    });
+    };
+    let walEntry: WalEntry;
+    if (params.wal instanceof EncryptedIndexedDbWal) {
+      if (params.account && walKey) {
+        params.wal.setSessionKey(params.account, walKey);
+      }
+      walEntry = await params.wal.appendPendingAsync(entryInput);
+    } else {
+      walEntry = params.wal.appendPending(entryInput);
+    }
     return { saltHex, saltDecimal, coordHash, walEntry };
   }
 }

@@ -40,12 +40,16 @@ contract Exploration {
     uint256 public constant DEFAULT_FIRST_DISCOVERY_BONUS_BPS = 6_500; // 65%
     uint256 public firstDiscoveryBonusBps = DEFAULT_FIRST_DISCOVERY_BONUS_BPS;
 
+    uint64 public constant FINALIZE_WINDOW_ROUNDS = 300;
+
     struct ExploreCommit {
         address explorer;
         uint256 fleetId;
         uint32 zoneId;
         uint32 sectorId;
         uint64 targetRound;
+        uint64 deadlineRound;
+        uint16 lockedProbBps;
         bytes32 coordHash;
         bool finalized;
     }
@@ -63,6 +67,7 @@ contract Exploration {
     error InvalidCoordHash();
     error UnauthorizedExplorer();
     error InvalidFirstDiscoveryBonusBps(uint256 bps);
+    error ExploreCommitExpired(bytes32 chunkId, uint64 deadlineRound, uint64 currentRound);
 
     event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound);
     event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId);
@@ -113,23 +118,29 @@ contract Exploration {
         return raw < DYNAMIC_SPAWN_FLOOR_BPS ? DYNAMIC_SPAWN_FLOOR_BPS : raw;
     }
 
+    /// @notice S-23: Deterministic commitment-based chunk ID (no plaintext coords/salt in calldata).
+    function computeChunkIdFromHash(bytes32 coordHash) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked("AETHER_CHUNK", coordHash));
+    }
+
+    function computeZoneIdFromHash(uint32 sectorId, bytes32 coordHash) public pure returns (uint32) {
+        return uint32(uint256(keccak256(abi.encodePacked("AETHER_ZONE", sectorId, coordHash))));
+    }
+
     function exploreChunk(
         uint256 fleetId,
-        int32 x,
-        int32 y,
-        int32 z,
-        bytes32 salt
+        bytes32 coordHash
     ) external returns (bytes32 chunkId, uint32 zoneId) {
         IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedExplorer();
-        if (coordHasher.hashCoord(x, y, z, salt) != info.coordHash) {
+        if (coordHash == bytes32(0) || coordHash != info.coordHash) {
             revert InvalidCoordHash();
         }
 
-        chunkId = computeChunkId(x, y, z);
-        zoneId = computeZoneId(x, y, z);
-        uint32 computedSectorId = planets.computeSectorId(x, y, z);
+        chunkId = computeChunkIdFromHash(coordHash);
+        zoneId = computeZoneIdFromHash(info.sectorId, coordHash);
+        uint32 computedSectorId = info.sectorId;
         if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
 
         if (info.state != IFleetState.FleetState.IdleExposed) {
@@ -145,13 +156,17 @@ contract Exploration {
         }
 
         uint64 targetRound = beacon.targetRoundAfter(1);
+        uint64 deadlineRound = targetRound + FINALIZE_WINDOW_ROUNDS;
+        uint16 lockedProbBps = uint16(computeDynamicSpawnRateBps(sectorPlanetCount[computedSectorId]));
         commits[chunkId] = ExploreCommit({
             explorer: msg.sender,
             fleetId: fleetId,
             zoneId: zoneId,
             sectorId: computedSectorId,
             targetRound: targetRound,
-            coordHash: info.coordHash,
+            deadlineRound: deadlineRound,
+            lockedProbBps: lockedProbBps,
+            coordHash: coordHash,
             finalized: false
         });
 
@@ -164,6 +179,10 @@ contract Exploration {
         if (c.finalized) revert AlreadyFinalized(chunkId);
         if (fleetState.getFleetState(c.fleetId) == IFleetState.FleetState.Derelict) {
             revert FleetIsDerelict(c.fleetId);
+        }
+        uint64 curRound = beacon.currentRound();
+        if (curRound > c.deadlineRound) {
+            revert ExploreCommitExpired(chunkId, c.deadlineRound, curRound);
         }
 
         c.finalized = true;
@@ -183,7 +202,7 @@ contract Exploration {
         }
 
         uint256 sectorN = sectorPlanetCount[c.sectorId];
-        uint256 probBps = computeDynamicSpawnRateBps(sectorN);
+        uint256 probBps = uint256(c.lockedProbBps);
         spawned = (uint256(rand) % BPS_DENOM) < probBps;
         if (spawned) {
             zonePlanetCount[c.zoneId] += 1;

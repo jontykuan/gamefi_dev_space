@@ -54,6 +54,8 @@ contract GravityWaveRadar is Ownable {
     mapping(address => bool) public authorizedModules;
     mapping(uint32 => uint256[]) private _stealthFleets;
     mapping(uint256 => uint256) private _stealthIndexPlusOne;
+    mapping(uint256 => uint32) private _stealthSectorOf;
+    error StealthSectorMismatch(uint256 fleetId, uint32 providedSector, uint32 actualSector);
     mapping(uint32 => SectorHeat) public sectorHeat;
 
     uint256 public nextPingId = 1;
@@ -134,6 +136,7 @@ contract GravityWaveRadar is Ownable {
         if (_stealthIndexPlusOne[fleetId] != 0) return;
         _stealthFleets[sectorId].push(fleetId);
         _stealthIndexPlusOne[fleetId] = _stealthFleets[sectorId].length;
+        _stealthSectorOf[fleetId] = sectorId;
         emit StealthRegistered(sectorId, fleetId);
     }
 
@@ -142,6 +145,13 @@ contract GravityWaveRadar is Ownable {
         if (msg.sender != info.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedStealthCaller(msg.sender);
         }
+        if (info.sectorId != sectorId || _stealthSectorOf[fleetId] != sectorId) {
+            revert StealthSectorMismatch(fleetId, sectorId, info.sectorId);
+        }
+        if (info.state != IFleetState.FleetState.Stealth) {
+            revert InvalidFleetStateForAction(fleetId, info.state, IFleetState.FleetState.Stealth);
+        }
+        fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
         _removeStealthInternal(sectorId, fleetId);
     }
 
@@ -155,8 +165,15 @@ contract GravityWaveRadar is Ownable {
     function _removeStealthInternal(uint32 sectorId, uint256 fleetId) internal {
         uint256 idxPlusOne = _stealthIndexPlusOne[fleetId];
         if (idxPlusOne == 0) return;
+        uint32 actualSector = _stealthSectorOf[fleetId];
+        uint32 targetSector = actualSector != 0 ? actualSector : sectorId;
         uint256 idx = idxPlusOne - 1;
-        uint256[] storage arr = _stealthFleets[sectorId];
+        uint256[] storage arr = _stealthFleets[targetSector];
+        if (idx >= arr.length || arr[idx] != fleetId) {
+            delete _stealthIndexPlusOne[fleetId];
+            delete _stealthSectorOf[fleetId];
+            return;
+        }
         uint256 lastIdx = arr.length - 1;
         if (idx != lastIdx) {
             uint256 moved = arr[lastIdx];
@@ -165,7 +182,8 @@ contract GravityWaveRadar is Ownable {
         }
         arr.pop();
         delete _stealthIndexPlusOne[fleetId];
-        emit StealthRemoved(sectorId, fleetId);
+        delete _stealthSectorOf[fleetId];
+        emit StealthRemoved(targetSector, fleetId);
     }
 
     function initiatePing(uint32 sectorId, uint64 beaconRound, bytes calldata beaconProof)

@@ -253,7 +253,7 @@ contract BoundLedgerAndResourcesTest is Test {
         (, uint256 fPioneer) = pioneer.mintPioneerShip(1, coordHash); // 80e18 bound left
 
         // Explore costs 55e18 -> paid from bound -> 25e18 bound left, 0 unbound
-        (bytes32 chunkId,) = exploration.exploreChunk(fPioneer, 100, 200, 300, salt);
+        (bytes32 chunkId,) = exploration.exploreChunk(fPioneer, hasher.hashCoord(100, 200, 300, salt));
         assertEq(ledger.getBoundBalance(alice, 0), 25e18);
         assertEq(fuel.balanceOf(alice), 0);
 

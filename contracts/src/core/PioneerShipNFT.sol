@@ -48,6 +48,12 @@ contract PioneerShipNFT is ERC721, Ownable {
     error StarterPackNotClaimed(address player);
     error PioneerAlreadyMinted(address player, uint256 existingTokenId);
     error PioneerNonTransferable();
+    error InvalidSpawnCoord(uint32 sectorId, bytes32 coordHash);
+
+    uint32 public spawnSectorId;
+    bytes32 public spawnCoordHash;
+
+    event SpawnLocationUpdated(uint32 sectorId, bytes32 coordHash);
     error InvalidStarterGrantBounds(uint256 minGrant, uint256 maxGrant);
     error UnauthorizedOnboardingReset(address caller);
     error ActiveFleetsStillExist(address player, uint256 activeCount);
@@ -129,6 +135,14 @@ contract PioneerShipNFT is ERC721, Ownable {
         return raw;
     }
 
+    /// @notice S-23: Locks on-chain spawn location (Silent Harbor) so players cannot self-fill target coords at mint.
+    function setSpawnLocation(uint32 _sectorId, bytes32 _coordHash) external onlyOwner {
+        if (_sectorId == 0 || _coordHash == bytes32(0)) revert InvalidSpawnCoord(_sectorId, _coordHash);
+        spawnSectorId = _sectorId;
+        spawnCoordHash = _coordHash;
+        emit SpawnLocationUpdated(_sectorId, _coordHash);
+    }
+
     /// @notice Tutorial Step 1: claim one-time starter FUEL pack per address.
     function claimStarterPack() external {
         if (starterClaimed[msg.sender]) revert StarterPackAlreadyClaimed(msg.sender);
@@ -162,13 +176,23 @@ contract PioneerShipNFT is ERC721, Ownable {
         pioneerTokenOf[msg.sender] = tokenId;
         _safeMint(msg.sender, tokenId);
 
-        fleetId = fleetState.createFleet(msg.sender, sectorId, coordHash);
+        uint32 effSectorId = sectorId;
+        bytes32 effCoordHash = coordHash;
+        if (spawnCoordHash != bytes32(0)) {
+            if ((coordHash != bytes32(0) && coordHash != spawnCoordHash) || (sectorId != 0 && sectorId != spawnSectorId)) {
+                revert InvalidSpawnCoord(sectorId, coordHash);
+            }
+            effSectorId = spawnSectorId;
+            effCoordHash = spawnCoordHash;
+        }
+
+        fleetId = fleetState.createFleet(msg.sender, effSectorId, effCoordHash);
         pioneerFleetOf[msg.sender] = fleetId;
         if (address(cargoLedger) != address(0)) {
             cargoLedger.setFleetHullModel(fleetId, PIONEER_HULL_MODEL_ID);
         }
 
-        emit PioneerShipMinted(msg.sender, tokenId, fleetId, sectorId, coordHash);
+        emit PioneerShipMinted(msg.sender, tokenId, fleetId, effSectorId, effCoordHash);
     }
 
     /// @notice S-19: Resets onboarding state after a player abandons all fleets & calls `abandonAndResetAccount`,

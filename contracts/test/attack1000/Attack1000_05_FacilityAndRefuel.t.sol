@@ -97,27 +97,14 @@ contract Attack1000_05_FacilityAndRefuel is Test {
 
     /// @notice Vector 14: 100h idle + maintainExtractor / payMaintenance cannot retroactively mint 25x duty-cycle output.
     function test_V14_MaintainForcesSettleBlocks25xIdleExploit() public {
-        // --- Part A: Legacy Extractor ---
+        // --- Part A: S-23 Legacy Extractor is permanently deprecated ---
         vm.prank(ownerAddr);
-        extractor.installExtractor(outerPlanetId, 1); // Lv.1: 4h duty cycle, rate = 10/h => max 40 per cycle
-
-        // Idle for 100 hours (25x the 4h duty cycle)
-        vm.warp(block.timestamp + 100 hours);
-        assertEq(extractor.pendingOutput(outerPlanetId), 40, "capped at 4h before maintain");
-
-        // Maintain at t=100h: previously reset lastMaintainAt without advancing lastClaimAt -> yielded 1000 (25x)!
-        vm.prank(ownerAddr);
-        extractor.maintainExtractor(outerPlanetId);
-        assertEq(extractor.pendingOutput(outerPlanetId), 40, "S-15d: no retroactive 25x mint after maintain");
-
-        // Another 4h produces strictly 1 more duty cycle (+40 => 80 total)
-        vm.warp(block.timestamp + 4 hours);
-        assertEq(extractor.pendingOutput(outerPlanetId), 80, "exactly 2 duty cycles total");
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
+        extractor.installExtractor(outerPlanetId, 1);
 
         vm.prank(ownerAddr);
-        uint256 claimedExt = extractor.claimInfraToAddress(outerPlanetId);
-        assertEq(claimedExt, 80);
-        assertEq(extractor.pendingOutput(outerPlanetId), 0);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
+        extractor.claimInfraToAddress(outerPlanetId);
 
         // --- Part B: FacilityRegistry (maintainExtractor AND prepaid payMaintenance) ---
         vm.startPrank(ownerAddr);

@@ -113,6 +113,19 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
+    "name": "FINALIZE_WINDOW_ROUNDS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_FIRST_DISCOVERY_BONUS_BPS",
     "inputs": [],
     "outputs": [
@@ -245,6 +258,16 @@ export const EXPLORATION_ABI = [
         "internalType": "uint64"
       },
       {
+        "name": "deadlineRound",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "lockedProbBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
         "name": "coordHash",
         "type": "bytes32",
         "internalType": "bytes32"
@@ -275,6 +298,25 @@ export const EXPLORATION_ABI = [
         "name": "z",
         "type": "int32",
         "internalType": "int32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "computeChunkIdFromHash",
+    "inputs": [
+      {
+        "name": "coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
       }
     ],
     "outputs": [
@@ -349,6 +391,30 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
+    "name": "computeZoneIdFromHash",
+    "inputs": [
+      {
+        "name": "sectorId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
     "name": "coordHasher",
     "inputs": [],
     "outputs": [
@@ -370,22 +436,7 @@ export const EXPLORATION_ABI = [
         "internalType": "uint256"
       },
       {
-        "name": "x",
-        "type": "int32",
-        "internalType": "int32"
-      },
-      {
-        "name": "y",
-        "type": "int32",
-        "internalType": "int32"
-      },
-      {
-        "name": "z",
-        "type": "int32",
-        "internalType": "int32"
-      },
-      {
-        "name": "salt",
+        "name": "coordHash",
         "type": "bytes32",
         "internalType": "bytes32"
       }
@@ -710,6 +761,27 @@ export const EXPLORATION_ABI = [
         "name": "chunkId",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "ExploreCommitExpired",
+    "inputs": [
+      {
+        "name": "chunkId",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "deadlineRound",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "currentRound",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ]
   },
@@ -23010,6 +23082,27 @@ export const GRAVITY_WAVE_RADAR_ABI = [
   },
   {
     "type": "error",
+    "name": "StealthSectorMismatch",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "providedSector",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "actualSector",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "UnauthorizedResponder",
     "inputs": []
   },
@@ -23567,6 +23660,24 @@ export const PIONEER_SHIP_NFT_ABI = [
   },
   {
     "type": "function",
+    "name": "setSpawnLocation",
+    "inputs": [
+      {
+        "name": "_sectorId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "_coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "setStarterGrantBounds",
     "inputs": [
       {
@@ -23605,6 +23716,32 @@ export const PIONEER_SHIP_NFT_ABI = [
         "name": "",
         "type": "address",
         "internalType": "contract ShipHullRegistry"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "spawnCoordHash",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "spawnSectorId",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "stateMutability": "view"
@@ -23900,6 +24037,25 @@ export const PIONEER_SHIP_NFT_ABI = [
   },
   {
     "type": "event",
+    "name": "SpawnLocationUpdated",
+    "inputs": [
+      {
+        "name": "sectorId",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
+      },
+      {
+        "name": "coordHash",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "StarterPackClaimed",
     "inputs": [
       {
@@ -24089,6 +24245,22 @@ export const PIONEER_SHIP_NFT_ABI = [
         "name": "tokenId",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "InvalidSpawnCoord",
+    "inputs": [
+      {
+        "name": "sectorId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
       }
     ]
   },

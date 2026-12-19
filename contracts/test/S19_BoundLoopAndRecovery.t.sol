@@ -22,7 +22,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
     function test_S19a_PureBoundBuildSecondShip_NonTransferableAndDismantleToBound() public {
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s19-a"));
+        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(fId, 1, 1, 1e18);
         vm.stopPrank();
 
@@ -66,7 +66,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
     function test_S19b_MarkDerelict_ReleasesBerthIdempotently() public {
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s19-b"));
+        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(fId, 1, 1, 1e18);
         vm.stopPrank();
 
@@ -92,7 +92,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
     function test_S19c_AbandonAndReset_RestoresOnboardingWithoutBricking() public {
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 f1) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s19-c1"));
+        (, uint256 f1) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(f1, 1, 1, 1e18);
 
         // Spend all remaining bound FUEL via exploration (55 FUEL) + manual drain to simulate wiped-out player
@@ -122,7 +122,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
         ok;
 
         // CAN mint a fresh Pioneer Ship & resume playing!
-        (uint256 t2, uint256 f2) = deploy.pioneerShip().mintPioneerShip(0, keccak256("s19-c2"));
+        (uint256 t2, uint256 f2) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
 
         assertGt(t2, 0);
@@ -141,8 +141,10 @@ contract S19BoundLoopAndRecoveryTest is Test {
 
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(sec, ch);
-        (bytes32 chunkId, uint32 zoneId) = deploy.exploration().exploreChunk(fId, x, y, z, salt);
+        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
+        ch = deploy.pioneerShip().spawnCoordHash();
+        sec = deploy.pioneerShip().spawnSectorId();
+        (bytes32 chunkId, uint32 zoneId) = deploy.exploration().exploreChunk(fId, ch);
         vm.stopPrank();
 
         (
@@ -151,6 +153,8 @@ contract S19BoundLoopAndRecoveryTest is Test {
             uint32 cZoneId,
             uint32 cSectorId,
             uint64 cTargetRound,
+            ,
+            ,
             bytes32 cCoordHash,
             bool cFinalized
         ) = deploy.exploration().commits(chunkId);

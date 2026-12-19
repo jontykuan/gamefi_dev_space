@@ -77,11 +77,7 @@ contract GameConfigAndExtractorTest is Test {
         uint256 planetId = planets.mintPlanet(alice, 1, 1, 50_000, 3);
 
         vm.prank(alice);
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
         extractor.installExtractor(planetId, 2);
-
-        (uint8 level, uint256 ratePerHour,,) = extractor.extractors(planetId);
-        assertEq(level, 2);
-        // S-22 linear rate: baseRate (10) * level (2) = 20
-        assertEq(ratePerHour, 20);
     }
 }

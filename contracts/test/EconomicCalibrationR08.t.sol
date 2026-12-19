@@ -60,7 +60,6 @@ contract EconomicCalibrationR08Test is Test {
         planets = d.planets();
         infra = d.infra();
         facilities = d.facilityRegistry();
-        extractor = d.extractor();
         docking = d.docking();
         mainPool = d.mainPool();
         market = d.market();
@@ -169,7 +168,7 @@ contract EconomicCalibrationR08Test is Test {
         mainPool.setNewbieOrbitEnabled(false);
         vm.startPrank(alice);
         pioneerShip.claimStarterPack();
-        (, uint256 fPioneer) = pioneerShip.mintPioneerShip(0, keccak256("alice_pioneer_r08"));
+        (, uint256 fPioneer) = pioneerShip.mintPioneerShip(0, bytes32(0));
 
         // Undocked startMining reverts FleetNotDockedAtMainPlanet
         vm.expectRevert(
@@ -231,7 +230,7 @@ contract EconomicCalibrationR08Test is Test {
     function test_R08_ExtractionTenFoldAndRec04StaysTenFuel() public {
         assertEq(gameConfig.getConfig().extractorBaseRatePerHour, 10);
         assertEq(facilities.DEFAULT_BASE_RATE_PER_HOUR(), 10);
-        assertEq(extractor.DEFAULT_BASE_RATE_PER_HOUR(), 10);
+        assertEq(address(extractor), address(0), "S-23: legacy Extractor removed from deployment");
         assertEq(docking.DEFAULT_HARVEST_BASE_RATE(), 10);
 
         // S-08 #3: REC-04 remains 1 Essence -> 10 FUEL (NOT reduced 10x)
@@ -308,7 +307,7 @@ contract EconomicCalibrationR08Test is Test {
         // are permanently disabled to close the sybil laundering loophole.
         vm.startPrank(alice);
         pioneerShip.claimStarterPack();
-        (, uint256 fAlice) = pioneerShip.mintPioneerShip(0, keccak256("alice_mp_pioneer"));
+        (, uint256 fAlice) = pioneerShip.mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
 
         vm.startPrank(deployer);

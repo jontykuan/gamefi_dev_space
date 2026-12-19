@@ -42,6 +42,7 @@ contract Extractor is Ownable {
     error InvalidExtractorLevel(uint8 level);
     error FleetNotDockedAtPlanet(uint256 fleetId, uint256 planetId);
     error CallerCannotSpecifyRatePerHour();
+    error LegacyExtractorDeprecated();
 
     event ExtractorInstalled(uint256 indexed planetId, uint8 level, uint256 ratePerHour);
     event ExtractorMaintained(uint256 indexed planetId, address indexed operator, uint64 timestamp);
@@ -91,7 +92,10 @@ contract Extractor is Ownable {
     }
 
     /// @notice Installs or upgrades extractor; ratePerHour is determined strictly on-chain.
-    function installExtractor(uint256 planetId, uint8 level) external {
+    function installExtractor(uint256, uint8) external pure {
+        revert LegacyExtractorDeprecated();
+    }
+    function _legacyInstallDisabled(uint256 planetId, uint8 level) internal {
         if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
         uint256 ratePerHour = computeRatePerHour(planetId, level);
         uint64 nowTs = uint64(block.timestamp);
@@ -141,7 +145,10 @@ contract Extractor is Ownable {
 
     /// @notice Planet infrastructure auto-production: credits directly to planet owner or ERC-4907 renter address
     ///         (does NOT require a docked fleet and does NOT enter fleet cargo).
-    function claimInfraToAddress(uint256 planetId) external returns (uint256 amount) {
+    function claimInfraToAddress(uint256) external pure returns (uint256) {
+        revert LegacyExtractorDeprecated();
+    }
+    function _legacyClaimInfraDisabled(uint256 planetId) internal returns (uint256 amount) {
         if (!_isOwnerOrRenter(planetId, msg.sender)) revert UnauthorizedPlanetOperator(msg.sender, planetId);
         ExtractorState storage ex = extractors[planetId];
         if (ex.level == 0) revert InvalidExtractorLevel(0);
@@ -167,7 +174,10 @@ contract Extractor is Ownable {
         return infraAccountBalance[account][resourceId];
     }
 
-    function claimToFleet(uint256 planetId, uint256 fleetId) external returns (uint256 amount) {
+    function claimToFleet(uint256, uint256) external pure returns (uint256) {
+        revert LegacyExtractorDeprecated();
+    }
+    function _legacyClaimFleetDisabled(uint256 planetId, uint256 fleetId) internal returns (uint256 amount) {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.dockedPlanetId != planetId) revert FleetNotDockedAtPlanet(fleetId, planetId);
         if (info.owner != msg.sender && !_isOwnerOrRenter(planetId, msg.sender)) {

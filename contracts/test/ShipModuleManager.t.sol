@@ -125,6 +125,10 @@ contract ShipModuleManagerTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ShipModuleManager.PioneerCannotEquipRadar.selector, fPioneer));
         modules.installModule(fPioneer, modRadar);
 
+        vm.stopPrank();
+        fuel.mint(alice, 200e18);
+        vm.startPrank(alice);
+        fuel.approve(address(ledger), type(uint256).max);
         // Pioneer equips 1 Tow module (uses 1/1 slot, does NOT occupy 16-slot cargo)
         modules.installModule(fPioneer, modTow);
         (uint256 usedCargoSlots,,,) = ledger.getCargoUsage(fPioneer);
@@ -163,7 +167,9 @@ contract ShipModuleManagerTest is Test {
         ledger.creditBound(alice, 0, 50e18);
         ledger.creditFleetCargo(fPioneer, 1, 10);
 
+        fuel.mint(alice, 200e18);
         vm.startPrank(alice);
+        fuel.approve(address(ledger), type(uint256).max);
         docking.dockAtPlanet(fPioneer, p1, 168, type(uint256).max);
         modules.installModule(fPioneer, modules.MODULE_TOW());
 

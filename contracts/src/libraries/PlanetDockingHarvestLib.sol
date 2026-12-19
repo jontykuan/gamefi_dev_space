@@ -625,10 +625,15 @@ library PlanetDockingHarvestLib {
         returns (uint256)
     {
         uint256 ships = s.fleetMiningShips[fleetId];
-        if (ships == 0 || _fleetShipCount(d, fleetId) == 0) return 0;
+        uint256 curShips = _fleetShipCount(d, fleetId);
+        if (ships == 0 || curShips == 0) return 0;
         uint256 accumulated = (ships * simAcc) / ACC_PRECISION;
         uint256 debt = s.fleetRewardDebt[fleetId];
-        uint256 raw = s.fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        uint256 delta = accumulated > debt ? accumulated - debt : 0;
+        if (curShips < ships) {
+            delta = (delta * curShips) / ships;
+        }
+        uint256 raw = s.fleetPendingSaved[fleetId] + delta;
         return (raw * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
     }
 
@@ -638,12 +643,24 @@ library PlanetDockingHarvestLib {
     {
         _updatePlanetPool(s, d, planetId);
         uint256 ships = s.fleetMiningShips[fleetId];
-        if (ships == 0) return 0;
-        uint256 accumulated = (ships * s.planetPools[planetId].accYieldPerShip) / ACC_PRECISION;
+        uint256 curShips = _fleetShipCount(d, fleetId);
+        if (ships == 0 || curShips == 0) return 0;
+        uint256 acc = s.planetPools[planetId].accYieldPerShip;
+        uint256 accumulated = (ships * acc) / ACC_PRECISION;
         uint256 debt = s.fleetRewardDebt[fleetId];
-        uint256 raw = s.fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
+        uint256 delta = accumulated > debt ? accumulated - debt : 0;
+        if (curShips < ships) {
+            delta = (delta * curShips) / ships;
+            IPlanetDockingTypes.PlanetHarvestPool storage pool = s.planetPools[planetId];
+            uint256 diff = ships - curShips;
+            pool.totalStakedShips = pool.totalStakedShips > diff ? pool.totalStakedShips - diff : 0;
+            s.fleetMiningShips[fleetId] = curShips;
+            s.fleetRewardDebt[fleetId] = (curShips * acc) / ACC_PRECISION;
+        } else {
+            s.fleetRewardDebt[fleetId] = accumulated;
+        }
+        uint256 raw = s.fleetPendingSaved[fleetId] + delta;
         s.fleetPendingSaved[fleetId] = 0;
-        s.fleetRewardDebt[fleetId] = accumulated;
         amount = (raw * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
     }
 

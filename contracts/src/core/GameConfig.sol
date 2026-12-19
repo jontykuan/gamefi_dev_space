@@ -70,7 +70,23 @@ contract GameConfig is Ownable {
         return _config;
     }
 
+    uint256 public constant MIN_DERELICT_IDLE_DAYS = 7;
+    uint256 public constant MIN_HALF_LIFE_BLOCKS = 43_200;
+    uint256 public constant MIN_TIME_FACTOR = 1;
+
+    error InvalidDerelictIdleDays(uint256 daysValue);
+    error InvalidConfigBounds();
+
     function setConfig(Config calldata next) external onlyOwner {
+        if (next.derelictIdleDays < MIN_DERELICT_IDLE_DAYS) {
+            revert InvalidDerelictIdleDays(next.derelictIdleDays);
+        }
+        if (
+            next.halfLifeBlocks < MIN_HALF_LIFE_BLOCKS || next.timeFactor < MIN_TIME_FACTOR
+                || next.pioneerMintCost == 0 || next.fleetBuildFuelCost == 0
+        ) {
+            revert InvalidConfigBounds();
+        }
         _config = next;
         emit GameConfigUpdated(msg.sender);
     }

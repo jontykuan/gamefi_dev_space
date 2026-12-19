@@ -231,11 +231,9 @@ contract FacilityRegistryTest is Test {
         uint256 y1Demo = facilities.demolishExtractor(inst1);
         assertEq(y1Demo, 0);
 
-        // Verify legacy Extractor sharing the exact same vein also yields 0 (zero over-minting across contracts)
+        // S-23: Verify legacy Extractor is permanently deprecated
+        vm.expectRevert(Extractor.LegacyExtractorDeprecated.selector);
         legacyExtractor.installExtractor(p1, 1);
-        vm.warp(block.timestamp + 2 hours);
-        uint256 yLegacy = legacyExtractor.claimInfraToAddress(p1);
-        assertEq(yLegacy, 0);
         vm.stopPrank();
 
         uint256 totalMinted = tokens.balanceOf(alice, 1);

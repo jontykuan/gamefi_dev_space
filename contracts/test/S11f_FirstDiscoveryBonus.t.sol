@@ -81,8 +81,9 @@ contract S11f_FirstDiscoveryBonusTest is Test {
         uint256 fleet1 = fsm.createFleet(alice, 10, hasher.hashCoord(16, 16, 16, salt1));
         uint256 balBefore = fuel.balanceOf(alice);
 
+        bytes32 h1 = hasher.hashCoord(16, 16, 16, salt1);
         vm.prank(alice);
-        (bytes32 chunk1,) = exploration.exploreChunk(fleet1, 16, 16, 16, salt1);
+        (bytes32 chunk1,) = exploration.exploreChunk(fleet1, h1);
         assertEq(fuel.balanceOf(alice), balBefore - 55e18);
 
         vm.prank(relayer);
@@ -98,7 +99,7 @@ contract S11f_FirstDiscoveryBonusTest is Test {
         exploration.finalizeExplore(chunk1, "");
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(Exploration.ChunkAlreadyExplored.selector, chunk1));
-        exploration.exploreChunk(fleet1, 16, 16, 16, salt1);
+        exploration.exploreChunk(fleet1, h1);
 
         // 2. Non-spawn exploration (rand % 10000 = 9999 >= probBps) -> ZERO bonus paid!
         beacon.setRand(bytes32(uint256(9_999)));
@@ -106,8 +107,9 @@ contract S11f_FirstDiscoveryBonusTest is Test {
         uint256 fleet2 = fsm.createFleet(alice, 10, hasher.hashCoord(32, 32, 32, salt2));
         uint256 balBefore2 = fuel.balanceOf(alice);
 
+        bytes32 h2 = hasher.hashCoord(32, 32, 32, salt2);
         vm.prank(alice);
-        (bytes32 chunk2,) = exploration.exploreChunk(fleet2, 32, 32, 32, salt2);
+        (bytes32 chunk2,) = exploration.exploreChunk(fleet2, h2);
         vm.prank(relayer);
         (bool spawned2, uint256 planet2) = exploration.finalizeExplore(chunk2, "");
         assertFalse(spawned2);

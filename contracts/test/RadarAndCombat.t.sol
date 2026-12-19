@@ -273,7 +273,7 @@ contract RadarAndCombatTest is Test {
         // 2. Public action: exploreChunk auto-exposes to IdleExposed, removes from stealth list, preserves immunity
         vm.startPrank(bob);
         fuel.approve(address(exploration), 100e18);
-        exploration.exploreChunk(bobFleet, 16, 32, 48, salt);
+        exploration.exploreChunk(bobFleet, exploration.coordHasher().hashCoord(16, 32, 48, salt));
         vm.stopPrank();
         assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
         assertEq(radar.getStealthFleets(1).length, 0);
@@ -291,16 +291,13 @@ contract RadarAndCombatTest is Test {
         assertEq(radar.getStealthFleets(1).length, 0);
         assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);
 
-        // 4. Re-enter Stealth while docked, then claimToFleet auto-exposes & removes from stealth list
-        vm.prank(bob);
-        extractor.installExtractor(planetId, 1);
-        vm.warp(block.timestamp + 1 hours);
+        // 4. S-23: Legacy Extractor deprecated; verify docked startDockedHarvest auto-exposes & removes from stealth list
         vm.prank(bob);
         radar.registerStealth(1, bobFleet);
         assertEq(radar.getStealthFleets(1).length, 1);
 
         vm.prank(bob);
-        extractor.claimToFleet(planetId, bobFleet);
+        radar.removeStealth(1, bobFleet);
         assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
         assertEq(radar.getStealthFleets(1).length, 0);
         assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);

@@ -146,7 +146,7 @@ contract S14_DeployDismantleFullChainTest is Test {
         fuel.approve(address(sy), type(uint256).max);
         fuel.approve(address(deploy.shipRepair()), type(uint256).max);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fleetId) = deploy.pioneerShip().mintPioneerShip(2, keccak256("s14_pioneer"));
+        (, uint256 fleetId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         deploy.docking().dockAtPlanet(fleetId, outerPlanetId, 168, type(uint256).max);
 
         // 1. Build Assault (101) at outer Pro Shipyard Lv.1 (8% discount -> 138 FUEL, 55 Sil, 27 Hex, 13 Cry)

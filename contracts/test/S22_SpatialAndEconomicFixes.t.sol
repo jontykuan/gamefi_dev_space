@@ -70,7 +70,7 @@ contract S22_SpatialAndEconomicFixesTest is Test {
     function _onboard(address player, uint32 sectorId, bytes32 coordHash) internal returns (uint256 fleetId) {
         vm.startPrank(player);
         pioneerShip.claimStarterPack();
-        (, fleetId) = pioneerShip.mintPioneerShip(sectorId, coordHash);
+        (, fleetId) = pioneerShip.mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
     }
 
@@ -89,18 +89,19 @@ contract S22_SpatialAndEconomicFixesTest is Test {
         vm.prank(deployer);
         uint256 deedId = planetDeeds.mintDeed(bob, 1, 50_000, 3);
         vm.startPrank(bob);
-        (uint256 outerPlanetId,) = planets.mintPlanetWithDeed(deedId, 1200, 800, 0);
+        (uint256 outerPlanetId,) = planets.mintPlanetWithDeed(deedId, 25000, 800, 0);
         docking.setPublicPlanet(outerPlanetId, true);
         vm.stopPrank();
 
         (,,, uint32 outerSector,) = planets.planetCoord(outerPlanetId);
         assertTrue(outerSector != 0);
 
-        // Fleet in sector 0 attempting to dock at outerPlanetId MUST revert FleetNotAtPlanetSector
+        // Fleet at spawnSectorId attempting to dock at outerPlanetId MUST revert FleetNotAtPlanetSector
+        uint32 spawnSec = pioneerShip.spawnSectorId();
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
-                PlanetDockingHarvestLib.FleetNotAtPlanetSector.selector, fAlice, outerPlanetId, uint32(0), outerSector
+                PlanetDockingHarvestLib.FleetNotAtPlanetSector.selector, fAlice, outerPlanetId, spawnSec, outerSector
             )
         );
         docking.dockAtPlanet(fAlice, outerPlanetId, 2, 10e18);
@@ -112,10 +113,11 @@ contract S22_SpatialAndEconomicFixesTest is Test {
         vm.prank(bob);
         docking.setPublicPlanet(hashedPlanetId, true);
 
+        bytes32 spawnHash = pioneerShip.spawnCoordHash();
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
-                PlanetDockingHarvestLib.FleetNotAtPlanetCoord.selector, fAlice, hashedPlanetId, h0, lockedPlanetHash
+                PlanetDockingHarvestLib.FleetNotAtPlanetCoord.selector, fAlice, hashedPlanetId, spawnHash, lockedPlanetHash
             )
         );
         docking.dockAtPlanet(fAlice, hashedPlanetId, 2, 10e18);
@@ -169,7 +171,7 @@ contract S22_SpatialAndEconomicFixesTest is Test {
 
         // MainPlanetPool: non-pioneer empty fleet cannot startMining / claim
         vm.startPrank(alice);
-        uint256 emptyMainFleet = fsm.createFleetForSelf(0, keccak256("empty_at_main"));
+        uint256 emptyMainFleet = fsm.createFleetForSelf(pioneerShip.spawnSectorId(), planets.planetCoordHash(1));
         docking.dockAtPlanet(emptyMainFleet, 1, 2, 10e18);
         vm.expectRevert();
         mainPool.startMining(emptyMainFleet);
