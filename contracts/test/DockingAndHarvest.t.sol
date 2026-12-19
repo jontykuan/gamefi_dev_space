@@ -61,14 +61,14 @@ contract DockingAndHarvestTest is Test {
         uint256 f2 = fsm.createFleet(bob, 1, keccak256("f2"));
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(f1, planetId, 0);
+        docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 
         // Bob cannot dock without candidate when berths full
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BerthsFullCandidateRequired.selector, planetId));
-        docking.dockAtPlanet(f2, planetId, 0);
+        docking.dockAtPlanet(f2, planetId, 168, type(uint256).max);
 
         // At 2h, Alice claims harvest -> touches lastActionAt, keeping fleet active
         vm.warp(block.timestamp + 2 hours);
@@ -81,12 +81,12 @@ contract DockingAndHarvestTest is Test {
         uint64 lastAction = fsm.getFleetInfo(f1).lastActionAt;
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.CandidateStillActive.selector, f1, lastAction));
-        docking.dockAtPlanet(f2, planetId, f1);
+        docking.dockAtPlanet(f2, planetId, 168, type(uint256).max, f1);
 
         // 1 second past 7 days since lastActionAt -> lazy eviction succeeds and clears Alice's harvest session
         vm.warp(block.timestamp + 1);
         vm.prank(bob);
-        docking.dockAtPlanet(f2, planetId, f1);
+        docking.dockAtPlanet(f2, planetId, 168, type(uint256).max, f1);
 
         assertEq(fsm.getFleetInfo(f1).dockedPlanetId, 0);
         assertEq(fsm.getFleetInfo(f2).dockedPlanetId, planetId);
@@ -100,7 +100,7 @@ contract DockingAndHarvestTest is Test {
 
         // 1. Bob docks and starts staking harvest -> goes into fleet cargo
         vm.startPrank(bob);
-        docking.dockAtPlanet(f1, planetId, 0);
+        docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 
@@ -134,10 +134,10 @@ contract DockingAndHarvestTest is Test {
         // Stranger cannot dock Alice's fleet
         vm.prank(carol);
         vm.expectRevert(PlanetDocking.UnauthorizedFleetOwner.selector);
-        docking.dockAtPlanet(f1, planetId, 0);
+        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
 
         vm.prank(alice);
-        docking.dockAtPlanet(f1, planetId, 0);
+        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
 
         // Stranger cannot start/claim/undock Alice's fleet
         vm.prank(carol);

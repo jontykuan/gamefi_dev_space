@@ -705,7 +705,7 @@ contract FacilityRegistry is Ownable {
             revert OnlyPlanetOwnerCanDemolish(msg.sender, inst.planetId);
         }
 
-        settledYield = _settleInstance(inst, msg.sender, false);
+        settledYield = _settleInstance(inst, msg.sender, true);
         _burnFuelBoundFirst(msg.sender, DEMOLISH_FUEL_COST);
 
         inst.active = false;

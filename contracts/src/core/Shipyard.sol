@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {IFleetStateLockGuard} from "../interfaces/IPlanetDockingTypes.sol";
 import {IRepairBayProvider} from "../interfaces/IRepairBayProvider.sol";
 import {CombatMath} from "../libraries/CombatMath.sol";
 import {GameConfig} from "./GameConfig.sol";
@@ -269,6 +270,7 @@ contract Shipyard is Ownable {
     {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetMustBeDocked(fleetId);
 

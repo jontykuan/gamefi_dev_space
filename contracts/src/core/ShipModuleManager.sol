@@ -472,6 +472,13 @@ contract ShipModuleManager is Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
         if (_impounds[fleetId].active) revert FleetIsTowImpounded(fleetId);
+        if (cargoLedger.isLootLocked(fleetId)) revert TowForbiddenInState(fleetId, info.state);
+        if (
+            info.state == IFleetState.FleetState.Derelict || info.state == IFleetState.FleetState.CombatLocked
+                || info.state == IFleetState.FleetState.InBattle || info.state == IFleetState.FleetState.InTransit
+        ) {
+            revert TowForbiddenInState(fleetId, info.state);
+        }
 
         bool hadCharge = towCharged[fleetId];
         towCharged[fleetId] = false;

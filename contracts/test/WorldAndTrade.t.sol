@@ -105,15 +105,15 @@ contract WorldAndTradeTest is Test {
         uint256 f2 = fsm.createFleet(bob, 1, keccak256("f2"));
 
         vm.prank(alice);
-        docking.dockAtPlanet(f1, 1, 0);
+        docking.dockAtPlanet(f1, 1, 168, type(uint256).max);
 
         vm.prank(bob);
         vm.expectRevert();
-        docking.dockAtPlanet(f2, 1, f1);
+        docking.dockAtPlanet(f2, 1, 168, type(uint256).max, f1);
 
         vm.warp(block.timestamp + 7 days + 1);
         vm.prank(bob);
-        docking.dockAtPlanet(f2, 1, f1);
+        docking.dockAtPlanet(f2, 1, 168, type(uint256).max, f1);
 
         assertEq(fsm.getFleetInfo(f1).dockedPlanetId, 0);
         assertEq(fsm.getFleetInfo(f2).dockedPlanetId, 1);
@@ -123,7 +123,7 @@ contract WorldAndTradeTest is Test {
         uint256 planetId = planets.mintPlanet(alice, 1, 1, 100_000, 1);
         uint256 f1 = fsm.createFleet(alice, 1, keccak256("f1"));
         vm.prank(alice);
-        docking.dockAtPlanet(f1, planetId, 0);
+        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
 
         vm.startPrank(alice);
         extractor.installExtractor(planetId, 1);

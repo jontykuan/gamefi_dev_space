@@ -62,7 +62,7 @@ contract S12g2_MothballHangarEvasionBoundaryTest is Test {
 
         // Dock fleet and mothball -> progressive maintenance drops to 0!
         vm.startPrank(alice);
-        docking.dockAtPlanet(fleetId, planetId, 0);
+        docking.dockAtPlanet(fleetId, planetId, 168, type(uint256).max);
         fsm.mothballFleet(fleetId);
         vm.stopPrank();
 

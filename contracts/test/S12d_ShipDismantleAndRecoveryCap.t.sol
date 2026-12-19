@@ -90,7 +90,7 @@ contract S12d_ShipDismantleAndRecoveryCapTest is Test {
         // 1. General dismantle at main planet (no Pro Shipyard): 15% recovery (22.5 FUEL out of 150 FUEL)
         uint256 fPlayer = fsm.createFleet(player, 1, keccak256("s12d_p"));
         vm.startPrank(player);
-        docking.dockAtPlanet(fPlayer, mainPlanetId, 0);
+        docking.dockAtPlanet(fPlayer, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fPlayer, 101); // costs 150 FUEL
         (uint256 pFuel1, uint256 oTax1) = shipyard.dismantleShip(fPlayer, 0);
         vm.stopPrank();
@@ -104,7 +104,7 @@ contract S12d_ShipDismantleAndRecoveryCapTest is Test {
 
         vm.startPrank(player);
         docking.undock(fPlayer);
-        docking.dockAtPlanet(fPlayer, outerPlanetId, 0);
+        docking.dockAtPlanet(fPlayer, outerPlanetId, 168, type(uint256).max);
         (uint256 buildFuel,,,,) = shipyard.quoteEffectiveBuildCost(outerPlanetId, 101);
         assertEq(buildFuel, 97.5e18); // 65% of 150 FUEL
         shipyard.buildShip(fPlayer, 101);

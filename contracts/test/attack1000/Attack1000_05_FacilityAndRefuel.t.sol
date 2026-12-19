@@ -161,7 +161,7 @@ contract Attack1000_05_FacilityAndRefuel is Test {
     function test_V15_RefuelAtStationActuallyDeliversFuel() public {
         uint256 fleetId = fsm.createFleet(alice, 2, keccak256("v15_fleet"));
         vm.prank(alice);
-        docking.dockAtPlanet(fleetId, outerPlanetId, 0);
+        docking.dockAtPlanet(fleetId, outerPlanetId, 168, type(uint256).max);
 
         // Mode 1: Escrow refuel (no station reserve pre-stocked) -> delivers 1,000 FUEL into fleetFuelTank + 5% tax to planetOwner
         uint256 ownerBefore = fuel.balanceOf(ownerAddr);

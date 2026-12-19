@@ -85,16 +85,16 @@ contract S11g_ShipTradeTaxFirstBoundAndProShipyardTest is Test {
         uint256 fBuyer2 = fsm.createFleet(buyer, 1, keccak256("buyer_f2"));
 
         vm.startPrank(seller);
-        docking.dockAtPlanet(fSeller, mainPlanetId, 0);
+        docking.dockAtPlanet(fSeller, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fSeller, 101); // shipIndex 0
         shipyard.buildShip(fSeller, 201); // shipIndex 1
         uint256 listing1 = shipyard.listShipForSale(fSeller, 0, 1_000e18);
         vm.stopPrank();
 
         vm.prank(buyer);
-        docking.dockAtPlanet(fBuyer1, mainPlanetId, 0);
+        docking.dockAtPlanet(fBuyer1, mainPlanetId, 168, type(uint256).max);
         vm.prank(buyer);
-        docking.dockAtPlanet(fBuyer2, mainPlanetId, 0);
+        docking.dockAtPlanet(fBuyer2, mainPlanetId, 168, type(uint256).max);
 
         // Buyer purchases 1st ship at MAIN PLANET -> only 3% tax (30 FUEL), NOT 70% (700 FUEL)!
         uint256 sellerBefore = fuel.balanceOf(seller);
@@ -172,7 +172,7 @@ contract S11g_ShipTradeTaxFirstBoundAndProShipyardTest is Test {
         // Actual build at Pro Shipyard consumes exact discounted cost
         uint256 fFactory = fsm.createFleet(factory, 1, keccak256("factory_f"));
         vm.prank(factory);
-        docking.dockAtPlanet(fFactory, mainPlanetId, 0);
+        docking.dockAtPlanet(fFactory, mainPlanetId, 168, type(uint256).max);
         uint256 facFuelBefore = fuel.balanceOf(factory);
         vm.prank(factory);
         shipyard.buildShip(fFactory, 101);

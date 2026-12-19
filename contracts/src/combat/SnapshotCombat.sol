@@ -44,7 +44,7 @@ contract SnapshotCombat is Ownable {
 
     IOuterMinerStatusReader public planetDocking;
     /// @notice S-10c: Minimum 1-unit loot floor when defender has >0 stock and lootRatioBps > 0 (toggleable).
-    bool public lootMinOneEnabled = true;
+    bool public lootMinOneEnabled = false;
 
     struct Battle {
         uint256 attackerFleetId;
@@ -100,14 +100,10 @@ contract SnapshotCombat is Ownable {
         emit LootMinOneUpdated(enabled);
     }
 
-    /// @notice S-10c: Computes loot amount for a single resource stack, applying min(1) floor when enabled.
-    function computeLootAmount(uint256 snapAmount, uint256 lootRatioBps) public view returns (uint256) {
+    /// @notice S-21: Computes loot amount strictly proportionally without min-1 stack floor (prevents 1-unit stack 100% loot exploit).
+    function computeLootAmount(uint256 snapAmount, uint256 lootRatioBps) public pure returns (uint256) {
         if (snapAmount == 0 || lootRatioBps == 0) return 0;
-        uint256 raw = (snapAmount * lootRatioBps) / CombatMath.BPS_DENOM;
-        if (lootMinOneEnabled && raw == 0) {
-            return 1;
-        }
-        return raw;
+        return (snapAmount * lootRatioBps) / CombatMath.BPS_DENOM;
     }
 
     function initiateCombatLock(
@@ -253,6 +249,7 @@ contract SnapshotCombat is Ownable {
         uint256 loserRemaining,
         uint256 loserDispatched
     ) public pure returns (uint256) {
+        if (winnerRemaining == 0) return 0;
         uint256 winnerRatioBps = winnerDispatched == 0 ? 0 : (winnerRemaining * CombatMath.BPS_DENOM) / winnerDispatched;
         uint256 loserRatioBps = loserDispatched == 0 ? 0 : (loserRemaining * CombatMath.BPS_DENOM) / loserDispatched;
         uint256 diffBps = winnerRatioBps > loserRatioBps ? winnerRatioBps - loserRatioBps : 0;

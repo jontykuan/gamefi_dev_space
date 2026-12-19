@@ -5,7 +5,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
 import {IFleetRoster} from "../interfaces/IFleetRoster.sol";
 import {ICargoLedger} from "../interfaces/ICargoLedger.sol";
-import {IPlanetDockingTypes} from "../interfaces/IPlanetDockingTypes.sol";
+import {IPlanetDockingTypes, IFleetStateLockGuard} from "../interfaces/IPlanetDockingTypes.sol";
 import {PlanetDockingHarvestLib} from "../libraries/PlanetDockingHarvestLib.sol";
 import {GameConfig} from "../core/GameConfig.sol";
 import {FuelToken} from "../core/FuelToken.sol";
@@ -447,14 +447,6 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         _dockPrepaid(fleetId, planetId, durationHours, maxFeePerHour, evictCandidateId);
     }
 
-    function dockAtPlanet(uint256 fleetId, uint256 planetId, uint256 evictCandidateId) external {
-        if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(planetId, msg.sender)) {
-            revert BlacklistedByPlanet(planetId, msg.sender);
-        }
-        _requirePlanetPublicOrOwner(planetId, msg.sender);
-        _dockCore(fleetId, planetId, evictCandidateId, 0, 0);
-    }
-
     function extendDocking(uint256 fleetId, uint256 additionalHours, uint256 maxFeePerHour) external {
         if (additionalHours == 0) revert InvalidDockingDuration();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
@@ -466,7 +458,12 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             revert BlacklistedByPlanet(planetId, msg.sender);
         }
 
+        _settleRollingDockInternal(fleetId, info.owner, false);
         (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(planetId, additionalHours, maxFeePerHour);
+
+        RollingDockWindow storage rw = _rollingWindows[fleetId];
+        rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
+        rw.hasLockedBaseFee = true;
 
         DockingStatus storage st = _dockingStatus[fleetId];
         uint64 baseTs = st.paidUntilTimestamp > uint64(block.timestamp)
@@ -636,12 +633,11 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     ) internal {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (info.dockedPlanetId != 0) revert AlreadyDocked(fleetId, info.dockedPlanetId);
 
-        if (info.state == IFleetState.FleetState.Stealth || info.state == IFleetState.FleetState.InTransit) {
+        if (info.state == IFleetState.FleetState.Stealth) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
-        } else if (info.state != IFleetState.FleetState.IdleExposed) {
-            revert IFleetState.InvalidStateTransition(fleetId, info.state, IFleetState.FleetState.IdleExposed);
         }
 
         uint256[] storage berths = _planetBerths[planetId];
@@ -656,14 +652,21 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         fleetState.touchAction(fleetId);
 
         RollingDockWindow storage rw = _rollingWindows[fleetId];
+        if (rw.unpaidFeeFuel > 0) {
+            _settleRollingDockInternal(fleetId, info.owner, false);
+        }
         if (rw.lastUndockAt > 0 && block.timestamp >= uint256(rw.lastUndockAt) + rollingResetUndockDuration) {
             rw.windowStartAt = uint64(block.timestamp);
             rw.accumulatedSeconds = 0;
             rw.settledOvertimeSeconds = 0;
             rw.lastUndockAt = 0;
+            rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
+            rw.hasLockedBaseFee = true;
             emit RollingDockWindowReset(fleetId, uint64(block.timestamp));
         } else if (rw.windowStartAt == 0) {
             rw.windowStartAt = uint64(block.timestamp);
+            rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
+            rw.hasLockedBaseFee = true;
         }
 
         _dockingStatus[fleetId] = DockingStatus({
@@ -689,8 +692,13 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             _berthIndexPlusOne,
             planetId,
             candidateId,
-            idleEvictionAge(),
-            ORBITAL_SAFE_IMMUNITY
+            PlanetDockingHarvestLib.EvictConfig({
+                maxIdleAge: idleEvictionAge(),
+                orbitalSafeImmunity: ORBITAL_SAFE_IMMUNITY,
+                rollingEnabled: rollingDockFeeEnabled,
+                rollingFreeDuration: rollingFreeDuration,
+                rollingBaseFeePerHour: rollingBaseFeePerHour
+            })
         );
         emit ZombieFleetEvicted(planetId, candidateId, msg.sender);
         emit FleetEvictedToOrbitalSafeZone(planetId, candidateId, msg.sender, finalImmune);

@@ -116,8 +116,8 @@ contract ShipModuleManagerTest is Test {
 
         // Dock both fleets
         vm.startPrank(alice);
-        docking.dockAtPlanet(fPioneer, p1, 0);
-        docking.dockAtPlanet(fAssault, p1, 0);
+        docking.dockAtPlanet(fPioneer, p1, 168, type(uint256).max);
+        docking.dockAtPlanet(fAssault, p1, 168, type(uint256).max);
 
         // Pioneer cannot equip Radar
         uint8 modRadar = modules.MODULE_RADAR();
@@ -164,7 +164,7 @@ contract ShipModuleManagerTest is Test {
         ledger.creditFleetCargo(fPioneer, 1, 10);
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(fPioneer, p1, 0);
+        docking.dockAtPlanet(fPioneer, p1, 168, type(uint256).max);
         modules.installModule(fPioneer, modules.MODULE_TOW());
 
         // Calling tow before refill reverts TowModuleNotCharged
@@ -262,7 +262,7 @@ contract ShipModuleManagerTest is Test {
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
         fuel.approve(address(modules), type(uint256).max);
-        docking.dockAtPlanet(fWar, pHome, 0);
+        docking.dockAtPlanet(fWar, pHome, 168, type(uint256).max);
         modules.installModule(fWar, modules.MODULE_TOW());
         modules.refillTowModule(fWar);
         docking.undock(fWar);
@@ -280,7 +280,7 @@ contract ShipModuleManagerTest is Test {
         assertEq(tokens.balanceOf(alice, 4), 67);
 
         // Re-dock, refill 50 FUEL, then abandonFleet -> 50 FUEL is NOT refunded
-        docking.dockAtPlanet(fWar, pHome, 0);
+        docking.dockAtPlanet(fWar, pHome, 168, type(uint256).max);
         modules.refillTowModule(fWar);
         uint256 fuelAfterRefill = fuel.balanceOf(alice);
         modules.abandonFleet(fWar);

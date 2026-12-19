@@ -118,7 +118,7 @@ contract ShipRepairTest is Test {
 
         // Dock at Main Planet (ID 1): free Lv.1 bay (0% fee, 100% material)
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 0);
+        docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
 
         // Pioneer crippled (10/100 <= 20%): exempt from ID 6 Aetherium!
         ShipRepair.RepairQuote memory qPioneer = repair.quoteRepair(fAlice, 0);
@@ -146,7 +146,7 @@ contract ShipRepairTest is Test {
         // Assault crippled (20/120 <= 20%) at Outer Lv.2 (10% fee, 85% materials) & Lv.3 (15% fee, 75% materials)
         vm.startPrank(alice);
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, pLv2, 0);
+        docking.dockAtPlanet(fAlice, pLv2, 168, type(uint256).max);
         vm.stopPrank();
 
         ShipRepair.RepairQuote memory qLv2 = repair.quoteRepair(fAlice, 1);
@@ -161,7 +161,7 @@ contract ShipRepairTest is Test {
 
         vm.startPrank(alice);
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, pLv3, 0);
+        docking.dockAtPlanet(fAlice, pLv3, 168, type(uint256).max);
         vm.stopPrank();
 
         ShipRepair.RepairQuote memory qLv3 = repair.quoteRepair(fAlice, 1);
@@ -210,7 +210,7 @@ contract ShipRepairTest is Test {
 
         // 3. Docked at planet WITHOUT repair bay reverts NoRepairBayOnPlanet
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, pNoBay, 0);
+        docking.dockAtPlanet(fAlice, pNoBay, 168, type(uint256).max);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(ShipRepair.NoRepairBayOnPlanet.selector, pNoBay));
         repair.repairShip(fAlice, 0);
@@ -218,7 +218,7 @@ contract ShipRepairTest is Test {
         // 4. Docked at outer Lv.1 (5% fee, 100% materials) with 50% light damage (no ID6 needed)
         vm.startPrank(alice);
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, pLv1, 0);
+        docking.dockAtPlanet(fAlice, pLv1, 168, type(uint256).max);
         vm.stopPrank();
 
         ShipRepair.RepairQuote memory qLight = repair.quoteRepair(fAlice, 0);

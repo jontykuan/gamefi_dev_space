@@ -50,6 +50,9 @@ interface IPlanetDockingTypes {
         uint64 lastUndockAt;
         uint256 accumulatedSeconds;
         uint256 settledOvertimeSeconds;
+        uint256 lockedBaseFeePerHour;
+        bool hasLockedBaseFee;
+        uint256 unpaidFeeFuel;
     }
 
     struct MiningTaxSchedule {

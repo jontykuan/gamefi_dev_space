@@ -139,7 +139,7 @@ contract CombatIntegrationS06Test is Test {
 
         // Dock & dispatch fMiner for outer-planet staking harvest
         vm.startPrank(alice);
-        docking.dockAtPlanet(fMiner, outerPlanet, 0);
+        docking.dockAtPlanet(fMiner, outerPlanet, 168, type(uint256).max);
         docking.startDockedHarvest(fMiner);
 
         assertFalse(combat.canEngageCombat(fMiner, fTarget));

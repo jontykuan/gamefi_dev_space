@@ -74,7 +74,7 @@ contract S11d_MaxDurabilityDepreciationAndScrapTest is Test {
         );
 
         vm.prank(alice);
-        docking.dockAtPlanet(fleetId, mainPlanetId, 0);
+        docking.dockAtPlanet(fleetId, mainPlanetId, 168, type(uint256).max);
 
         fuel.mint(alice, 100_000e18);
         tokens.setOperator(address(this), true);

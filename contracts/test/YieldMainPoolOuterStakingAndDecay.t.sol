@@ -226,7 +226,8 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         // Upgrade p1 infra to Lv.1 (10% planet tax, 1 extract slot, 5 berths)
         vm.startPrank(planetOwner);
         infra.setInfraLevel(p1, 1);
-        infra.setPlanetTaxBps(p1, 1_000); // 10% owner tax
+        docking.scheduleOwnerMiningTaxBps(p1, 1_000); // S-21: 10% owner tax via 24h timelock
+        vm.warp(block.timestamp + 24 hours);
         uint256 extId = facilities.buildExtractor(p1, facilities.EXT_SILICON(), 1);
         vm.stopPrank();
 
@@ -238,11 +239,11 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         uint256 f4 = fsm.createFleet(alice, 1, keccak256("f4"));
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(f1, p1, 0);
-        docking.dockAtPlanet(f1b, p1, 0);
-        docking.dockAtPlanet(f2, p2, 0);
-        docking.dockAtPlanet(f3, p3, 0);
-        docking.dockAtPlanet(f4, p4, 0);
+        docking.dockAtPlanet(f1, p1, 168, type(uint256).max);
+        docking.dockAtPlanet(f1b, p1, 168, type(uint256).max);
+        docking.dockAtPlanet(f2, p2, 168, type(uint256).max);
+        docking.dockAtPlanet(f3, p3, 168, type(uint256).max);
+        docking.dockAtPlanet(f4, p4, 168, type(uint256).max);
 
         docking.startDockedHarvest(f1);
 
@@ -294,7 +295,7 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         uint256 fAlice = fsm.createFleet(alice, 1, keccak256("recall_f"));
 
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, pOrigin, 0);
+        docking.dockAtPlanet(fAlice, pOrigin, 168, type(uint256).max);
 
         // Non-public planets revert
         vm.prank(alice);

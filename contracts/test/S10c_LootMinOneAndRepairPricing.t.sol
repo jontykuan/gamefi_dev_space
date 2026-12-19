@@ -94,10 +94,11 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
     }
 
     function test_S10c_LootMinOneEnabledVsDisabledAndAdversarialToggle() public {
-        assertTrue(combat.lootMinOneEnabled());
-        // Pure check: 1 unit * 10% (1000 bps) = floor(0.1) = 0 -> min(1) floor yields 1
-        assertEq(combat.computeLootAmount(1, 1_000), 1);
-        assertEq(combat.computeLootAmount(5, 1_000), 1);
+        // S-21: min-1 loot floor removed to block 1-unit stack 100% loot exploit
+        assertFalse(combat.lootMinOneEnabled());
+        assertEq(combat.computeLootAmount(1, 1_000), 0);
+        assertEq(combat.computeLootAmount(5, 1_000), 0);
+        assertEq(combat.computeLootAmount(10, 1_000), 1);
         assertEq(combat.computeLootAmount(0, 5_000), 0);
 
         // Live battle with tiny 1-unit stack on Defender
@@ -119,9 +120,9 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
         vm.roll(block.number + 3);
         combat.claimLoot(b1);
 
-        // With lootMinOneEnabled = true, attacker loots 1 unit even though floor(1 * 10%) == 0
-        assertEq(ledger.getFleetCargo(fAtt, 7), 1);
-        assertEq(ledger.getFleetCargo(fDef, 7), 0);
+        // S-21: without min-1 floor, floor(1 * 10%) == 0 (no 100% loot on 1-unit stack)
+        assertEq(ledger.getFleetCargo(fAtt, 7), 0);
+        assertEq(ledger.getFleetCargo(fDef, 7), 1);
 
         // Adversarial: non-owner cannot toggle lootMinOneEnabled
         vm.prank(stranger);
@@ -162,7 +163,7 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
 
         // Main Planet (no bay discount = 100%): 10 * 2 = 20 Silicon, 10 * 5 = 50 FUEL
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 0);
+        docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         ShipRepair.RepairQuote memory qMain = repair.quoteRepair(fAlice, 0);
         assertEq(qMain.siliconCost, 20);
         assertEq(qMain.fuelBurn, 50e18);
@@ -171,7 +172,7 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
         // Outer Repair Bay (8折 = 80%): 20 * 0.8 = 16 Silicon, 50 * 0.8 = 40 FUEL
         vm.startPrank(alice);
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, outerBayPlanetId, 0);
+        docking.dockAtPlanet(fAlice, outerBayPlanetId, 168, type(uint256).max);
         vm.stopPrank();
         ShipRepair.RepairQuote memory qOuter = repair.quoteRepair(fAlice, 0);
         assertEq(qOuter.siliconCost, 16);

@@ -96,14 +96,14 @@ contract FacilityRegistryTest is Test {
         uint256 f3 = fsm.createFleet(alice, 1, bytes32(uint256(3)));
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(f1, p1, 0);
-        docking.dockAtPlanet(f2, p1, 0);
+        docking.dockAtPlanet(f1, p1, 168, type(uint256).max);
+        docking.dockAtPlanet(f2, p1, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BerthsFullCandidateRequired.selector, p1));
-        docking.dockAtPlanet(f3, p1, 0);
+        docking.dockAtPlanet(f3, p1, 168, type(uint256).max);
 
         // Upgrading Infra to Lv.1 raises berth cap to 5 -> 3rd fleet docks immediately
         infra.setInfraLevel(p1, 1);
-        docking.dockAtPlanet(f3, p1, 0);
+        docking.dockAtPlanet(f3, p1, 168, type(uint256).max);
         vm.stopPrank();
         assertEq(docking.getDockedFleets(p1).length, 3);
     }
@@ -209,7 +209,7 @@ contract FacilityRegistryTest is Test {
         // then claim inst1 (computed 600, capped to remaining 0), then demolish inst1 (0, burns 20 FUEL).
         vm.stopPrank();
         tokens.setOperator(address(this), true);
-        tokens.mint(alice, 1, 1);
+        tokens.mint(alice, 1, 2);
         fuel.mint(alice, 10e18);
         vm.startPrank(alice);
         uint256 fuelBefore = fuel.balanceOf(alice);
@@ -242,7 +242,7 @@ contract FacilityRegistryTest is Test {
         assertEq(totalMinted, initialVein);
         assertLe(totalMinted, initialVein);
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
-        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST() + 1e18);
+        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST() + 2e18);
     }
 
     function testERC4907RenterCanMaintainCannotDemolish() public {
@@ -264,13 +264,15 @@ contract FacilityRegistryTest is Test {
         vm.expectRevert(abi.encodeWithSelector(FacilityRegistry.OnlyPlanetOwnerCanDemolish.selector, bob, p1));
         facilities.demolishExtractor(inst1);
 
-        // Planet owner (alice) CAN demolish, settling accrued 3h output (3 * 200 = 600) and burning 20 FUEL
+        // Planet owner (alice) CAN demolish, settling accrued 3h output (60) + S-21 claim maintenance fee (ceil(60*2%)=2 sil, ceil(60*0.5%)=1 FUEL) and burning 20 FUEL
+        tokens.setOperator(address(this), true);
+        tokens.mint(alice, 1, 2);
         uint256 fuelBefore = fuel.balanceOf(alice);
         vm.prank(alice);
         uint256 settled = facilities.demolishExtractor(inst1);
         assertEq(settled, 60);
         assertEq(tokens.balanceOf(alice, 1), 60);
-        assertEq(fuelBefore - fuel.balanceOf(alice), facilities.DEMOLISH_FUEL_COST());
+        assertEq(fuelBefore - fuel.balanceOf(alice), facilities.DEMOLISH_FUEL_COST() + 1e18);
         assertFalse(facilities.getExtractorInstance(inst1).active);
     }
 }

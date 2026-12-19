@@ -57,7 +57,7 @@ contract S12a_DeployShipyardSmokeTest is Test {
         vm.startPrank(seller);
         deployed.fuel().approve(address(deployed.ledger()), type(uint256).max);
         deployed.fuel().approve(address(deployed.shipyard()), type(uint256).max);
-        deployed.docking().dockAtPlanet(fSeller, mainPlanetId, 0);
+        deployed.docking().dockAtPlanet(fSeller, mainPlanetId, 168, type(uint256).max);
 
         // 1. Build Pro Shipyard -> 2. Build Assault T1 warship at 35% discount (97.5 FUEL) -> 3. List for 1,000 FUEL
         deployed.shipyard().buildProShipyard(mainPlanetId);
@@ -70,7 +70,7 @@ contract S12a_DeployShipyardSmokeTest is Test {
 
         // Buyer docks at main planet
         vm.startPrank(buyer);
-        deployed.docking().dockAtPlanet(fBuyer, mainPlanetId, 0);
+        deployed.docking().dockAtPlanet(fBuyer, mainPlanetId, 168, type(uint256).max);
 
         // Approve regression guard: buying without ERC20 approve MUST revert
         Shipyard sy = deployed.shipyard();

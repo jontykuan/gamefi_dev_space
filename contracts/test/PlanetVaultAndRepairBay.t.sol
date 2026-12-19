@@ -139,7 +139,7 @@ contract PlanetVaultAndRepairBayTest is Test {
         });
         roster.appendShipUnit(fAlice, 101, dmgUnit);
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, outerPlanetId, 0);
+        docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
 
         ShipRepair.RepairQuote memory q = repair.quoteRepair(fAlice, 0);
         assertEq(q.bayLevel, 3);
@@ -150,7 +150,7 @@ contract PlanetVaultAndRepairBayTest is Test {
     function testS05a_PlanetVaultInfraLv2BoundGuardLootSnapshotExclusionAndAdversarialBlacklistLocks() public {
         uint256 fAlice = fsm.createFleet(alice, 5, keccak256("vault_fleet"));
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, outerPlanetId, 0);
+        docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
 
         // 1. Infra Lv.1 < 2 -> reverts VaultRequiresInfraLevel2
         vm.prank(planetOwner);
@@ -191,7 +191,7 @@ contract PlanetVaultAndRepairBayTest is Test {
         uint256 fImp = fsm.createFleet(alice, 5, keccak256("imp_fleet"));
         ledger.setFleetHullModel(fImp, 101);
         vm.prank(alice);
-        docking.dockAtPlanet(fImp, outerPlanetId, 0);
+        docking.dockAtPlanet(fImp, outerPlanetId, 168, type(uint256).max);
         ledger.creditBound(alice, 0, 50e18);
         vm.startPrank(alice);
         modules.installModule(fImp, modules.MODULE_TOW());

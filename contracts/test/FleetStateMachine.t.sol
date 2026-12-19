@@ -77,7 +77,19 @@ contract FleetStateMachineTest is Test {
         vm.expectRevert();
         fsm.transitionState(id, IFleetState.FleetState.CombatLocked);
 
-        // Derelict is terminal
+        // S-21: InTransit -> Derelict is illegal
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFleetState.InvalidStateTransition.selector,
+                id,
+                IFleetState.FleetState.InTransit,
+                IFleetState.FleetState.Derelict
+            )
+        );
+        fsm.transitionState(id, IFleetState.FleetState.Derelict);
+
+        // Derelict is terminal (via IdleExposed -> Derelict)
+        fsm.transitionState(id, IFleetState.FleetState.IdleExposed);
         fsm.transitionState(id, IFleetState.FleetState.Derelict);
         vm.expectRevert();
         fsm.transitionState(id, IFleetState.FleetState.IdleExposed);

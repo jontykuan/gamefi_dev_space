@@ -715,6 +715,17 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "error",
+    "name": "FleetIsDerelict",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "InvalidCoordHash",
     "inputs": []
   },

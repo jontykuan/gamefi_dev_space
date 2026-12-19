@@ -286,7 +286,7 @@ contract RadarAndCombatTest is Test {
 
         uint256 planetId = planets.mintPlanet(bob, 1, 1, 50_000, 1);
         vm.prank(bob);
-        docking.dockAtPlanet(bobFleet, planetId, 0);
+        docking.dockAtPlanet(bobFleet, planetId, 168, type(uint256).max);
         assertEq(uint256(fsm.getFleetState(bobFleet)), uint256(IFleetState.FleetState.IdleExposed));
         assertEq(radar.getStealthFleets(1).length, 0);
         assertEq(fsm.getFleetInfo(bobFleet).immuneUntil, immuneUntil);

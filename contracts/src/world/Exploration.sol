@@ -59,6 +59,7 @@ contract Exploration {
     error ChunkAlreadyExplored(bytes32 chunkId);
     error CommitNotFound(bytes32 chunkId);
     error AlreadyFinalized(bytes32 chunkId);
+    error FleetIsDerelict(uint256 fleetId);
     error InvalidCoordHash();
     error UnauthorizedExplorer();
     error InvalidFirstDiscoveryBonusBps(uint256 bps);
@@ -161,6 +162,9 @@ contract Exploration {
         ExploreCommit storage c = commits[chunkId];
         if (c.explorer == address(0)) revert CommitNotFound(chunkId);
         if (c.finalized) revert AlreadyFinalized(chunkId);
+        if (fleetState.getFleetState(c.fleetId) == IFleetState.FleetState.Derelict) {
+            revert FleetIsDerelict(c.fleetId);
+        }
 
         c.finalized = true;
         bytes32 rand = beacon.fulfillOrGet(c.targetRound, beaconProof);

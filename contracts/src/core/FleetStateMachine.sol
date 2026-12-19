@@ -221,16 +221,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         return uint32(uint256(keccak256(abi.encodePacked(sx, sy, sz))));
     }
 
-    /// @notice S-15b: Unified lock guard blocking InBattle/CombatLocked/LootLocked/Mothballed/TowImpounded/Derelict fleets.
-    function requireActiveAndNotLocked(uint256 fleetId) public view {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
-        if (
-            f.state == FleetState.InBattle || f.state == FleetState.CombatLocked || f.state == FleetState.Derelict
-        ) {
-            revert FleetStateLocked(fleetId, f.state);
-        }
-        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
+    function _requireNotLockedOrImpounded(uint256 fleetId) internal view {
         if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isLootLocked(fleetId)) {
             revert FleetIsLootLocked(fleetId);
         }
@@ -240,6 +231,17 @@ contract FleetStateMachine is IFleetState, Ownable {
         ) {
             revert FleetIsTowImpounded(fleetId);
         }
+    }
+
+    /// @notice S-15b/S-21: Unified lock guard allowing only active IdleExposed/Stealth fleets not mothballed, loot-locked, or impounded.
+    function requireActiveAndNotLocked(uint256 fleetId) public view {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        if (f.state != FleetState.IdleExposed && f.state != FleetState.Stealth) {
+            revert FleetStateLocked(fleetId, f.state);
+        }
+        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
+        _requireNotLockedOrImpounded(fleetId);
     }
 
     function setFleetFuelBurnBps(uint256 fleetId, uint16 bps) external onlyModuleOrOwner {
@@ -374,8 +376,8 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
+        requireActiveAndNotLocked(fleetId);
         if (f.dockedPlanetId == 0) revert FleetMustBeDockedToMothball(fleetId);
-        if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
 
         isFleetMothballed[fleetId] = true;
         uint64 nowTs = uint64(block.timestamp);
@@ -679,14 +681,10 @@ contract FleetStateMachine is IFleetState, Ownable {
                 || to == FleetState.Derelict;
         }
         if (from == FleetState.InTransit) {
-            return to == FleetState.IdleExposed
-                || to == FleetState.Stealth
-                || to == FleetState.Derelict;
+            return to == FleetState.IdleExposed || to == FleetState.Stealth;
         }
         if (from == FleetState.SignalLost) {
-            return to == FleetState.Stealth
-                || to == FleetState.IdleExposed
-                || to == FleetState.Derelict;
+            return to == FleetState.Stealth || to == FleetState.Derelict;
         }
         if (from == FleetState.CombatLocked) {
             return to == FleetState.InBattle
@@ -694,9 +692,7 @@ contract FleetStateMachine is IFleetState, Ownable {
                 || to == FleetState.IdleExposed;
         }
         if (from == FleetState.InBattle) {
-            return to == FleetState.IdleExposed
-                || to == FleetState.Stealth
-                || to == FleetState.Derelict;
+            return to == FleetState.IdleExposed || to == FleetState.Stealth;
         }
         return false; // Derelict is terminal
     }
@@ -713,7 +709,10 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         FleetState from = f.state;
-        if (!isTransitionAllowed(from, to)) {
+        if (
+            !isTransitionAllowed(from, to)
+                || (from == FleetState.SignalLost && to == FleetState.Stealth && radar != address(0) && msg.sender != radar)
+        ) {
             revert InvalidStateTransition(fleetId, from, to);
         }
         f.state = to;
@@ -786,6 +785,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
+        _requireNotLockedOrImpounded(fleetId);
         FleetState from = f.state;
         if (!isTransitionAllowed(from, FleetState.Derelict)) {
             revert InvalidStateTransition(fleetId, from, FleetState.Derelict);

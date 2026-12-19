@@ -97,11 +97,11 @@ contract S12e_PioneerPositioningTest is Test {
         assertEq(docking.getFleetHarvestEfficiencyBps(fWarship), 10_000);
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(fPioneer, planetId, 0);
+        docking.dockAtPlanet(fPioneer, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fPioneer);
         vm.stopPrank();
         vm.startPrank(bob);
-        docking.dockAtPlanet(fWarship, planetId, 0);
+        docking.dockAtPlanet(fWarship, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fWarship);
         vm.stopPrank();
 

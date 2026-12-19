@@ -190,7 +190,7 @@ contract Attack1000_06_Medium11Test is Test {
         // Bob docks at outerPlanet, then gets added to 封鎖名單 -> startDockedHarvest reverts
         uint256 fBob = fsm.createFleet(bob, 1, keccak256("bob_m01"));
         vm.prank(bob);
-        docking.dockAtPlanet(fBob, outerPlanetId, 0);
+        docking.dockAtPlanet(fBob, outerPlanetId, 168, type(uint256).max);
 
         vm.prank(alice);
         infra.setBlacklisted(outerPlanetId, bob, true);
@@ -204,7 +204,7 @@ contract Attack1000_06_Medium11Test is Test {
         docking.setPublicPlanet(mainPlanetId, true);
         docking.setPublicPlanet(outerPlanetId, true);
         vm.prank(bob);
-        docking.dockAtPlanet(fBob2, mainPlanetId, 0);
+        docking.dockAtPlanet(fBob2, mainPlanetId, 168, type(uint256).max);
 
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BlacklistedByPlanet.selector, outerPlanetId, bob));
@@ -233,7 +233,7 @@ contract Attack1000_06_Medium11Test is Test {
         vm.startPrank(bob);
         fuel.approve(address(modules), type(uint256).max);
         fuel.approve(address(ledger), type(uint256).max);
-        docking.dockAtPlanet(fBob, mainPlanetId, 0);
+        docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         modules.installModule(fBob, modules.MODULE_TOW());
         modules.refillTowModule(fBob);
         docking.undock(fBob);
@@ -291,7 +291,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fBob = fsm.createFleet(bob, 0, keccak256("bob_m03"));
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 0);
+        docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fAlice, shipyard.HULL_ASSAULT_T1());
         uint256 shipLid = shipyard.listShipForSale(fAlice, 0, 50e18);
         docking.undock(fAlice);
@@ -299,7 +299,7 @@ contract Attack1000_06_Medium11Test is Test {
 
         vm.startPrank(bob);
         fuel.approve(address(shipyard), type(uint256).max);
-        docking.dockAtPlanet(fBob, mainPlanetId, 0);
+        docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Shipyard.SellerFleetNotAtListingPlanet.selector, mainPlanetId, 0));
         shipyard.buyListedShip(shipLid, fBob);
         shipyard.pruneShipListing(shipLid);
@@ -343,7 +343,6 @@ contract Attack1000_06_Medium11Test is Test {
     function test_M05_DerelictDecayAnchorAndSalvagerGuard() public {
         salvage.setDecayEnabled(true);
         uint256 fAlice = fsm.createFleet(alice, 5, keccak256("alice_m05"));
-        uint256 fBob = fsm.createFleet(bob, 5, keccak256("bob_m05"));
 
         // Alice abandons fleet (becomes Derelict without markDerelict -> becameDerelictAt == 0)
         vm.prank(alice);
@@ -359,8 +358,9 @@ contract Attack1000_06_Medium11Test is Test {
         assertEq(salvage.getDerelictRemainingPercent(fAlice), 0);
 
         // Mothballed salvager cannot scan derelict
+        uint256 fBob = fsm.createFleet(bob, 5, keccak256("bob_m05"));
         vm.startPrank(bob);
-        docking.dockAtPlanet(fBob, mainPlanetId, 0);
+        docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fBob);
         fuel.approve(address(salvage), type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fBob));
@@ -399,7 +399,7 @@ contract Attack1000_06_Medium11Test is Test {
 
         uint256 fBob = fsm.createFleet(bob, 0, keccak256("bob_m07"));
         vm.startPrank(bob);
-        docking.dockAtPlanet(fBob, mainPlanetId, 0);
+        docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fBob);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fBob));
         escrow.releaseEscrow(eid, fBob);
@@ -463,7 +463,7 @@ contract Attack1000_06_Medium11Test is Test {
         vm.startPrank(carol);
         pioneer.claimStarterPack();
         (, uint256 fCarol) = pioneer.mintPioneerShip(0, keccak256("carol_m10"));
-        docking.dockAtPlanet(fCarol, mainPlanetId, 0);
+        docking.dockAtPlanet(fCarol, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fCarol);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fCarol));
         mainPool.startMining(fCarol);
@@ -475,7 +475,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fAlice = fsm.createFleet(alice, 42, keccak256("alice_m11"));
         uint256 fBob = fsm.createFleet(bob, 42, keccak256("bob_m11"));
         vm.startPrank(alice);
-        docking.dockAtPlanet(fAlice, outerPlanetId, 0);
+        docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fAlice);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fAlice));
         dsTrade.createTradeOffer(fAlice, fBob, 1, 10, 5e18, uint64(block.timestamp + 1 hours));

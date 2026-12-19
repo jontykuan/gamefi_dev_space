@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IFleetState} from "../interfaces/IFleetState.sol";
+import {IFleetStateLockGuard} from "../interfaces/IPlanetDockingTypes.sol";
 import {IRepairBayProvider} from "../interfaces/IRepairBayProvider.sol";
 import {CombatMath} from "../libraries/CombatMath.sol";
 import {FleetRoster} from "./FleetRoster.sol";
@@ -197,6 +198,7 @@ contract ShipRepair is Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
         if (info.state == IFleetState.FleetState.InTransit) revert FleetInTransitCannotRepair(fleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
 
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetMustBeDocked(fleetId);
@@ -248,6 +250,7 @@ contract ShipRepair is Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
         if (info.state == IFleetState.FleetState.InTransit) revert FleetInTransitCannotRepair(fleetId);
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (info.dockedPlanetId != 0) revert FleetMustBeUndockedForDeepSpaceRepair(fleetId);
 
         if (fleetRoster.shipScrapped(fleetId, shipIndex)) {

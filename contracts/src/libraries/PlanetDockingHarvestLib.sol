@@ -179,7 +179,7 @@ library PlanetDockingHarvestLib {
         emit OwnerPriorityYieldClaimed(planetId, pOwner, resourceId, claimed);
     }
 
-    function getActiveOwnerMiningTaxBps(ExtStorage storage s, Deps memory d, uint256 planetId)
+    function getActiveOwnerMiningTaxBps(ExtStorage storage s, Deps memory /* d */, uint256 planetId)
         public
         view
         returns (uint256)
@@ -190,10 +190,6 @@ library PlanetDockingHarvestLib {
                 return t.pendingBps;
             }
             return t.currentBps;
-        }
-        if (address(d.planetInfra) != address(0)) {
-            uint256 legacyTax = d.planetInfra.planetTaxBps(planetId);
-            if (legacyTax > 0) return legacyTax;
         }
         return DEFAULT_OWNER_MINING_TAX_BPS;
     }
@@ -358,6 +354,27 @@ library PlanetDockingHarvestLib {
     error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
     error CandidateStillActive(uint256 candidateId, uint256 lastActionAt);
 
+    struct EvictConfig {
+        uint256 maxIdleAge;
+        uint256 orbitalSafeImmunity;
+        bool rollingEnabled;
+        uint256 rollingFreeDuration;
+        uint256 rollingBaseFeePerHour;
+    }
+
+    function _settleRollingDockEvict(
+        IPlanetDockingTypes.RollingDockWindow storage rw,
+        IPlanetDockingTypes.DockingStatus storage st,
+        Deps memory d,
+        uint256 fleetId,
+        address fleetOwner,
+        EvictConfig memory cfg
+    ) internal {
+        _settleRollingDock(
+            rw, st, d, fleetId, fleetOwner, true, true, cfg.rollingEnabled, cfg.rollingFreeDuration, cfg.rollingBaseFeePerHour
+        );
+    }
+
     function evictToOrbitalSafeZone(
         ExtStorage storage s,
         Deps memory d,
@@ -367,42 +384,42 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => uint256) storage berthIndexPlusOne,
         uint256 planetId,
         uint256 candidateId,
-        uint256 maxIdleAge,
-        uint256 orbitalSafeImmunity
+        EvictConfig memory cfg
     ) external returns (uint64 finalImmune) {
         IFleetState.FleetInfo memory cand = d.fleetState.getFleetInfo(candidateId);
         if (cand.dockedPlanetId != planetId) revert CandidateNotDockedHere(candidateId, planetId);
 
         bool paidExpired = st.paidUntilTimestamp != 0 && block.timestamp > st.paidUntilTimestamp;
-        bool idleExpired = block.timestamp - cand.lastActionAt > maxIdleAge;
+        bool idleExpired = block.timestamp - cand.lastActionAt > cfg.maxIdleAge;
         if (!paidExpired && !idleExpired) {
             revert CandidateStillActive(candidateId, cand.lastActionAt);
         }
 
         clearHarvestSession(s, d, candidateId);
-        uint256 idxPlusOne = berthIndexPlusOne[candidateId];
-        if (idxPlusOne != 0) {
-            uint256 idx = idxPlusOne - 1;
-            uint256[] storage berths = planetBerths[planetId];
-            uint256 lastIdx = berths.length - 1;
-            if (idx != lastIdx) {
-                uint256 movedId = berths[lastIdx];
-                berths[idx] = movedId;
-                berthIndexPlusOne[movedId] = idx + 1;
+        {
+            uint256 idxPlusOne = berthIndexPlusOne[candidateId];
+            if (idxPlusOne != 0) {
+                uint256 idx = idxPlusOne - 1;
+                uint256[] storage berths = planetBerths[planetId];
+                uint256 lastIdx = berths.length - 1;
+                if (idx != lastIdx) {
+                    uint256 movedId = berths[lastIdx];
+                    berths[idx] = movedId;
+                    berthIndexPlusOne[movedId] = idx + 1;
+                }
+                berths.pop();
+                delete berthIndexPlusOne[candidateId];
             }
-            berths.pop();
-            delete berthIndexPlusOne[candidateId];
         }
         d.fleetState.setDockedPlanet(candidateId, 0);
 
-        uint64 targetImmune = uint64(block.timestamp + orbitalSafeImmunity);
-        finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
-        d.fleetState.setImmunity(candidateId, finalImmune);
-
-        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
-            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
+        {
+            uint64 targetImmune = uint64(block.timestamp + cfg.orbitalSafeImmunity);
+            finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
+            d.fleetState.setImmunity(candidateId, finalImmune);
         }
-        rw.lastUndockAt = uint64(block.timestamp);
+
+        _settleRollingDockEvict(rw, st, d, candidateId, cand.owner, cfg);
 
         st.planetId = 0;
         st.isDocked = false;
@@ -553,6 +570,10 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.RemoteRecallOrder storage order = s.remoteRecalls[fleetId];
         if (!order.active) revert RemoteRecallNotActive(fleetId);
         if (block.timestamp < order.arrivalAt) revert RemoteRecallStillInTransit(fleetId, order.arrivalAt);
+        IFleetState.FleetState curState = d.fleetState.getFleetState(fleetId);
+        if (curState != IFleetState.FleetState.InTransit) {
+            revert IFleetState.InvalidStateTransition(fleetId, curState, IFleetState.FleetState.IdleExposed);
+        }
 
         order.active = false;
         order.pendingMerge = true;
@@ -567,6 +588,7 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.RemoteRecallOrder storage order = s.remoteRecalls[fleetId];
         if (order.owner != msg.sender) revert UnauthorizedFleetOwner();
         if (!order.pendingMerge) revert RemoteRecallNotPendingMerge(fleetId);
+        IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
 
         uint256 dest = order.destPlanetId;
         order.pendingMerge = false;
@@ -708,7 +730,7 @@ library PlanetDockingHarvestLib {
         )
     {
         lastUndockAt = w.lastUndockAt;
-        canResetOnNextDock = !st.isDocked && w.lastUndockAt > 0
+        canResetOnNextDock = !st.isDocked && w.unpaidFeeFuel == 0 && w.lastUndockAt > 0
             && block.timestamp >= uint256(w.lastUndockAt) + rollingResetUndockDuration;
 
         if (canResetOnNextDock) {
@@ -719,9 +741,11 @@ library PlanetDockingHarvestLib {
         if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
             totalDockedSeconds += block.timestamp - uint256(st.dockedAt);
         }
+        pendingFeeFuel = w.unpaidFeeFuel;
         if (totalDockedSeconds > rollingFreeDuration) {
             overtimeSeconds = totalDockedSeconds - rollingFreeDuration;
-            pendingFeeFuel = quoteProgressiveOvertimeFee(rollingDockFeeEnabled, w.settledOvertimeSeconds, overtimeSeconds, rollingBaseFeePerHour);
+            uint256 effBaseFee = w.hasLockedBaseFee ? w.lockedBaseFeePerHour : rollingBaseFeePerHour;
+            pendingFeeFuel += quoteProgressiveOvertimeFee(rollingDockFeeEnabled, w.settledOvertimeSeconds, overtimeSeconds, effBaseFee);
         }
     }
 
@@ -736,20 +760,59 @@ library PlanetDockingHarvestLib {
         uint256 rollingFreeDuration,
         uint256 rollingBaseFeePerHour
     ) external returns (uint256 feePaid) {
+        return _settleRollingDock(
+            rw, st, d, fleetId, fleetOwner, isUndocking, false, rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour
+        );
+    }
+
+    function _settleRollingDock(
+        IPlanetDockingTypes.RollingDockWindow storage rw,
+        IPlanetDockingTypes.DockingStatus storage st,
+        Deps memory d,
+        uint256 fleetId,
+        address fleetOwner,
+        bool isUndocking,
+        bool allowDebt,
+        bool rollingDockFeeEnabled,
+        uint256 rollingFreeDuration,
+        uint256 rollingBaseFeePerHour
+    ) internal returns (uint256 feePaid) {
         if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
             rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
             st.dockedAt = uint64(block.timestamp);
         }
-        if (rw.accumulatedSeconds > rollingFreeDuration) {
-            uint256 overtime = rw.accumulatedSeconds - rollingFreeDuration;
-            if (overtime > rw.settledOvertimeSeconds) {
-                uint256 feeDue = quoteProgressiveOvertimeFee(rollingDockFeeEnabled, rw.settledOvertimeSeconds, overtime, rollingBaseFeePerHour);
-                rw.settledOvertimeSeconds = overtime;
-                if (feeDue > 0 && (address(d.fuelToken) != address(0) || address(d.cargoLedger) != address(0))) {
-                    _burnFuelBoundFirst(d, fleetOwner, feeDue);
-                    feePaid = feeDue;
-                    emit RollingDockFeeSettled(fleetId, fleetOwner, overtime, feeDue);
+        uint256 overtime = rw.accumulatedSeconds > rollingFreeDuration ? rw.accumulatedSeconds - rollingFreeDuration : 0;
+        uint256 feeDue = rw.unpaidFeeFuel;
+        if (overtime > rw.settledOvertimeSeconds) {
+            uint256 effBaseFee = rw.hasLockedBaseFee ? rw.lockedBaseFeePerHour : rollingBaseFeePerHour;
+            feeDue += quoteProgressiveOvertimeFee(rollingDockFeeEnabled, rw.settledOvertimeSeconds, overtime, effBaseFee);
+            rw.settledOvertimeSeconds = overtime;
+        }
+        if (feeDue > 0 && (address(d.fuelToken) != address(0) || address(d.cargoLedger) != address(0))) {
+            if (!allowDebt) {
+                rw.unpaidFeeFuel = 0;
+                _burnFuelBoundFirst(d, fleetOwner, feeDue);
+                feePaid = feeDue;
+            } else {
+                uint256 avail = 0;
+                if (address(d.cargoLedger) != address(0)) {
+                    avail += d.cargoLedger.getBoundBalance(fleetOwner, 0);
                 }
+                if (address(d.fuelToken) != address(0)) {
+                    uint256 bal = d.fuelToken.balanceOf(fleetOwner);
+                    address spender = address(d.cargoLedger) != address(0) ? address(d.cargoLedger) : address(this);
+                    uint256 allowAmt = d.fuelToken.allowance(fleetOwner, spender);
+                    avail += bal < allowAmt ? bal : allowAmt;
+                }
+                uint256 collect = avail < feeDue ? avail : feeDue;
+                if (collect > 0) {
+                    _burnFuelBoundFirst(d, fleetOwner, collect);
+                    feePaid = collect;
+                }
+                rw.unpaidFeeFuel = feeDue - collect;
+            }
+            if (feePaid > 0) {
+                emit RollingDockFeeSettled(fleetId, fleetOwner, overtime, feePaid);
             }
         }
         if (isUndocking) {

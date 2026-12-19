@@ -93,7 +93,7 @@ contract S12g1_DeepSpaceRepairRefuelAndCoordVisibilityTest is Test {
 
         // Dock at outer planet with Lv.2 Repair Bay: full 60-point repair costs only 0.8x = 240 FUEL (< 300 for 20 pts!)
         vm.startPrank(alice);
-        docking.dockAtPlanet(fleetId, outerPlanetId, 0);
+        docking.dockAtPlanet(fleetId, outerPlanetId, 168, type(uint256).max);
         ShipRepair.RepairQuote memory q = repair.quoteRepair(fleetId, 0);
         assertEq(q.fuelBurn, 240e18); // 60 * 5 * 0.8 = 240 FUEL for 3x more HP restored!
 
@@ -123,18 +123,18 @@ contract S12g1_DeepSpaceRepairRefuelAndCoordVisibilityTest is Test {
         uint256 aliceFleet = fsm.createFleet(alice, 2, keccak256("s12g1_ext"));
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.PlanetNotPublic.selector, outerPlanetId));
-        docking.dockAtPlanet(aliceFleet, outerPlanetId, 0);
+        docking.dockAtPlanet(aliceFleet, outerPlanetId, 168, type(uint256).max);
 
         // Owner's own fleet can still dock at their stealth base
         uint256 ownerFleet = fsm.createFleet(planetOwner, 2, keccak256("s12g1_own"));
         vm.prank(planetOwner);
-        docking.dockAtPlanet(ownerFleet, outerPlanetId, 0);
+        docking.dockAtPlanet(ownerFleet, outerPlanetId, 168, type(uint256).max);
 
         // Owner re-opens as public commercial port (true) -> external visitor docking succeeds
         vm.prank(planetOwner);
         infra.setPlanetCoordsPublic(outerPlanetId, true);
         assertTrue(infra.isPlanetCoordsPublic(outerPlanetId));
         vm.prank(alice);
-        docking.dockAtPlanet(aliceFleet, outerPlanetId, 0);
+        docking.dockAtPlanet(aliceFleet, outerPlanetId, 168, type(uint256).max);
     }
 }

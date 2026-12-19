@@ -128,7 +128,7 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack(); // +100e18 bound FUEL
         (, uint256 fAlice) = pioneer.mintPioneerShip(0, keccak256("alice_pioneer")); // -20e18 bound FUEL -> 80e18 left
-        docking.dockAtPlanet(fAlice, mainPlanetId, 0);
+        docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         vm.stopPrank();
 
         // Pioneer alone has 400 cargo capacity (S-12e)
@@ -164,13 +164,13 @@ contract ShipyardAndRosterMergeTest is Test {
 
         // 3. Undock and dock at outer planet WITHOUT repair bay -> reverts PlanetLacksRepairBay
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, outerNoBay, 0);
+        docking.dockAtPlanet(fAlice, outerNoBay, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Shipyard.PlanetLacksRepairBay.selector, outerNoBay));
         shipyard.buildShip(fAlice, 301);
 
         // 4. Move to outer planet WITH repair bay -> Build 301 Disruptor (+800 cap) -> total 3,400
         docking.undock(fAlice);
-        docking.dockAtPlanet(fAlice, outerWithBay, 0);
+        docking.dockAtPlanet(fAlice, outerWithBay, 168, type(uint256).max);
         (uint256 len3, uint256 cap3) = shipyard.buildShip(fAlice, 301);
         assertEq(len3, 4);
         assertEq(cap3, 3_400);
@@ -203,7 +203,7 @@ contract ShipyardAndRosterMergeTest is Test {
         shipyard.buildShip(fAlice, 201);
 
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, mainPlanetId, 0);
+        docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
 
         // 2. Insufficient materials reverts
         vm.prank(alice);
@@ -244,7 +244,7 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fSrc) = pioneer.mintPioneerShip(0, keccak256("src_fleet"));
-        docking.dockAtPlanet(fSrc, mainPlanetId, 0);
+        docking.dockAtPlanet(fSrc, mainPlanetId, 168, type(uint256).max);
         vm.stopPrank();
 
         uint256 fDst = fsm.createFleet(alice, 0, keccak256("dst_fleet"));
@@ -252,7 +252,7 @@ contract ShipyardAndRosterMergeTest is Test {
         // Single-ship fleet (length < 2) cannot split
         uint256 fSingle = fsm.createFleet(alice, 0, keccak256("single_fleet"));
         vm.prank(alice);
-        docking.dockAtPlanet(fSingle, mainPlanetId, 0);
+        docking.dockAtPlanet(fSingle, mainPlanetId, 168, type(uint256).max);
         fuel.mint(alice, 500e18);
         tokens.mint(alice, 1, 200);
         tokens.mint(alice, 4, 100);
@@ -287,7 +287,7 @@ contract ShipyardAndRosterMergeTest is Test {
         tokens.mint(alice, 4, 80);
         tokens.mint(alice, 2, 20);
         vm.startPrank(alice);
-        docking.dockAtPlanet(fClean, mainPlanetId, 0);
+        docking.dockAtPlanet(fClean, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fClean, 201);
         shipyard.buildShip(fClean, 201);
         vm.stopPrank();

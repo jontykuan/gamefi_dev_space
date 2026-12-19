@@ -53,7 +53,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
 
         // 1. Dock for 6 days (<=7d free window -> 0 fee)
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, planetId, 0);
+        docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         vm.warp(block.timestamp + 6 days);
 
         (uint256 tot1, uint256 ov1, uint256 fee1,,) = docking.getRollingDockInfo(fAlice);
@@ -67,7 +67,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         vm.roll(block.number + 1);
         vm.warp(block.timestamp + 2);
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, planetId, 0);
+        docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
 
         // 3. Attack B: Stay 1 more day, undock for 23h 59m 59s (<24h), re-dock -> STILL MUST NOT reset!
         vm.warp(block.timestamp + 1 days);
@@ -78,7 +78,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         assertFalse(canResetShort);
 
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, planetId, 0);
+        docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
 
         // 4. Stay 4 more days -> total = 11 days => 4 days (96h) overtime:
         //    Tier 1 (0..72h): 72 * 1 = 72 FUEL
@@ -102,7 +102,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         assertTrue(canResetFull);
 
         vm.prank(alice);
-        docking.dockAtPlanet(fAlice, planetId, 0);
+        docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         (uint256 totReset, uint256 ovReset, uint256 feeReset,,) = docking.getRollingDockInfo(fAlice);
         assertEq(totReset, 0);
         assertEq(ovReset, 0);

@@ -109,7 +109,7 @@ contract E2EFullLoopTest is Test {
         uint256 planetId = planets.mintPlanet(alice, 1, 1, 50_000, 3);
 
         vm.startPrank(alice);
-        docking.dockAtPlanet(aliceFleet, planetId, 0);
+        docking.dockAtPlanet(aliceFleet, planetId, 168, type(uint256).max);
         extractor.installExtractor(planetId, 1);
         infra.setInfraLevel(planetId, 2);
         infra.setPlanetTaxBps(planetId, 200);
