@@ -420,6 +420,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (block.timestamp < unlockAt) revert MothballLockActive(fleetId, unlockAt);
 
         isFleetMothballed[fleetId] = false;
+        mothballedAt[fleetId] = 0;
         lastHoverSettleAt[fleetId] = uint64(block.timestamp);
         emit FleetUnmothballed(fleetId, uint64(block.timestamp));
     }
@@ -621,7 +622,17 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint64 dz,
         bytes calldata zkProof
     ) internal view {
-        if (targetCoordHash == bytes32(0) || zkProof.length == 0) {
+        if (targetCoordHash == bytes32(0)) {
+            revert InvalidMoveProof(fleetId);
+        }
+        // S-27b: First-move spawnCoordHash exemption (matches Exploration)
+        if (spawnCoordHash != bytes32(0) && f.coordHash == spawnCoordHash) {
+            if (targetCoordHash == spawnCoordHash || (dx == 0 && dy == 0 && dz == 0)) {
+                revert InvalidMoveProof(fleetId);
+            }
+            return;
+        }
+        if (zkProof.length == 0) {
             revert InvalidMoveProof(fleetId);
         }
         uint256 distSq = uint256(dx) * uint256(dx) + uint256(dy) * uint256(dy) + uint256(dz) * uint256(dz);

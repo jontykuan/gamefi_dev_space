@@ -114,6 +114,7 @@ async function main() {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    page.on("dialog", (d) => d.accept());
 
     // Pre-encoded ABI responses for the mock provider
     const mockAccount = "0x72cc12D6783f635E6C4b2530EE13A70F3403CD38";
@@ -276,6 +277,7 @@ async function main() {
           pioneerMinted: false,
           stealthRegistered: false,
           txCount: 0,
+          txToByHash: {},
         };
         window.ethereum = {
           isMetaMask: true,
@@ -319,14 +321,19 @@ async function main() {
               if (sig === SELECTORS.claimStarterPack) state.starterClaimed = true;
               if (sig === SELECTORS.mintPioneerShip) state.pioneerMinted = true;
               if (sig === SELECTORS.registerStealth) state.stealthRegistered = true;
-              return "0x" + state.txCount.toString(16).padStart(64, "a");
+              if (params?.[0]?.to && params[0].to.toLowerCase() !== "0x0000000000000000000000000000000000000000" && state.stealthRegistered && sig !== SELECTORS.registerStealth) state.stealthRegistered = false;
+              const h = "0x" + state.txCount.toString(16).padStart(64, "a");
+              state.txToByHash[h] = (params?.[0]?.to || "0x0000000000000000000000000000000000000001").toLowerCase();
+              return h;
             }
             if (method === "eth_getTransactionReceipt") {
+              const txTo = state.txToByHash[String(params?.[0] || "")] || "0x0000000000000000000000000000000000000001";
               return {
                 status: "0x1",
+                to: txTo,
                 blockNumber: "0x101",
                 gasUsed: "0x5208",
-                logs: [{ address: "0x0000000000000000000000000000000000000001", topics: ["0x" + "11".repeat(32)], data: "0x" }],
+                logs: [{ address: txTo, topics: ["0x" + "11".repeat(32)], data: "0x" }],
               };
             }
             return null;

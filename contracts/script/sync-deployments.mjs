@@ -21,8 +21,8 @@ if (!fs.existsSync(broadcastPath)) {
 }
 
 const broadcast = JSON.parse(fs.readFileSync(broadcastPath, "utf8"));
-if (broadcast.chain != null && Number(broadcast.chain) !== chainIdNum) {
-  console.error(`Broadcast chain (${broadcast.chain}) does not match requested chainId (${chainIdNum})`);
+if (broadcast.chain == null || !Number.isInteger(Number(broadcast.chain)) || Number(broadcast.chain) !== chainIdNum) {
+  console.error(`Missing or mismatched broadcast.chain (${broadcast.chain}) vs requested chainId (${chainIdNum})`);
   process.exit(1);
 }
 const txs = broadcast.transactions || [];
@@ -52,6 +52,7 @@ const CONTRACT_MAP = {
   PlanetMarket: "planetMarket",
   SnapshotCombat: "combat",
   PlanetDockingHarvestLib: "planetDockingHarvestLib",
+  PlanetDockingBerthLib: "planetDockingBerthLib",
   DirectionTokens: "tokens",
   FleetRoster: "roster",
   GameConfig: "gameConfig",

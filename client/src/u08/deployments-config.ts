@@ -215,11 +215,34 @@ export async function verifyDeploymentOnChain(
     if (json?.error) throw new Error(json.error.message || "RPC error");
     return String(json.result ?? "");
   };
+  // U-15a: Minimal read-only identity probes per contract key (4-byte selectors from forge artifacts)
+  const CONTRACT_IDENTITY_PROBES: Record<string, { label: string; selector: string }> = {
+    fuel: { label: "decimals()", selector: "0x313ce567" },
+    fsm: { label: "AXIS_COST_PER_UNIT()", selector: "0x310a3218" },
+    pioneer: { label: "PIONEER_HULL_MODEL_ID()", selector: "0xd7fe2d08" },
+    docking: { label: "ACC_PRECISION()", selector: "0x32fcd966" },
+    mainPool: { label: "CRYSTAL_WEIGHT()", selector: "0x507265bf" },
+    ledger: { label: "DEFAULT_CARGO_CAPACITY()", selector: "0x0481c6aa" },
+    planets: { label: "MAX_PLANET_SCALE()", selector: "0x400ccb9a" },
+    infra: { label: "MIN_MAIN_PLANET_DOCKING_FEE()", selector: "0x59ec533b" },
+    market: { label: "DEFAULT_BASE_TAX_BPS()", selector: "0x8e431adb" },
+    exploration: { label: "DEFAULT_FIRST_DISCOVERY_BONUS_BPS()", selector: "0x9bc703c4" },
+    radar: { label: "BASE_PING_COST()", selector: "0x2cd2f0cc" },
+    recipeEngine: { label: "AXIS_X()", selector: "0xe57242c0" },
+    shipyard: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
+    deedNft: { label: "nextDeedId()", selector: "0x985e3a64" },
+    deedMarket: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
+    escrow: { label: "fleetState()", selector: "0x355b13ed" },
+    lens: { label: "MAX_RESOURCE_ID()", selector: "0xd44dd4f8" },
+    hasher: { label: "OFFSET_2_31()", selector: "0x143bffb9" },
+    planetMarket: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
+    roster: { label: "HULL_PIONEER()", selector: "0xccc14056" },
+  };
   try {
-    const coreKeys: (keyof DeploymentContracts)[] = ["fsm", "pioneer", "fuel", "docking", "mainPool"];
+    const allEntries = Object.entries(dep.contracts as Record<string, string>);
     const checkedContracts: string[] = [];
-    for (const k of coreKeys) {
-      const addr = dep.contracts[k];
+    for (const [k, addr] of allEntries) {
+      if (!addr) continue;
       if (!isValidNonZeroAddress(addr)) {
         return { ok: false, error: `必要合約地址無效：${k}` };
       }
@@ -227,9 +250,15 @@ export async function verifyDeploymentOnChain(
       if (!code || code === "0x" || code === "0x0") {
         return { ok: false, error: `鏈上找不到 ${k} 合約程式碼（空地址或部署未同步）：${addr}` };
       }
+      const probe = CONTRACT_IDENTITY_PROBES[k];
+      if (probe) {
+        const ret = await rpcCall("eth_call", [{ to: addr, data: probe.selector }, "latest"]);
+        if (!ret || ret === "0x" || ret.length < 66) {
+          return { ok: false, error: `${k} 合約介面探針失敗（${probe.label} 回傳異常，疑似地址錯置）：${addr}` };
+        }
+      }
       checkedContracts.push(k);
     }
-    // Basic read-only identity checks: fuel.symbol() (0x95d89b41) & fsm.nextFleetId() (0x5d8d3b37? use fuel.decimals() 0x313ce567)
     const symHex = await rpcCall("eth_call", [{ to: dep.contracts.fuel, data: "0x95d89b41" }, "latest"]);
     if (!symHex || symHex === "0x" || symHex.length < 66) {
       return { ok: false, error: `fuel 合約介面驗證失敗（symbol() 回傳異常）：${dep.contracts.fuel}` };

@@ -402,7 +402,12 @@ contract Shipyard is Ownable {
         } else {
             if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
             if (ownerTaxFuel > 0) {
-                fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
+                address pOwner = planets.ownerOf(planetId);
+                if (address(planets) != address(0) && planets.isBoundPlanet(planetId)) {
+                    cargoLedger.creditBound(pOwner, ASSET_FUEL, ownerTaxFuel);
+                } else {
+                    fuelToken.mint(pOwner, ownerTaxFuel);
+                }
             }
             if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
             if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);

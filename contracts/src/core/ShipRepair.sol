@@ -75,6 +75,8 @@ contract ShipRepair is Ownable {
     // S-15d: Real fuel accounting for refuelAtStation (1:1 backed by FuelToken held in ShipRepair)
     mapping(uint256 => uint256) public fleetFuelTank;
     mapping(uint256 => uint256) public stationFuelReserve;
+    mapping(uint256 => address) public stationFuelDepositor;
+    error StationReserveOwnedByOther(uint256 planetId, address currentDepositor);
 
     error UnauthorizedFleetOwner(uint256 fleetId);
     error FleetInTransitCannotRepair(uint256 fleetId);
@@ -218,7 +220,14 @@ contract ShipRepair is Ownable {
             uint256 usedBound = boundBal < q.bayFeeFuel ? boundBal : q.bayFeeFuel;
             if (usedBound > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, usedBound);
             uint256 usedUnbound = q.bayFeeFuel - usedBound;
-            if (usedUnbound > 0) fuelToken.transferFrom(msg.sender, planetOwner, usedUnbound);
+            if (usedUnbound > 0) {
+                if (planets.isBoundPlanet(planetId)) {
+                    fuelToken.burnFrom(msg.sender, usedUnbound);
+                    cargoLedger.creditBound(planetOwner, ASSET_FUEL, usedUnbound);
+                } else {
+                    fuelToken.transferFrom(msg.sender, planetOwner, usedUnbound);
+                }
+            }
         }
 
         (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);
@@ -282,6 +291,10 @@ contract ShipRepair is Ownable {
     /// @notice S-15d: Planet operators can pre-stock a planet's refuel station reserve with real FUEL.
     function depositStationFuel(uint256 planetId, uint256 amount) external {
         if (amount == 0) revert ZeroRefuelAmount();
+        if (stationFuelReserve[planetId] > 0 && stationFuelDepositor[planetId] != msg.sender) {
+            revert StationReserveOwnedByOther(planetId, stationFuelDepositor[planetId]);
+        }
+        stationFuelDepositor[planetId] = msg.sender;
         fuelToken.transferFrom(msg.sender, address(this), amount);
         stationFuelReserve[planetId] += amount;
         emit StationFuelDeposited(planetId, msg.sender, amount);
@@ -307,16 +320,33 @@ contract ShipRepair is Ownable {
         }
 
         if (stationFuelReserve[planetId] >= fuelAmount) {
+            address depositor = stationFuelDepositor[planetId];
             stationFuelReserve[planetId] -= fuelAmount;
+            if (stationFuelReserve[planetId] == 0) {
+                delete stationFuelDepositor[planetId];
+            }
             fleetFuelTank[fleetId] += fuelAmount;
-            if (planetOwner != msg.sender) {
-                fuelToken.transferFrom(msg.sender, planetOwner, fuelAmount + ownerTaxFuel);
+            if (depositor != address(0) && depositor != msg.sender) {
+                fuelToken.transferFrom(msg.sender, depositor, fuelAmount);
+            }
+            if (ownerTaxFuel > 0) {
+                if (planets.isBoundPlanet(planetId)) {
+                    fuelToken.burnFrom(msg.sender, ownerTaxFuel);
+                    cargoLedger.creditBound(planetOwner, ASSET_FUEL, ownerTaxFuel);
+                } else {
+                    fuelToken.transferFrom(msg.sender, planetOwner, ownerTaxFuel);
+                }
             }
         } else {
             fuelToken.transferFrom(msg.sender, address(this), fuelAmount);
             fleetFuelTank[fleetId] += fuelAmount;
             if (ownerTaxFuel > 0) {
-                fuelToken.transferFrom(msg.sender, planetOwner, ownerTaxFuel);
+                if (planets.isBoundPlanet(planetId)) {
+                    fuelToken.burnFrom(msg.sender, ownerTaxFuel);
+                    cargoLedger.creditBound(planetOwner, ASSET_FUEL, ownerTaxFuel);
+                } else {
+                    fuelToken.transferFrom(msg.sender, planetOwner, ownerTaxFuel);
+                }
             }
         }
 

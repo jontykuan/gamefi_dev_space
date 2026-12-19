@@ -64,7 +64,7 @@ contract DockingAndHarvestTest is Test {
 
         vm.startPrank(alice);
         LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
-        docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
+        docking.dockAtPlanet(f1, planetId, 170, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 

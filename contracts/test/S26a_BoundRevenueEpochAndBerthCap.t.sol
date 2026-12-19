@@ -198,10 +198,12 @@ contract S26a_BoundRevenueEpochAndBerthCapTest is Test {
         mainPool.startMining(fAlice);
         assertTrue(mainPool.isInNewbieOrbit(alice));
 
-        // Warp 50h -> 900e18 claimed (>= 800e18 cap), still < 14 days -> MUST immediately graduate!
-        vm.warp(block.timestamp + 50 hours);
-        vm.prank(alice);
-        mainPool.claimMainPoolReward();
+        // Claim 3x 18h (untruncated, ~972e18 >= 800e18 cap), still < 14 days -> MUST immediately graduate!
+        for (uint256 i = 0; i < 3; ++i) {
+            vm.warp(block.timestamp + 18 hours);
+            vm.prank(alice);
+            mainPool.claimMainPoolReward();
+        }
         assertFalse(mainPool.isInNewbieOrbit(alice), "hitting 800 FUEL must immediately graduate newbie orbit");
 
         // Part C: Graduated player docks at main planet -> after 7d paid cap expires and evicted,

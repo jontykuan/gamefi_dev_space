@@ -200,6 +200,13 @@ contract S20_BoundWashAndBoundaryTest is Test {
         uint256 boundBefore = ledger.getBoundBalance(alice, 0);
         assertGe(boundBefore, 80e18);
 
+        // S-27b Berth Option A: disable newbie virtual orbit so Silent Harbor charges graduated paid docking fee
+        vm.stopPrank();
+        address mpOwner = deploy.mainPool().owner();
+        vm.startPrank(mpOwner);
+        deploy.mainPool().setNewbieOrbitEnabled(false);
+        vm.stopPrank();
+        vm.startPrank(alice);
         // 1) Silent Harbor (planetId == 1): bound FUEL docking fee succeeds and burns bound FUEL (0 sent to planet owner)
         address mainOwner = deploy.planets().ownerOf(1);
         uint256 mainOwnerBefore = deploy.fuel().balanceOf(mainOwner);

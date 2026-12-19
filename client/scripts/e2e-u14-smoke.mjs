@@ -141,6 +141,7 @@ async function main() {
       else if (method === "eth_getCode") result = "0x6080604052";
       else if (method === "eth_getBlockByNumber") result = { number: "0x10", timestamp: `0x${(1700200000).toString(16)}` };
       else if (method === "eth_call") {
+        result = "0x0000000000000000000000000000000000000000000000000000000000000000";
         const data = String(req?.params?.[0]?.data || "").toLowerCase();
         if (data.startsWith("0x95d89b41")) result = fuelSymbolEncoded;
         else if (data.startsWith("0x313ce567")) result = fuelDecimalsEncoded;
@@ -229,7 +230,7 @@ async function main() {
 
     // Check 4: CLI snapshot export helper exists and returns expected shape
     const cliHelperType = await page.evaluate(() => typeof window.__aetherExportCliState);
-    assert.equal(cliHelperType, "function", "U-14b: window.__aetherExportCliState must be exposed");
+    assert.equal(cliHelperType, "undefined", "U-15c: unauthed global window.__aetherExportCliState must be removed");
 
     console.log("[e2e-u14-smoke] PASS: All U-14a & U-14b static + headless Chromium checks passed!");
   } finally {

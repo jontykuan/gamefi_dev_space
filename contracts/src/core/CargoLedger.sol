@@ -26,6 +26,7 @@ interface IFleetStateMutatorGuard {
 
 interface IPlanetDockingDepartureRelease {
     function releaseFleetBerthOnDeparture(uint256 fleetId) external;
+    function dockTowedFleetAtDefaultPlanet(uint256 fleetId, uint256 planetId) external;
 }
 
 contract CargoLedger is ICargoLedger, Ownable {
@@ -204,6 +205,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
         if (_lootLocked[fleetId]) revert CargoLootLocked(fleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
         if (planetId == 0 || info.dockedPlanetId != planetId) {
@@ -239,7 +241,11 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
         fleetState.setStealthCoord(fleetId, defaultHomeSectorId, defaultHomeCoordHash, info.moveNonce + 1);
         isTowImpoundZone[fleetId] = true;
-        fleetState.setDockedPlanet(fleetId, defaultHomePlanetId);
+        if (planetDocking != address(0)) {
+            IPlanetDockingDepartureRelease(planetDocking).dockTowedFleetAtDefaultPlanet(fleetId, defaultHomePlanetId);
+        } else {
+            fleetState.setDockedPlanet(fleetId, defaultHomePlanetId);
+        }
         fleetState.touchAction(fleetId);
 
         if (_distressSignals[fleetId].active) {
@@ -300,6 +306,22 @@ contract CargoLedger is ICargoLedger, Ownable {
         if (amount == 0) revert ZeroAmount();
         _credit(fleetId, resourceId, amount);
         emit FleetCargoCredited(fleetId, resourceId, amount);
+    }
+
+    /// @notice S-27d: View returning max units of `resourceId` that can currently fit in `fleetId` cargo hold.
+    function maxCreditableUnits(uint256 fleetId, uint16 resourceId) public view returns (uint256) {
+        if (
+            _fleetCargo[fleetId][resourceId] == 0 && _isLootable(resourceId)
+                && _fleetResourceIds[fleetId].length >= MAX_RESOURCE_SLOTS
+        ) {
+            return 0;
+        }
+        uint256 w = _unitWeightFor(resourceId);
+        if (w == 0) w = 1;
+        uint256 maxCap = _maxCapacityFor(fleetId);
+        uint256 curTotal = _fleetTotalCargo[fleetId];
+        uint256 freeCap = maxCap > curTotal ? maxCap - curTotal : 0;
+        return freeCap / w;
     }
 
     /// @notice S-26b: Weight-clamped, 16-slot-safe cargo credit that degrades gracefully to 0/partial instead of reverting.

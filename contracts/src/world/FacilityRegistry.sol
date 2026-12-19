@@ -533,9 +533,23 @@ contract FacilityRegistry is Ownable {
             uint256 stored = veinRemaining[planetId][resourceId];
             uint256 cap = veinCap[planetId][resourceId];
             uint256 lastBlk = veinLastUpdateBlock[planetId][resourceId];
-            uint256 deltaBlocks = block.number > lastBlk ? block.number - lastBlk : 0;
+            if (cap == 0) return 0;
+            if (stored >= cap || block.number <= lastBlk) return stored >= cap ? cap : stored;
+            uint256 deltaBlocks = block.number - lastBlk;
+            uint256 refRate = veinRegenReferenceRate(planetId, resourceId);
+            if (address(gameConfig) != address(0)) {
+                uint256 bpsBlocks = gameConfig.integrateVeinRegenBps(uint64(lastBlk), uint64(block.number));
+                if (veinDepletionCapFactor > 0) {
+                    uint256 depletionCap = cap * veinDepletionCapFactor;
+                    uint256 extracted = veinCumulativeExtracted[planetId][resourceId];
+                    if (extracted >= depletionCap) return stored;
+                    bpsBlocks = Math.mulDiv(bpsBlocks, depletionCap - extracted, depletionCap);
+                }
+                uint256 regen = Math.mulDiv(bpsBlocks, refRate, BLOCKS_PER_HOUR * BPS_DENOMINATOR);
+                return regen >= cap - stored ? cap : stored + regen;
+            }
             return computeRegeneratedVein(
-                stored, cap, deltaBlocks, veinRegenReferenceRate(planetId, resourceId), effectiveVeinRegenBps(planetId, resourceId)
+                stored, cap, deltaBlocks, refRate, effectiveVeinRegenBps(planetId, resourceId)
             );
         }
         (, uint16 pResId, uint256 totalReserves,) = planets.planetData(planetId);

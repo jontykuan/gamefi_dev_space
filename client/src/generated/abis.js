@@ -6960,6 +6960,30 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "maxCreditableUnits",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "resourceId",
+        "type": "uint16",
+        "internalType": "uint16"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "owner",
     "inputs": [],
     "outputs": [
@@ -9164,6 +9188,11 @@ export const ORDERBOOK_MARKET_ABI = [
         "internalType": "uint16"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "CargoLedgerNotConfigured",
+    "inputs": []
   },
   {
     "type": "error",
@@ -12153,6 +12182,19 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "MAX_DOCK_DURATION_HOURS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_OWNER_MINING_TAX_BPS",
     "inputs": [],
     "outputs": [
@@ -12553,6 +12595,24 @@ export const PLANET_DOCKING_ABI = [
       },
       {
         "name": "evictCandidateId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "dockTowedFleetAtDefaultPlanet",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "planetId",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -15619,6 +15679,44 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "function",
+    "name": "accruedBound",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "accruedTradable",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "activeMinerCount",
     "inputs": [],
     "outputs": [
@@ -16264,6 +16362,25 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "function",
+    "name": "sessionLockedNewbieEndAt",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "setBoundOutputEnabled",
     "inputs": [
       {
@@ -16673,6 +16790,12 @@ export const MAIN_PLANET_POOL_ABI = [
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
+      },
+      {
+        "name": "truncated",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
       }
     ],
     "anonymous": false
@@ -16765,6 +16888,11 @@ export const MAIN_PLANET_POOL_ABI = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "CargoLedgerNotConfigured",
+    "inputs": []
   },
   {
     "type": "error",
@@ -19217,6 +19345,19 @@ export const PLANET_INFRA_ABI = [
   },
   {
     "type": "function",
+    "name": "MIN_MAIN_PLANET_DOCKING_FEE",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "authorizedMarkets",
     "inputs": [
       {
@@ -20434,6 +20575,22 @@ export const PLANET_INFRA_ABI = [
     "inputs": [
       {
         "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "MainPlanetDockingFeeTooLow",
+    "inputs": [
+      {
+        "name": "feePerHour",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "minFee",
         "type": "uint256",
         "internalType": "uint256"
       }

@@ -64,6 +64,11 @@ contract S19BoundLoopAndRecoveryTest is Test {
 
     /// @notice (b) DerelictSalvage.markDerelict releases planet berth cleanly & releaseDerelictBerth is idempotent.
     function test_S19b_MarkDerelict_ReleasesBerthIdempotently() public {
+        // S-27b Berth Option A: test physical berth release with newbie virtual orbit disabled
+        address mpOwner = deploy.mainPool().owner();
+        vm.startPrank(mpOwner);
+        deploy.mainPool().setNewbieOrbitEnabled(false);
+        vm.stopPrank();
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
         (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));

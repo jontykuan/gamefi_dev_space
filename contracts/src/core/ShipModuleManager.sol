@@ -447,7 +447,12 @@ contract ShipModuleManager is Ownable {
                 if (beaconSharePaid > rec.fuelDue) beaconSharePaid = rec.fuelDue;
                 uint256 burnPortion = rec.fuelDue - beaconSharePaid;
                 if (beaconSharePaid > 0) {
-                    fuelToken.transferFrom(msg.sender, rec.beaconOwner, beaconSharePaid);
+                    if (address(planets) != address(0) && rec.beaconPlanetId != 0 && planets.isBoundPlanet(rec.beaconPlanetId)) {
+                        fuelToken.burnFrom(msg.sender, beaconSharePaid);
+                        cargoLedger.creditBound(rec.beaconOwner, 0, beaconSharePaid);
+                    } else {
+                        fuelToken.transferFrom(msg.sender, rec.beaconOwner, beaconSharePaid);
+                    }
                 }
                 if (burnPortion > 0) {
                     cargoLedger.consumeAssetBoundFirst(msg.sender, 0, burnPortion);

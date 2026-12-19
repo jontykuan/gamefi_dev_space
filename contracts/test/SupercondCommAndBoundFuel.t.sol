@@ -336,8 +336,9 @@ contract SupercondCommAndBoundFuelTest is Test {
         assertEq(ledger.getBoundBalance(bob, 0), 40e18);
 
         // 3. Pure Burn: Demolish & Maintain in FacilityRegistry consume bound FUEL FIRST, then unbound remainder
-        // Give Alice 15 bound FUEL + 20 unbound FUEL (total 35)
-        ledger.creditBound(alice, 0, 15e18);
+        // S-27b: Alice already received 10e18 earnedBound from Bob's docking settlement; top up +5e18 to reach 15 bound FUEL
+        assertEq(ledger.getBoundBalance(alice, 0), 10e18, "S-27b earnedBound credited to planet owner");
+        ledger.creditBound(alice, 0, 5e18);
         fuel.mint(alice, 20e18);
         facilities.setMaintainFuelCost(5e18);
 

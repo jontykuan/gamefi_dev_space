@@ -46,6 +46,10 @@ contract GameConfig is Ownable {
     RateEpoch[] private _mainPoolRateEpochs;
     RateEpoch[] private _extractorRateEpochs;
     RateEpoch[] private _derelictIdleDaysEpochs;
+    RateEpoch[] private _halfLifeBlocksEpochs;
+    RateEpoch[] private _mainPoolRegenBpsEpochs;
+    RateEpoch[] private _veinRegenBpsEpochs;
+    uint256 public constant MAX_EPOCHS = 64;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -77,6 +81,9 @@ contract GameConfig is Ownable {
         _mainPoolRateEpochs.push(RateEpoch({effectiveAt: nowTs, value: mainPoolBaseRatePerHour}));
         _extractorRateEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.extractorBaseRatePerHour}));
         _derelictIdleDaysEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.derelictIdleDays}));
+        _halfLifeBlocksEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.halfLifeBlocks}));
+        _mainPoolRegenBpsEpochs.push(RateEpoch({effectiveAt: nowTs, value: mainPoolRegenBps}));
+        _veinRegenBpsEpochs.push(RateEpoch({effectiveAt: uint64(block.number), value: veinRegenBps}));
     }
 
     function getConfig() external view returns (Config memory) {
@@ -114,6 +121,9 @@ contract GameConfig is Ownable {
         }
         if (next.derelictIdleDays != _config.derelictIdleDays) {
             _pushEpoch(_derelictIdleDaysEpochs, nowTs, next.derelictIdleDays);
+        }
+        if (next.halfLifeBlocks != _config.halfLifeBlocks) {
+            _pushEpoch(_halfLifeBlocksEpochs, nowTs, next.halfLifeBlocks);
         }
         _config = next;
         emit GameConfigUpdated(msg.sender);
@@ -154,11 +164,19 @@ contract GameConfig is Ownable {
     }
 
     function setMainPoolParams(uint256 baseRatePerHour, uint256 totalCapacity, uint256 regenBps) external onlyOwner {
-        if (baseRatePerHour > 10_000e18 || totalCapacity > 100_000_000e18 || regenBps > 10_000) {
+        if (
+            baseRatePerHour < 1e18 || baseRatePerHour > 10_000e18
+                || totalCapacity < 1_000e18 || totalCapacity > 100_000_000e18
+                || regenBps < 100 || regenBps > 10_000
+        ) {
             revert InvalidConfigBounds();
         }
+        uint64 nowTs = uint64(block.timestamp);
         if (baseRatePerHour != mainPoolBaseRatePerHour) {
-            _pushEpoch(_mainPoolRateEpochs, uint64(block.timestamp), baseRatePerHour);
+            _pushEpoch(_mainPoolRateEpochs, nowTs, baseRatePerHour);
+        }
+        if (regenBps != mainPoolRegenBps) {
+            _pushEpoch(_mainPoolRegenBpsEpochs, nowTs, regenBps);
         }
         mainPoolBaseRatePerHour = baseRatePerHour;
         mainPoolTotalCapacity = totalCapacity;
@@ -180,6 +198,9 @@ contract GameConfig is Ownable {
 
     function setVeinRegenBps(uint256 nextBps) external onlyOwner {
         require(nextBps <= 10_000, "invalid bps");
+        if (nextBps != veinRegenBps) {
+            _pushEpoch(_veinRegenBpsEpochs, uint64(block.number), nextBps);
+        }
         veinRegenBps = nextBps;
         emit GameConfigUpdated(msg.sender);
     }
@@ -267,10 +288,41 @@ contract GameConfig is Ownable {
         return _integrateEpochs(_extractorRateEpochs, fromTs, toTs, _config.extractorBaseRatePerHour);
     }
 
+    /// @notice S-27c: Non-retroactive half-life blocks for an accrual starting at `fromTs`.
+    function effectiveHalfLifeBlocks(uint64 fromTs) external view returns (uint256) {
+        uint256 atStart = _epochValueAt(_halfLifeBlocksEpochs, fromTs, _config.halfLifeBlocks);
+        uint256 cur = _config.halfLifeBlocks;
+        return atStart > cur ? atStart : cur;
+    }
+
+    /// @notice S-27c: Piecewise integral of `mainPoolRegenBps * seconds` over `[fromTs, toTs]`.
+    function integrateMainPoolRegenBps(uint64 fromTs, uint64 toTs) external view returns (uint256) {
+        return _integrateEpochs(_mainPoolRegenBpsEpochs, fromTs, toTs, mainPoolRegenBps);
+    }
+
+    /// @notice S-27c: Piecewise integral of `veinRegenBps * blocks` over `[fromBlock, toBlock]`.
+    function integrateVeinRegenBps(uint64 fromBlock, uint64 toBlock) external view returns (uint256) {
+        return _integrateEpochs(_veinRegenBpsEpochs, fromBlock, toBlock, veinRegenBps);
+    }
+
+    function epochCount(uint8 which) external view returns (uint256) {
+        if (which == 0) return _mainPoolRateEpochs.length;
+        if (which == 1) return _extractorRateEpochs.length;
+        if (which == 2) return _derelictIdleDaysEpochs.length;
+        if (which == 3) return _halfLifeBlocksEpochs.length;
+        if (which == 4) return _mainPoolRegenBpsEpochs.length;
+        return _veinRegenBpsEpochs.length;
+    }
+
     function _pushEpoch(RateEpoch[] storage epochs, uint64 ts, uint256 val) internal {
         uint256 len = epochs.length;
         if (len > 0 && epochs[len - 1].effectiveAt == ts) {
             epochs[len - 1].value = val;
+        } else if (len >= MAX_EPOCHS) {
+            for (uint256 i = 0; i < len - 1; ++i) {
+                epochs[i] = epochs[i + 1];
+            }
+            epochs[len - 1] = RateEpoch({effectiveAt: ts, value: val});
         } else {
             epochs.push(RateEpoch({effectiveAt: ts, value: val}));
         }

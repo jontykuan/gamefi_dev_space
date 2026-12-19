@@ -62,4 +62,14 @@ interface IPlanetDockingTypes {
         uint64 effectiveAt;
         bool initialized;
     }
+
+    struct PrepaidEscrow {
+        uint256 remainingFuel;
+        uint256 remainingBound;
+        uint64 paidStartAt;
+        uint64 paidUntilAt;
+        address payer;
+        address planetOwner;
+        bool isBoundPlanet;
+    }
 }

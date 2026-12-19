@@ -280,8 +280,14 @@ contract PlanetInfra is Ownable {
         return address(gameConfig) != address(0) ? gameConfig.maxDockingFeePerHour() : 10e18;
     }
 
+    uint256 public constant MIN_MAIN_PLANET_DOCKING_FEE = 1e17;
+    error MainPlanetDockingFeeTooLow(uint256 feePerHour, uint256 minFee);
+
     function setPlanetDockingFeePerHour(uint256 planetId, uint256 feePerHour) external {
         if (planets.ownerOf(planetId) != msg.sender) revert UnauthorizedPlanetOwner();
+        if (planetId == mainPlanetId && feePerHour < MIN_MAIN_PLANET_DOCKING_FEE) {
+            revert MainPlanetDockingFeeTooLow(feePerHour, MIN_MAIN_PLANET_DOCKING_FEE);
+        }
         uint256 maxAllowed = maxDockingFeePerHour();
         if (feePerHour > maxAllowed) revert DockingFeeTooHigh(feePerHour, maxAllowed);
         planetDockingFeePerHour[planetId] = feePerHour;

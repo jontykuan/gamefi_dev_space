@@ -55,6 +55,7 @@ contract OrderbookMarket {
     error InsufficientOrderAmount(uint256 remaining, uint256 requested);
     error OrderAmountBelowMin(uint256 amount, uint256 minAmount);
     error UnauthorizedOrderCancel();
+    error CargoLedgerNotConfigured();
     error InvalidOrderParams();
     error BoundAssetForbiddenForOrder(address user, uint16 assetId);
     error BoundAssetForbiddenForPayment(address buyer, uint16 assetId);
@@ -251,7 +252,14 @@ contract OrderbookMarket {
         }
         uint256 planetTax = r.sellerTax + r.buyerTax;
         if (planetTax > 0) {
-            fuel.transferFrom(msg.sender, planets.ownerOf(o.planetId), planetTax);
+            address pOwner = planets.ownerOf(o.planetId);
+            if (planets.isBoundPlanet(o.planetId)) {
+                if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+                fuel.burnFrom(msg.sender, planetTax);
+                cargoLedger.creditBound(pOwner, 0, planetTax);
+            } else {
+                fuel.transferFrom(msg.sender, pOwner, planetTax);
+            }
         }
         if (r.deliveredAmount > 0) {
             resourceTokens.mint(msg.sender, uint256(o.resourceId), r.deliveredAmount);

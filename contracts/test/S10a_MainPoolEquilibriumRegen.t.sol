@@ -72,9 +72,8 @@ contract S10a_MainPoolEquilibriumRegenTest is Test {
         // We can test all 3 bands cleanly by setting totalCap temporarily or draining via claim!
         // Let's set totalCap = 1000e18 temporarily to test exact band math with real claims, then verify 10M fuzz.
         config.setMainPoolParams(18e18, 1_000e18, 1_000);
-        // Sync pool to cap 1000e18
-        vm.prank(alice);
-        pool.claimMainPoolReward();
+        // S-27c: lowering totalCapacity no longer confiscates poolReserve; set reserve directly to test 3 water bands
+        vm.store(address(pool), bytes32(uint256(1)), bytes32(uint256(1_000e18)));
         assertEq(pool.poolReserve(), 1_000e18);
 
         // Drain 100e18 -> reserve = 900e18 (90% > 80%) -> factor 0.5x

@@ -104,6 +104,10 @@ contract MainPlanetPool is Ownable {
 
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
+    mapping(address => uint256) public accruedBound;
+    mapping(address => uint256) public accruedTradable;
+    mapping(address => uint64) public sessionLockedNewbieEndAt;
+    error CargoLedgerNotConfigured();
 
     error UnauthorizedFleetOwner(uint256 fleetId);
     error OnlyPioneerFleetAllowed(uint256 fleetId);
@@ -129,7 +133,8 @@ contract MainPlanetPool is Ownable {
         uint256 fuelBound,
         uint256 siliconBound,
         uint256 crystalBound,
-        uint256 remainingPoolReserve
+        uint256 remainingPoolReserve,
+        bool truncated
     );
     event AccountAbandonedAndReset(address indexed player, uint256 newCreatedBlock, uint256 forfeitedPendingReward);
     event EquilibriumRegenParamsUpdated(
@@ -244,6 +249,20 @@ contract MainPlanetPool is Ownable {
             && (accountTotalClaimed[player] < newbieOrbitFuelCap);
     }
 
+    function _effectiveNewbieEndAt(address player) internal view returns (uint256) {
+        uint64 firstSeen = accountFirstSeenAt[player];
+        uint256 curEnd = (!newbieOrbitEnabled || firstSeen == 0) ? 0 : uint256(firstSeen) + newbieOrbitDuration;
+        uint256 lockedEnd = uint256(sessionLockedNewbieEndAt[player]);
+        return lockedEnd > curEnd ? lockedEnd : curEnd;
+    }
+
+    function _isSessionNewbieEligible(address player) internal view returns (bool) {
+        if (isInNewbieOrbit(player)) return true;
+        if (!miners[player].active) return false;
+        uint64 lockedEnd = sessionLockedNewbieEndAt[player];
+        return lockedEnd != 0 && block.timestamp < uint256(lockedEnd) && accountTotalClaimed[player] < newbieOrbitFuelCap;
+    }
+
     /// @notice S-11a: False once account age > 45 days OR decayed rate < 10% of base rate.
     function isEligibleForMainPool(address player) public view returns (bool) {
         if (!hardAgeCutoffEnabled) return true;
@@ -335,7 +354,14 @@ contract MainPlanetPool is Ownable {
 
         if (prevPlanetId == mainPlanetId && newPlanetId != mainPlanetId) {
             uint256 delta = _computeElapsedReward(info.owner, s.lastClaimAt, currentPoolReserve());
-            s.accruedReward += delta;
+            bool inNewbie = _isSessionNewbieEligible(info.owner)
+                || (accountFirstSeenAt[info.owner] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(info.owner));
+            if (inNewbie) {
+                accruedBound[info.owner] += delta;
+            } else {
+                accruedTradable[info.owner] += delta;
+            }
+            s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
             s.lastClaimAt = uint64(block.timestamp);
         } else if (prevPlanetId != mainPlanetId && newPlanetId == mainPlanetId) {
             s.lastClaimAt = uint64(block.timestamp);
@@ -348,41 +374,28 @@ contract MainPlanetPool is Ownable {
     ///           using overflow-safe `Math.mulDiv`.
     function currentPoolReserve() public view returns (uint256) {
         uint256 totalCap = gameConfig.mainPoolTotalCapacity();
-        if (block.timestamp <= lastPoolUpdateAt) {
-            return Math.min(poolReserve, totalCap);
+        if (poolReserve >= totalCap || block.timestamp <= lastPoolUpdateAt) {
+            return poolReserve;
         }
         uint256 elapsed = block.timestamp - uint256(lastPoolUpdateAt);
+        uint256 maxNeeded = totalCap - poolReserve;
         uint256 regenerated;
         if (equilibriumRegenEnabled) {
             uint256 regenPerHour = getCurrentRegenPerHour();
-            uint256 maxNeeded = totalCap > poolReserve ? totalCap - poolReserve : 0;
-            if (maxNeeded == 0 || regenPerHour == 0) {
-                return Math.min(poolReserve, totalCap);
-            }
+            if (regenPerHour == 0) return poolReserve;
             uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, 1 hours, regenPerHour) + 1 hours;
             uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
             regenerated = Math.mulDiv(regenPerHour, boundedElapsed, 1 hours);
         } else {
-            uint256 regenBps = gameConfig.mainPoolRegenBps();
+            uint256 bpsSeconds = gameConfig.integrateMainPoolRegenBps(lastPoolUpdateAt, uint64(block.timestamp));
             if (triSplitBoundEnabled) {
-                uint256 regenPerPeriod = Math.mulDiv(totalCap, regenBps, BPS_DENOMINATOR);
-                if (elapsed >= REGEN_PERIOD && regenPerPeriod >= totalCap) {
-                    return totalCap;
-                }
-                uint256 maxNeeded = totalCap > poolReserve ? totalCap - poolReserve : 0;
-                if (maxNeeded == 0 || regenPerPeriod == 0) {
-                    return Math.min(poolReserve, totalCap);
-                }
-                uint256 maxUsefulElapsed = Math.mulDiv(maxNeeded, REGEN_PERIOD, regenPerPeriod) + REGEN_PERIOD;
-                uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
-                regenerated = Math.mulDiv(regenPerPeriod, boundedElapsed, REGEN_PERIOD);
+                regenerated = Math.mulDiv(totalCap, bpsSeconds, BPS_DENOMINATOR * REGEN_PERIOD);
             } else {
                 uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
-                uint256 regenPerHour = Math.mulDiv(baseRate, regenBps, BPS_DENOMINATOR);
-                regenerated = Math.mulDiv(regenPerHour, elapsed, 1 hours);
+                regenerated = Math.mulDiv(baseRate, bpsSeconds, BPS_DENOMINATOR * 1 hours);
             }
         }
-        if (regenerated >= totalCap || poolReserve >= totalCap - regenerated) {
+        if (regenerated >= maxNeeded) {
             return totalCap;
         }
         return poolReserve + regenerated;
@@ -413,7 +426,7 @@ contract MainPlanetPool is Ownable {
         uint256 liveReserve = currentPoolReserve();
         uint256 total = s.accruedReward;
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
-        bool berthSatisfied = isInNewbieOrbit(player) || info.dockedPlanetId == mainPlanetId;
+        bool berthSatisfied = _isSessionNewbieEligible(player) || info.dockedPlanetId == mainPlanetId;
         if (berthSatisfied && block.timestamp > s.lastClaimAt) {
             total += _computeElapsedReward(player, s.lastClaimAt, liveReserve);
         }
@@ -424,7 +437,7 @@ contract MainPlanetPool is Ownable {
         if (block.timestamp <= fromTs || reserveCap == 0 || !isEligibleForMainPool(player)) return 0;
         uint256 rateSeconds = gameConfig.integrateMainPoolBaseRate(fromTs, uint64(block.timestamp));
         if (rateSeconds == 0) return 0;
-        uint256 halfLife = gameConfig.getConfig().halfLifeBlocks;
+        uint256 halfLife = gameConfig.effectiveHalfLifeBlocks(fromTs);
         uint256 created = accountCreatedBlock[player];
         uint256 rawReward;
         if (created == 0 || block.number <= created || halfLife == 0) {
@@ -496,6 +509,11 @@ contract MainPlanetPool is Ownable {
         }
 
         uint64 nowTs = uint64(block.timestamp);
+        delete accruedBound[msg.sender];
+        delete accruedTradable[msg.sender];
+        sessionLockedNewbieEndAt[msg.sender] = isInNewbieOrbit(msg.sender)
+            ? uint64(uint256(accountFirstSeenAt[msg.sender]) + newbieOrbitDuration)
+            : 0;
         miners[msg.sender] = MinerSession({
             fleetId: fleetId,
             startedAt: nowTs,
@@ -526,6 +544,9 @@ contract MainPlanetPool is Ownable {
         _syncPool();
         uint256 fid = s.fleetId;
         delete miners[msg.sender];
+        delete accruedBound[msg.sender];
+        delete accruedTradable[msg.sender];
+        delete sessionLockedNewbieEndAt[msg.sender];
         if (activeMinerCount > 0) activeMinerCount -= 1;
         emit MainPoolMiningStopped(msg.sender, fid);
     }
@@ -550,6 +571,8 @@ contract MainPlanetPool is Ownable {
         if (miners[msg.sender].active) {
             _syncPool();
             delete miners[msg.sender];
+            delete accruedBound[msg.sender];
+            delete accruedTradable[msg.sender];
             if (activeMinerCount > 0) activeMinerCount -= 1;
         }
 
@@ -558,6 +581,29 @@ contract MainPlanetPool is Ownable {
             pioneerShip.resetOnboardingAfterAbandon(msg.sender);
         }
         emit AccountAbandonedAndReset(msg.sender, block.number, forfeited);
+    }
+
+
+    function _consumeClaimAccrual(address player, bool inNewbie)
+        internal
+        returns (uint256 boundPart, uint256 tradablePart)
+    {
+        MinerSession storage s = miners[player];
+        bool forceBound = inNewbie
+            || (accountFirstSeenAt[player] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(player));
+        uint256 totalBound = accruedBound[player];
+        uint256 totalTrad = accruedTradable[player];
+        uint256 elapsedDelta = _computeElapsedReward(player, s.lastClaimAt, type(uint256).max);
+        if (forceBound) {
+            totalBound += elapsedDelta;
+        } else {
+            totalTrad += elapsedDelta;
+        }
+        boundPart = Math.min(totalBound, poolReserve);
+        tradablePart = Math.min(totalTrad, poolReserve - boundPart);
+        accruedBound[player] = totalBound - boundPart;
+        accruedTradable[player] = totalTrad - tradablePart;
+        s.accruedReward = accruedBound[player] + accruedTradable[player];
     }
 
     function _claimCore(address player)
@@ -580,7 +626,7 @@ contract MainPlanetPool is Ownable {
         if (pioneerShip.pioneerTokenOf(player) == 0 || s.fleetId != pioneerShip.pioneerFleetOf(player)) {
             revert EmptyFleet(s.fleetId);
         }
-        bool inNewbie = isInNewbieOrbit(player);
+        bool inNewbie = _isSessionNewbieEligible(player);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
         if (!inNewbie && info.dockedPlanetId != mainPlanetId) {
@@ -591,45 +637,75 @@ contract MainPlanetPool is Ownable {
         }
 
         _syncPool();
-        bool forceBound = inNewbie
-            || (newbieOrbitEnabled && accountFirstSeenAt[player] != 0
-                && uint256(s.lastClaimAt) < uint256(accountFirstSeenAt[player]) + newbieOrbitDuration);
-        reward = Math.min(s.accruedReward + _computeElapsedReward(player, s.lastClaimAt, poolReserve), poolReserve);
-
-        s.accruedReward = 0;
+        uint256 boundPart;
+        uint256 tradablePart;
+        (boundPart, tradablePart) = _consumeClaimAccrual(player, inNewbie);
+        reward = boundPart + tradablePart;
         s.lastClaimAt = uint64(block.timestamp);
         if (reward > 0) {
             poolReserve -= reward;
-            accountTotalClaimed[player] += reward;
             if (triSplitBoundEnabled) {
-                fuelBound = Math.mulDiv(reward, TRI_FUEL_SHARE, TRI_TOTAL_SHARES);
-                uint256 rawSilicon = Math.mulDiv(reward, TRI_SILICON_SHARE, TRI_TOTAL_SHARES * 1e18);
-                uint256 rawCrystal = Math.mulDiv(reward, TRI_CRYSTAL_SHARE, TRI_TOTAL_SHARES * 1e18);
-                (siliconBound, crystalBound) = _truncateMineralsToCargoCap(s.fleetId, rawSilicon, rawCrystal);
-
-                if (tradableOutputEnabled && !forceBound) {
-                    if (fuelBound > 0) fuel.mint(player, fuelBound);
-                    if (siliconBound > 0) cargoLedger.creditFleetCargo(s.fleetId, RES_SILICON, siliconBound);
-                    if (crystalBound > 0) cargoLedger.creditFleetCargo(s.fleetId, RES_CRYSTAL, crystalBound);
+                bool truncated;
+                (fuelBound, siliconBound, crystalBound, truncated) =
+                    _creditTriSplit(player, s.fleetId, reward, tradablePart);
+                if (truncated) {
+                    uint256 creditedSum = fuelBound + (siliconBound + crystalBound) * 1e18;
+                    accountTotalClaimed[player] += creditedSum < reward ? creditedSum : reward;
                 } else {
-                    CargoLedger ledger = CargoLedger(address(cargoLedger));
-                    if (fuelBound > 0) ledger.creditBound(player, 0, fuelBound);
-                    if (siliconBound > 0) ledger.creditBound(player, RES_SILICON, siliconBound);
-                    if (crystalBound > 0) ledger.creditBound(player, RES_CRYSTAL, crystalBound);
+                    accountTotalClaimed[player] += reward;
                 }
-
-                emit MainPoolTriSplitClaimed(player, s.fleetId, fuelBound, siliconBound, crystalBound, poolReserve);
-            } else if (forceBound || (boundOutputEnabled && !tradableOutputEnabled)) {
-                fuelBound = reward;
-                CargoLedger(address(cargoLedger)).creditBound(player, 0, reward);
+                emit MainPoolTriSplitClaimed(
+                    player, s.fleetId, fuelBound, siliconBound, crystalBound, poolReserve, truncated
+                );
             } else {
+                accountTotalClaimed[player] += reward;
                 fuelBound = reward;
-                fuel.mint(player, reward);
+                uint256 effBound = (boundOutputEnabled && !tradableOutputEnabled) ? reward : boundPart;
+                uint256 effTrad = reward - effBound;
+                if (effBound > 0) {
+                    if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+                    CargoLedger(address(cargoLedger)).creditBound(player, 0, effBound);
+                }
+                if (effTrad > 0) {
+                    fuel.mint(player, effTrad);
+                }
             }
         }
 
         fleetState.touchAction(s.fleetId);
         emit MainPoolRewardClaimed(player, s.fleetId, reward, poolReserve);
+    }
+
+    function _creditTriSplit(address player, uint256 fleetId, uint256 reward, uint256 tradablePart)
+        internal
+        returns (uint256 fuelOut, uint256 silOut, uint256 cryOut, bool truncated)
+    {
+        fuelOut = Math.mulDiv(reward, TRI_FUEL_SHARE, TRI_TOTAL_SHARES);
+        {
+            uint256 rawSil = Math.mulDiv(reward, TRI_SILICON_SHARE, TRI_TOTAL_SHARES * 1e18);
+            uint256 rawCry = Math.mulDiv(reward, TRI_CRYSTAL_SHARE, TRI_TOTAL_SHARES * 1e18);
+            (silOut, cryOut) = _truncateMineralsToCargoCap(fleetId, rawSil, rawCry);
+            truncated = (silOut < rawSil || cryOut < rawCry);
+        }
+
+        uint256 tradRatioNum = tradableOutputEnabled ? tradablePart : 0;
+        uint256 tradFuel = Math.mulDiv(fuelOut, tradRatioNum, reward);
+        uint256 tradSil = Math.mulDiv(silOut, tradRatioNum, reward);
+        uint256 tradCry = Math.mulDiv(cryOut, tradRatioNum, reward);
+
+        if (fuelOut > tradFuel || silOut > tradSil || cryOut > tradCry) {
+            if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+            CargoLedger ledger = CargoLedger(address(cargoLedger));
+            if (fuelOut > tradFuel) ledger.creditBound(player, 0, fuelOut - tradFuel);
+            if (silOut > tradSil) ledger.creditBound(player, RES_SILICON, silOut - tradSil);
+            if (cryOut > tradCry) ledger.creditBound(player, RES_CRYSTAL, cryOut - tradCry);
+        }
+        if (tradFuel > 0) fuel.mint(player, tradFuel);
+        if (tradSil > 0 || tradCry > 0) {
+            if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+            if (tradSil > 0) cargoLedger.creditFleetCargo(fleetId, RES_SILICON, tradSil);
+            if (tradCry > 0) cargoLedger.creditFleetCargo(fleetId, RES_CRYSTAL, tradCry);
+        }
     }
 
     /// @dev Auto-truncates mineral output against the Pioneer ship's remaining cargo weight cap (1,000)

@@ -13,6 +13,7 @@ export interface EncryptedSaltBackupV1 {
   kdf: "PBKDF2-SHA256";
   iterations: number;
   cipher: "AES-256-GCM";
+  account?: string;
   saltB64: string;
   ivB64: string;
   ciphertextB64: string;
@@ -28,6 +29,7 @@ export interface KeyValueStorageLike {
 
 const AETHER_FLEET_KEY_PREFIX = "aether:fleet:";
 const PBKDF2_ITERATIONS = 100_000;
+const ETH_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
@@ -50,6 +52,16 @@ function base64ToBytes(b64: string): Uint8Array {
     out[i] = binary.charCodeAt(i);
   }
   return out;
+}
+
+export function extractAccountFromFleetKey(key: string): string | null {
+  if (!key || !key.startsWith(AETHER_FLEET_KEY_PREFIX)) return null;
+  const parts = key.split(":");
+  // Expected format: aether:fleet:<account>:<chainId>:<fsmAddr>:<fleetId>
+  if (parts.length >= 6 && ETH_ADDR_RE.test(parts[2])) {
+    return parts[2].toLowerCase();
+  }
+  return null;
 }
 
 async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
@@ -80,13 +92,15 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: nu
 
 export async function exportEncryptedSaltVault(
   entries: Record<string, FleetSecretRecord>,
-  passphrase: string
+  passphrase: string,
+  account?: string
 ): Promise<string> {
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
 
+  const normalizedAccount = account && ETH_ADDR_RE.test(account.trim()) ? account.trim().toLowerCase() : undefined;
   const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
   const plaintext = new TextEncoder().encode(JSON.stringify(entries));
   const cipherBuf = await globalThis.crypto.subtle.encrypt(
@@ -100,6 +114,7 @@ export async function exportEncryptedSaltVault(
     kdf: "PBKDF2-SHA256",
     iterations: PBKDF2_ITERATIONS,
     cipher: "AES-256-GCM",
+    ...(normalizedAccount ? { account: normalizedAccount } : {}),
     saltB64: bytesToBase64(salt),
     ivB64: bytesToBase64(iv),
     ciphertextB64: bytesToBase64(new Uint8Array(cipherBuf)),
@@ -109,7 +124,8 @@ export async function exportEncryptedSaltVault(
 
 export async function importEncryptedSaltVault(
   payloadJson: string,
-  passphrase: string
+  passphrase: string,
+  expectedAccount?: string
 ): Promise<Record<string, FleetSecretRecord>> {
   let parsed: EncryptedSaltBackupV1;
   try {
@@ -126,6 +142,15 @@ export async function importEncryptedSaltVault(
     !parsed.ciphertextB64
   ) {
     throw new Error("Unsupported or corrupted Aether salt backup payload.");
+  }
+
+  const normExpected =
+    expectedAccount && ETH_ADDR_RE.test(expectedAccount.trim())
+      ? expectedAccount.trim().toLowerCase()
+      : null;
+
+  if (normExpected && parsed.account && parsed.account.toLowerCase() !== normExpected) {
+    throw new Error("備份檔所屬帳號與目前連線錢包帳號不符，已拒絕還原。");
   }
 
   const salt = base64ToBytes(parsed.saltB64);
@@ -151,6 +176,16 @@ export async function importEncryptedSaltVault(
   if (!decoded || typeof decoded !== "object") {
     throw new Error("Decrypted vault content is invalid.");
   }
+
+  if (normExpected) {
+    for (const k of Object.keys(decoded)) {
+      const entryAccount = extractAccountFromFleetKey(k);
+      if (entryAccount && entryAccount !== normExpected) {
+        throw new Error("備份檔內含其他錢包帳號之艦隊金鑰，與目前連線帳號不符，已拒絕還原。");
+      }
+    }
+  }
+
   return decoded;
 }
 

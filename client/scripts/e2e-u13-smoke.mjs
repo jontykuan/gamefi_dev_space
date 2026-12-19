@@ -113,6 +113,7 @@ async function main() {
   const context = await browser.newContext();
   const page = await context.newPage();
 
+  page.on("dialog", (d) => d.accept());
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
 

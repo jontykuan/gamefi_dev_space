@@ -15,6 +15,10 @@ import {FacilityRegistry} from "../world/FacilityRegistry.sol";
 
 /// @title PlanetDockingHarvestLib
 /// @notice External linked library extracted from PlanetDocking to keep all contracts strictly under EIP-170 (24,576B).
+interface ICargoMaxUnits {
+    function maxCreditableUnits(uint256 fleetId, uint16 resourceId) external view returns (uint256);
+}
+
 library PlanetDockingHarvestLib {
     error FleetNotDerelict(uint256 fleetId);
     uint256 internal constant DEFAULT_HARVEST_BASE_RATE = 10;
@@ -62,6 +66,7 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => uint64) mainPaidDockExpiry;
         mapping(uint256 => uint64) fleetLockedFreeDuration;
         mapping(uint256 => uint8) fleetLockedRollingMode;
+        mapping(uint256 => uint64) fleetLockedIdleEvictionAge;
     }
 
     error InvalidRollingDockParams();
@@ -187,7 +192,8 @@ library PlanetDockingHarvestLib {
             claimed = owed;
         }
         if (claimed > 0) {
-            if (d.planets.isBoundPlanet(planetId) && address(d.cargoLedger) != address(0)) {
+            if (d.planets.isBoundPlanet(planetId)) {
+                if (address(d.cargoLedger) == address(0)) revert HarvestModulesNotConfigured();
                 d.cargoLedger.creditBound(pOwner, resourceId, claimed);
             } else if (address(d.resourceTokens) != address(0)) {
                 d.resourceTokens.mint(pOwner, uint256(resourceId), claimed);
@@ -360,30 +366,87 @@ library PlanetDockingHarvestLib {
         hs.lastClaimAt = uint64(block.timestamp);
         if (amount == 0) return (0, resourceId);
 
-        bool boundP = d.planets.isBoundPlanet(hs.planetId);
         if (address(d.facilityRegistry) != address(0)) {
-            uint256 gross = d.facilityRegistry.consumeVeinReserve(hs.planetId, resourceId, amount);
-            uint256 sysTax = (gross * SYSTEM_TAX_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
-            uint256 ownerTaxBps = s.fleetLockedMiningTaxBps[fleetId];
-            uint256 ownerTax = ownerTaxBps > 0 ? (gross * ownerTaxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
-            if (sysTax + ownerTax > gross) ownerTax = gross - sysTax;
-            uint256 netYield = gross - sysTax - ownerTax;
-
-            if (ownerTax > 0) {
-                if (boundP) {
-                    d.cargoLedger.creditBound(d.planets.ownerOf(hs.planetId), resourceId, ownerTax);
-                } else if (address(d.resourceTokens) != address(0)) {
-                    d.resourceTokens.mint(d.planets.ownerOf(hs.planetId), uint256(resourceId), ownerTax);
+            amount = _settleFacilityHarvest(s, d, fleetId, fleetOwner, hs.planetId, resourceId, amount, clampCargo);
+        } else {
+            bool boundP = d.planets.isBoundPlanet(hs.planetId);
+            if (!boundP) {
+                uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, resourceId);
+                if (amount > maxNet) {
+                    if (!clampCargo) s.fleetPendingSaved[fleetId] += (amount - maxNet);
+                    amount = maxNet;
+                    if (amount == 0) return (0, resourceId);
                 }
             }
-            if (netYield > 0) {
-                netYield = _creditFleetHarvest(d, fleetId, fleetOwner, resourceId, netYield, boundP, clampCargo);
-            }
-            amount = netYield;
-            emit OuterStakingYieldSettled(hs.planetId, fleetId, resourceId, gross, sysTax, ownerTax, netYield);
-        } else {
-            amount = _creditFleetHarvest(d, fleetId, fleetOwner, resourceId, amount, boundP, clampCargo);
+            amount = _creditFleetHarvest(d, fleetId, fleetOwner, resourceId, amount, boundP);
         }
+    }
+
+    function _splitHarvestTaxes(uint256 gross, uint256 ownerTaxBps)
+        internal
+        pure
+        returns (uint256 sysTax, uint256 ownerTax, uint256 netYield)
+    {
+        sysTax = (gross * SYSTEM_TAX_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+        ownerTax = ownerTaxBps > 0 ? (gross * ownerTaxBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR : 0;
+        if (sysTax + ownerTax > gross) ownerTax = gross - sysTax;
+        netYield = gross - sysTax - ownerTax;
+    }
+
+    function _capGrossForMaxNet(uint256 gross, uint256 ownerTaxBps, uint256 maxNet) internal pure returns (uint256) {
+        if (maxNet == 0) return 0;
+        (,, uint256 fullNet) = _splitHarvestTaxes(gross, ownerTaxBps);
+        if (fullNet <= maxNet) return gross;
+        uint256 keepBps = BPS_DENOMINATOR > SYSTEM_TAX_BPS + ownerTaxBps
+            ? BPS_DENOMINATOR - SYSTEM_TAX_BPS - ownerTaxBps
+            : 1;
+        uint256 g = (maxNet * BPS_DENOMINATOR) / keepBps + 2;
+        if (g > gross) g = gross;
+        while (g > 0) {
+            (,, uint256 n) = _splitHarvestTaxes(g, ownerTaxBps);
+            if (n <= maxNet) return g;
+            --g;
+        }
+        return 0;
+    }
+
+    function _settleFacilityHarvest(
+        ExtStorage storage s,
+        Deps memory d,
+        uint256 fleetId,
+        address fleetOwner,
+        uint256 planetId,
+        uint16 resourceId,
+        uint256 amount,
+        bool clampCargo
+    ) internal returns (uint256 netYield) {
+        bool boundP = d.planets.isBoundPlanet(planetId);
+        uint256 ownerTaxBps = s.fleetLockedMiningTaxBps[fleetId];
+        if (!boundP) {
+            uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, resourceId);
+            uint256 cappedGross = _capGrossForMaxNet(amount, ownerTaxBps, maxNet);
+            if (cappedGross < amount) {
+                if (!clampCargo) s.fleetPendingSaved[fleetId] += (amount - cappedGross);
+                amount = cappedGross;
+            }
+            if (amount == 0) return 0;
+        }
+        uint256 gross = d.facilityRegistry.consumeVeinReserve(planetId, resourceId, amount);
+        uint256 sysTax;
+        uint256 ownerTax;
+        (sysTax, ownerTax, netYield) = _splitHarvestTaxes(gross, ownerTaxBps);
+
+        if (ownerTax > 0) {
+            if (boundP) {
+                d.cargoLedger.creditBound(d.planets.ownerOf(planetId), resourceId, ownerTax);
+            } else if (address(d.resourceTokens) != address(0)) {
+                d.resourceTokens.mint(d.planets.ownerOf(planetId), uint256(resourceId), ownerTax);
+            }
+        }
+        if (netYield > 0) {
+            netYield = _creditFleetHarvest(d, fleetId, fleetOwner, resourceId, netYield, boundP);
+        }
+        emit OuterStakingYieldSettled(planetId, fleetId, resourceId, gross, sysTax, ownerTax, netYield);
     }
 
     function _creditFleetHarvest(
@@ -392,8 +455,7 @@ library PlanetDockingHarvestLib {
         address fleetOwner,
         uint16 resourceId,
         uint256 amt,
-        bool boundP,
-        bool /* clampCargo */
+        bool boundP
     ) internal returns (uint256 credited) {
         if (boundP) {
             d.cargoLedger.creditBound(fleetOwner, resourceId, amt);
@@ -414,183 +476,6 @@ library PlanetDockingHarvestLib {
         bool rollingEnabled;
         uint256 rollingFreeDuration;
         uint256 rollingBaseFeePerHour;
-    }
-
-    function _effectiveRollingCfg(ExtStorage storage s, uint256 fleetId, RollingCfg memory rcfg)
-        internal
-        view
-        returns (RollingCfg memory)
-    {
-        uint8 mode = s.fleetLockedRollingMode[fleetId];
-        if (mode != 0) {
-            rcfg.enabled = (mode == 2);
-            rcfg.freeDuration = uint256(s.fleetLockedFreeDuration[fleetId]);
-        }
-        return rcfg;
-    }
-
-    function _settleRollingDockEvict(
-        ExtStorage storage s,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        IPlanetDockingTypes.DockingStatus storage st,
-        Deps memory d,
-        uint256 fleetId,
-        address fleetOwner,
-        EvictConfig memory cfg
-    ) internal {
-        _settleRollingDock(
-            rw, st, d, fleetId, fleetOwner, true, true,
-            _effectiveRollingCfg(s, fleetId, RollingCfg(cfg.rollingEnabled, cfg.rollingFreeDuration, cfg.rollingBaseFeePerHour))
-        );
-    }
-
-    function evictToOrbitalSafeZone(
-        ExtStorage storage s,
-        Deps memory d,
-        IPlanetDockingTypes.DockingStatus storage st,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        mapping(uint256 => uint256[]) storage planetBerths,
-        mapping(uint256 => uint256) storage berthIndexPlusOne,
-        uint256 planetId,
-        uint256 candidateId,
-        EvictConfig memory cfg
-    ) external returns (uint64 finalImmune) {
-        IFleetState.FleetInfo memory cand = d.fleetState.getFleetInfo(candidateId);
-        if (cand.dockedPlanetId != planetId) revert CandidateNotDockedHere(candidateId, planetId);
-        IFleetStateLockGuard(address(d.fleetState)).requireNotLockedOrImpounded(candidateId);
-
-        {
-            bool paidExpired = st.paidUntilTimestamp != 0 && block.timestamp > st.paidUntilTimestamp;
-            bool idleExpired = block.timestamp - cand.lastActionAt > cfg.maxIdleAge;
-            bool mainCapExpired = (planetId == 1 && s.mainPaidDockExpiry[candidateId] != 0 && block.timestamp > s.mainPaidDockExpiry[candidateId]);
-            if (!paidExpired && !idleExpired && !mainCapExpired) {
-                revert CandidateStillActive(candidateId, cand.lastActionAt);
-            }
-        }
-
-        clearHarvestSession(s, d, candidateId);
-        delete s.mainPaidDockExpiry[candidateId];
-        removeFromBerth(planetBerths, berthIndexPlusOne, planetId, candidateId);
-        d.fleetState.setDockedPlanet(candidateId, 0);
-
-        {
-            uint64 targetImmune = uint64(block.timestamp + cfg.orbitalSafeImmunity);
-            finalImmune = cand.immuneUntil > targetImmune ? cand.immuneUntil : targetImmune;
-            d.fleetState.setImmunity(candidateId, finalImmune);
-        }
-
-        _settleRollingDockEvict(s, rw, st, d, candidateId, cand.owner, cfg);
-
-        st.planetId = 0;
-        st.isDocked = false;
-        st.inOrbitalSafeZone = true;
-        st.orbitalSafePlanetId = planetId;
-    }
-
-    function removeFromBerth(
-        mapping(uint256 => uint256[]) storage planetBerths,
-        mapping(uint256 => uint256) storage berthIndexPlusOne,
-        uint256 planetId,
-        uint256 fleetId
-    ) public {
-        uint256 idxPlusOne = berthIndexPlusOne[fleetId];
-        if (idxPlusOne == 0) return;
-        uint256 idx = idxPlusOne - 1;
-        uint256[] storage berths = planetBerths[planetId];
-        uint256 lastIdx = berths.length - 1;
-        if (idx != lastIdx) {
-            uint256 movedId = berths[lastIdx];
-            berths[idx] = movedId;
-            berthIndexPlusOne[movedId] = idx + 1;
-        }
-        berths.pop();
-        delete berthIndexPlusOne[fleetId];
-    }
-
-    function releaseDerelictBerth(
-        ExtStorage storage s,
-        Deps memory d,
-        IPlanetDockingTypes.DockingStatus storage st,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        mapping(uint256 => uint256[]) storage planetBerths,
-        mapping(uint256 => uint256) storage berthIndexPlusOne,
-        uint256 fleetId,
-        RollingCfg memory rcfg
-    ) external returns (uint256 pid, bool released) {
-        IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(fleetId);
-        if (info.state != IFleetState.FleetState.Derelict) {
-            revert FleetNotDerelict(fleetId);
-        }
-        pid = st.planetId != 0 ? st.planetId : info.dockedPlanetId;
-        uint256 idxPlusOne = berthIndexPlusOne[fleetId];
-        if (pid == 0 && idxPlusOne == 0) return (0, false);
-
-        clearHarvestSession(s, d, fleetId);
-        rcfg = _effectiveRollingCfg(s, fleetId, rcfg);
-        _settleRollingDock(rw, st, d, fleetId, info.owner, true, true, rcfg);
-        if (rw.unpaidFeeFuel > 0) {
-            if (address(d.cargoLedger) != address(0)) d.cargoLedger.clearFleetCargo(fleetId);
-            rw.unpaidFeeFuel = 0;
-        }
-        delete s.mainPaidDockExpiry[fleetId];
-
-        if (pid != 0 && idxPlusOne != 0) {
-            removeFromBerth(planetBerths, berthIndexPlusOne, pid, fleetId);
-        }
-        if (info.dockedPlanetId != 0) d.fleetState.setDockedPlanet(fleetId, 0);
-        st.planetId = 0;
-        st.isDocked = false;
-        st.paidUntilTimestamp = 0;
-        st.lockedFeePerHour = 0;
-        return (pid, true);
-    }
-
-    function initDockRollingAndCap(
-        ExtStorage storage s,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        uint256 fleetId,
-        uint256 planetId,
-        address fleetOwner,
-        address mainPlanetPool,
-        bool rollingDockFeeEnabled,
-        uint256 rollingFreeDuration,
-        uint256 rollingResetUndockDuration,
-        uint256 rollingBaseFeePerHour
-    ) external returns (bool didReset) {
-        if (rw.lastUndockAt > 0 && block.timestamp >= uint256(rw.lastUndockAt) + rollingResetUndockDuration) {
-            rw.windowStartAt = uint64(block.timestamp);
-            rw.accumulatedSeconds = 0;
-            rw.settledOvertimeSeconds = 0;
-            rw.lastUndockAt = 0;
-            rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
-            rw.hasLockedBaseFee = true;
-            s.fleetLockedFreeDuration[fleetId] = uint64(rollingFreeDuration);
-            s.fleetLockedRollingMode[fleetId] = rollingDockFeeEnabled ? 2 : 1;
-            didReset = true;
-        } else if (rw.windowStartAt == 0) {
-            rw.windowStartAt = uint64(block.timestamp);
-            rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
-            rw.hasLockedBaseFee = true;
-            s.fleetLockedFreeDuration[fleetId] = uint64(rollingFreeDuration);
-            s.fleetLockedRollingMode[fleetId] = rollingDockFeeEnabled ? 2 : 1;
-        }
-        if (planetId == 1) {
-            bool newbie = false;
-            if (mainPlanetPool != address(0)) {
-                (bool ok, bytes memory ret) = mainPlanetPool.staticcall(abi.encodeWithSignature("isInNewbieOrbit(address)", fleetOwner));
-                if (ok && ret.length >= 32) newbie = abi.decode(ret, (bool));
-            }
-            s.mainPaidDockExpiry[fleetId] = newbie ? 0 : uint64(block.timestamp + 7 days);
-        } else {
-            s.mainPaidDockExpiry[fleetId] = 0;
-        }
-    }
-
-    function prepareUndock(ExtStorage storage, Deps memory d, uint256 fleetId) external view returns (uint256 dockedPlanetId) {
-        IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(fleetId);
-        if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
-        IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
-        return info.dockedPlanetId;
     }
 
     function clearHarvestSession(ExtStorage storage s, Deps memory d, uint256 fleetId) public {
@@ -650,111 +535,6 @@ library PlanetDockingHarvestLib {
         uint256 dx;
         uint256 dy;
         uint256 dz;
-    }
-
-    function _verifyRecallCoords(Deps memory d, uint256 originPlanetId, RecallArgs memory a) internal view {
-        if (address(d.planets) == address(0)) return;
-        (int32 ox, int32 oy, int32 oz,, bool oHas) = d.planets.planetCoord(originPlanetId);
-        (int32 txP, int32 tyP, int32 tzP,, bool dHas) = d.planets.planetCoord(a.destPlanetId);
-        if (!oHas && originPlanetId == 1) oHas = true;
-        if (!dHas && a.destPlanetId == 1) dHas = true;
-        if (!oHas || !dHas) revert RemoteRecallCoordMismatch(originPlanetId, a.destPlanetId);
-        uint256 rDx = ox >= txP ? uint256(int256(ox) - int256(txP)) : uint256(int256(txP) - int256(ox));
-        uint256 rDy = oy >= tyP ? uint256(int256(oy) - int256(tyP)) : uint256(int256(tyP) - int256(oy));
-        uint256 rDz = oz >= tzP ? uint256(int256(oz) - int256(tzP)) : uint256(int256(tzP) - int256(oz));
-        if (a.dx != rDx || a.dy != rDy || a.dz != rDz) {
-            revert RemoteRecallCoordMismatch(originPlanetId, a.destPlanetId);
-        }
-    }
-
-    function initiateRemoteRecallPrecheckAndCharge(
-        ExtStorage storage s,
-        Deps memory d,
-        mapping(uint256 => bool) storage isPublicPlanet,
-        RecallArgs memory a
-    ) external returns (uint256 originPlanetId, uint64 arrivalAt, uint256 fuelPaid, uint256 axisTokensPaid) {
-        IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(a.fleetId);
-        if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
-        IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(a.fleetId);
-        originPlanetId = info.dockedPlanetId;
-        if (originPlanetId == 0) revert FleetNotDocked(a.fleetId);
-        if (s.remoteRecalls[a.fleetId].active) revert RemoteRecallAlreadyActive(a.fleetId);
-        if (!isPublicPlanet[originPlanetId] || !isPublicPlanet[a.destPlanetId]) {
-            revert RemoteRecallRequiresPublicPlanet(originPlanetId, a.destPlanetId);
-        }
-        if (address(d.planetInfra) != address(0) && d.planetInfra.isBlacklisted(a.destPlanetId, msg.sender)) {
-            revert BlacklistedByPlanet(a.destPlanetId, msg.sender);
-        }
-
-        _verifyRecallCoords(d, originPlanetId, a);
-        uint256 dist = a.dx + a.dy + a.dz;
-        if (dist == 0) revert RemoteRecallZeroDistance();
-
-        fuelPaid = (dist * 1e18 * RECALL_FUEL_MULTIPLIER_BPS) / BPS_DENOMINATOR;
-        axisTokensPaid = dist;
-
-        _burnFuelBoundFirst(d, msg.sender, fuelPaid);
-        if (a.dx > 0) _burnResourceBoundFirst(d, msg.sender, TOKEN_X, a.dx);
-        if (a.dy > 0) _burnResourceBoundFirst(d, msg.sender, TOKEN_Y, a.dy);
-        if (a.dz > 0) _burnResourceBoundFirst(d, msg.sender, TOKEN_Z, a.dz);
-
-        uint256 timeFactor = address(d.gameConfig) != address(0) ? d.gameConfig.getConfig().timeFactor : 6;
-        uint256 travelSeconds = (dist * timeFactor * RECALL_TIME_MULTIPLIER_BPS) / BPS_DENOMINATOR;
-        arrivalAt = uint64(block.timestamp + travelSeconds);
-
-        IPlanetDockingTypes.RemoteRecallOrder storage order = s.remoteRecalls[a.fleetId];
-        order.fleetId = a.fleetId;
-        order.owner = msg.sender;
-        order.originPlanetId = originPlanetId;
-        order.destPlanetId = a.destPlanetId;
-        order.fuelPaid = fuelPaid;
-        order.axisTokensPaid = axisTokensPaid;
-        order.departedAt = uint64(block.timestamp);
-        order.arrivalAt = arrivalAt;
-        order.active = true;
-        order.pendingMerge = false;
-
-        emit RemoteRecallInitiated(a.fleetId, originPlanetId, a.destPlanetId, fuelPaid, axisTokensPaid, arrivalAt);
-    }
-
-    function completeRemoteRecall(ExtStorage storage s, Deps memory d, uint256 fleetId) external {
-        IPlanetDockingTypes.RemoteRecallOrder storage order = s.remoteRecalls[fleetId];
-        if (!order.active) revert RemoteRecallNotActive(fleetId);
-        if (msg.sender != order.owner && msg.sender != d.contractOwner) revert UnauthorizedFleetOwner();
-        if (block.timestamp < order.arrivalAt) revert RemoteRecallStillInTransit(fleetId, order.arrivalAt);
-        IFleetState.FleetState curState = d.fleetState.getFleetState(fleetId);
-        if (curState != IFleetState.FleetState.InTransit) {
-            revert IFleetState.InvalidStateTransition(fleetId, curState, IFleetState.FleetState.IdleExposed);
-        }
-
-        order.active = false;
-        order.pendingMerge = true;
-
-        d.fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
-        if (address(d.planets) != address(0)) {
-            (,,, uint32 dSec, bool dHas) = d.planets.planetCoord(order.destPlanetId);
-            bytes32 dHash = d.planets.planetCoordHash(order.destPlanetId);
-            if (dHas && dHash != bytes32(0)) {
-                IFleetState.FleetInfo memory fi = d.fleetState.getFleetInfo(fleetId);
-                d.fleetState.setStealthCoord(fleetId, dSec, dHash, fi.moveNonce + 1);
-            }
-        }
-        d.fleetState.touchAction(fleetId);
-
-        emit RemoteRecallArrivedPendingMerge(fleetId, order.destPlanetId, order.owner);
-    }
-
-    function mergeRecalledFleet(ExtStorage storage s, Deps memory d, uint256 fleetId) external {
-        IPlanetDockingTypes.RemoteRecallOrder storage order = s.remoteRecalls[fleetId];
-        if (order.owner != msg.sender) revert UnauthorizedFleetOwner();
-        if (!order.pendingMerge) revert RemoteRecallNotPendingMerge(fleetId);
-        IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
-
-        uint256 dest = order.destPlanetId;
-        order.pendingMerge = false;
-        d.fleetState.touchAction(fleetId);
-
-        emit RemoteRecallMerged(fleetId, dest, msg.sender);
     }
 
     function _computePendingFleetAmount(ExtStorage storage s, Deps memory d, uint256 fleetId, uint256 simAcc)
@@ -848,176 +628,4 @@ library PlanetDockingHarvestLib {
         return 0;
     }
 
-    function _burnFuelBoundFirst(Deps memory d, address user, uint256 amount) internal {
-        if (amount == 0) return;
-        if (address(d.cargoLedger) != address(0)) {
-            d.cargoLedger.consumeAssetBoundFirst(user, 0, amount);
-        } else {
-            if (address(d.fuelToken) == address(0)) revert FuelTokenNotConfigured();
-            d.fuelToken.burnFrom(user, amount);
-        }
-    }
-
-    function _burnResourceBoundFirst(Deps memory d, address user, uint16 resourceId, uint256 amount) internal {
-        if (amount == 0) return;
-        if (address(d.cargoLedger) != address(0)) {
-            d.cargoLedger.consumeAssetBoundFirst(user, resourceId, amount);
-        } else {
-            if (address(d.resourceTokens) == address(0)) revert ResourceTokensNotConfigured();
-            d.resourceTokens.burn(user, uint256(resourceId), amount);
-        }
-    }
-
-    function quoteProgressiveOvertimeFee(
-        bool rollingDockFeeEnabled,
-        uint256 fromOvertimeSec,
-        uint256 toOvertimeSec,
-        uint256 rollingBaseFeePerHour
-    ) public pure returns (uint256 fee) {
-        if (!rollingDockFeeEnabled || toOvertimeSec <= fromOvertimeSec || rollingBaseFeePerHour == 0) return 0;
-        uint256 tier1End = 72 hours;
-        uint256 tier2End = 120 hours;
-
-        if (fromOvertimeSec < tier1End) {
-            uint256 end1 = toOvertimeSec < tier1End ? toOvertimeSec : tier1End;
-            fee += ((end1 - fromOvertimeSec) * rollingBaseFeePerHour) / 1 hours;
-        }
-        if (toOvertimeSec > tier1End && fromOvertimeSec < tier2End) {
-            uint256 start2 = fromOvertimeSec > tier1End ? fromOvertimeSec : tier1End;
-            uint256 end2 = toOvertimeSec < tier2End ? toOvertimeSec : tier2End;
-            fee += ((end2 - start2) * rollingBaseFeePerHour * 2) / 1 hours;
-        }
-        if (toOvertimeSec > tier2End) {
-            uint256 start3 = fromOvertimeSec > tier2End ? fromOvertimeSec : tier2End;
-            fee += ((toOvertimeSec - start3) * rollingBaseFeePerHour * 4) / 1 hours;
-        }
-    }
-
-    function getRollingDockInfo(
-        IPlanetDockingTypes.RollingDockWindow storage w,
-        IPlanetDockingTypes.DockingStatus storage st,
-        bool rollingDockFeeEnabled,
-        uint256 rollingFreeDuration,
-        uint256 rollingResetUndockDuration,
-        uint256 rollingBaseFeePerHour
-    )
-        external
-        view
-        returns (
-            uint256 totalDockedSeconds,
-            uint256 overtimeSeconds,
-            uint256 pendingFeeFuel,
-            uint64 lastUndockAt,
-            bool canResetOnNextDock
-        )
-    {
-        lastUndockAt = w.lastUndockAt;
-        canResetOnNextDock = !st.isDocked && w.unpaidFeeFuel == 0 && w.lastUndockAt > 0
-            && block.timestamp >= uint256(w.lastUndockAt) + rollingResetUndockDuration;
-
-        if (canResetOnNextDock) {
-            return (0, 0, 0, lastUndockAt, true);
-        }
-
-        totalDockedSeconds = w.accumulatedSeconds;
-        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
-            totalDockedSeconds += block.timestamp - uint256(st.dockedAt);
-        }
-        pendingFeeFuel = w.unpaidFeeFuel;
-        if (totalDockedSeconds > rollingFreeDuration) {
-            overtimeSeconds = totalDockedSeconds - rollingFreeDuration;
-            uint256 effBaseFee = w.hasLockedBaseFee ? w.lockedBaseFeePerHour : rollingBaseFeePerHour;
-            pendingFeeFuel += quoteProgressiveOvertimeFee(rollingDockFeeEnabled, w.settledOvertimeSeconds, overtimeSeconds, effBaseFee);
-        }
-    }
-
-    function settleRollingDock(
-        ExtStorage storage s,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        IPlanetDockingTypes.DockingStatus storage st,
-        Deps memory d,
-        uint256 fleetId,
-        address fleetOwner,
-        bool isUndocking,
-        RollingCfg memory rcfg
-    ) external returns (uint256 feePaid) {
-        rcfg = _effectiveRollingCfg(s, fleetId, rcfg);
-        return _settleRollingDock(rw, st, d, fleetId, fleetOwner, isUndocking, false, rcfg);
-    }
-
-    function _settleRollingDock(
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        IPlanetDockingTypes.DockingStatus storage st,
-        Deps memory d,
-        uint256 fleetId,
-        address fleetOwner,
-        bool isUndocking,
-        bool allowDebt,
-        RollingCfg memory rcfg
-    ) internal returns (uint256 feePaid) {
-        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
-            rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
-            st.dockedAt = uint64(block.timestamp);
-        }
-        uint256 overtime = rw.accumulatedSeconds > rcfg.freeDuration ? rw.accumulatedSeconds - rcfg.freeDuration : 0;
-        uint256 feeDue = rw.unpaidFeeFuel;
-        if (overtime > rw.settledOvertimeSeconds) {
-            feeDue += quoteProgressiveOvertimeFee(
-                rcfg.enabled,
-                rw.settledOvertimeSeconds,
-                overtime,
-                rw.hasLockedBaseFee ? rw.lockedBaseFeePerHour : rcfg.baseFeePerHour
-            );
-            rw.settledOvertimeSeconds = overtime;
-        }
-        if (feeDue > 0 && (address(d.fuelToken) != address(0) || address(d.cargoLedger) != address(0))) {
-            if (!allowDebt) {
-                rw.unpaidFeeFuel = 0;
-                _burnFuelBoundFirst(d, fleetOwner, feeDue);
-                feePaid = feeDue;
-            } else {
-                uint256 avail = 0;
-                if (address(d.cargoLedger) != address(0)) {
-                    avail += d.cargoLedger.getBoundBalance(fleetOwner, 0);
-                }
-                if (address(d.fuelToken) != address(0)) {
-                    uint256 bal = d.fuelToken.balanceOf(fleetOwner);
-                    address spender = address(d.cargoLedger) != address(0) ? address(d.cargoLedger) : address(this);
-                    uint256 allowAmt = d.fuelToken.allowance(fleetOwner, spender);
-                    avail += bal < allowAmt ? bal : allowAmt;
-                }
-                uint256 collect = avail < feeDue ? avail : feeDue;
-                if (collect > 0) {
-                    _burnFuelBoundFirst(d, fleetOwner, collect);
-                    feePaid = collect;
-                }
-                rw.unpaidFeeFuel = feeDue - collect;
-            }
-            if (feePaid > 0) {
-                emit RollingDockFeeSettled(fleetId, fleetOwner, overtime, feePaid);
-            }
-        }
-        if (isUndocking) {
-            rw.lastUndockAt = uint64(block.timestamp);
-        }
-    }
-
-    function verifyDockCoords(
-        PlanetNFT planets,
-        uint256 fleetId,
-        uint256 planetId,
-        bytes32 fleetCoordHash,
-        uint32 fleetSectorId
-    ) external view {
-        if (address(planets) == address(0)) return;
-        bytes32 pHash = planets.planetCoordHash(planetId);
-        // S-25a: Fail-closed whenever a planet lacks a locked coordHash (blocks legacy mintPlanet & zero-hash teleport)
-        if (pHash == bytes32(0) || fleetCoordHash != pHash) {
-            revert FleetNotAtPlanetCoord(fleetId, planetId, fleetCoordHash, pHash);
-        }
-        (,,, uint32 pSectorId,) = planets.planetCoord(planetId);
-        if (fleetSectorId != pSectorId) {
-            revert FleetNotAtPlanetSector(fleetId, planetId, fleetSectorId, pSectorId);
-        }
-    }
 }
