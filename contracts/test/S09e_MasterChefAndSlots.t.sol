@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -105,6 +106,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         // Alice docks and harvests alone for 2 hours:
         // Gross = 2h * 20/hr = 40; Owner priority 35% = 14; Staker pool 65% = 26 -> all 26 to Alice
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fAlice);
         vm.stopPrank();
@@ -113,6 +115,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
 
         // Bob joins at T=2h -> pool updates first, so Bob gets 0 of the first 2h
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, planetId);
         docking.dockAtPlanet(fBob, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fBob);
         vm.stopPrank();
@@ -126,6 +129,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
 
         // Sniper docks and joins at T=4h right before everyone claims (tail-sniping attempt!)
         vm.startPrank(sniper);
+        LegacyDockAlign.align(vm, planets, fsm, fSniper, planetId);
         docking.dockAtPlanet(fSniper, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fSniper);
         vm.stopPrank();
@@ -183,6 +187,7 @@ contract S09e_MasterChefAndSlotsTest is Test {
         uint256 fAlice = fsm.createFleet(alice, 1, keccak256("alice_low_share"));
         _setShips(fAlice, 1);
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fAlice);
         vm.stopPrank();
@@ -205,12 +210,14 @@ contract S09e_MasterChefAndSlotsTest is Test {
         _setShips(fBob, 2);
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fAlice); // uses 3 / 4 slots
         vm.stopPrank();
 
         // Bob with 2 ships exceeds 4-slot cap (3 + 2 > 4) -> reverts HarvestShipSlotsFull
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, planetId);
         docking.dockAtPlanet(fBob, planetId, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.HarvestShipSlotsFull.selector, planetId, 3, 2, 4));
         docking.startDockedHarvest(fBob);

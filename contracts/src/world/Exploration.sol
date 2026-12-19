@@ -11,6 +11,7 @@ import {PlanetNFT} from "./PlanetNFT.sol";
 
 interface IFleetStateLockGuard {
     function requireActiveAndNotLocked(uint256 fleetId) external view;
+    function spawnCoordHash() external view returns (bytes32);
 }
 
 /// @title Exploration
@@ -58,6 +59,8 @@ contract Exploration {
     mapping(uint32 => uint256) public zonePlanetCount;
     mapping(uint32 => uint256) public sectorPlanetCount;
     mapping(bytes32 => bool) public commitPaidWithBound;
+    // S-25a: Per-fleet monotonic nonce for deterministic Silent Harbor exploration chunks
+    mapping(uint256 => uint256) public fleetExploreNonce;
     mapping(uint256 => bool) public firstDiscoveryBonusPaid;
 
     error ChunkAlreadyExplored(bytes32 chunkId);
@@ -127,6 +130,15 @@ contract Exploration {
         return uint32(uint256(keccak256(abi.encodePacked("AETHER_ZONE", sectorId, coordHash))));
     }
 
+    /// @notice S-25a: Deterministic on-chain exploration chunk hash for fleets departing Silent Harbor.
+    function deriveExploreCoordHash(bytes32 baseCoordHash, uint256 fleetId, uint256 nonce)
+        public
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encodePacked(baseCoordHash, fleetId, nonce));
+    }
+
     function exploreChunk(
         uint256 fleetId,
         bytes32 coordHash
@@ -134,12 +146,27 @@ contract Exploration {
         IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedExplorer();
-        if (coordHash == bytes32(0) || coordHash != info.coordHash) {
-            revert InvalidCoordHash();
+
+        bytes32 spawnHash = IFleetStateLockGuard(address(fleetState)).spawnCoordHash();
+        bytes32 effCoordHash;
+        if (spawnHash != bytes32(0) && info.coordHash == spawnHash) {
+            uint256 nonce = fleetExploreNonce[fleetId];
+            bytes32 expectedDerived = deriveExploreCoordHash(spawnHash, fleetId, nonce);
+            // Caller cannot self-fill arbitrary coordHash: must pass bytes32(0), spawnHash, or exact next derived hash.
+            if (coordHash != bytes32(0) && coordHash != spawnHash && coordHash != expectedDerived) {
+                revert InvalidCoordHash();
+            }
+            fleetExploreNonce[fleetId] = nonce + 1;
+            effCoordHash = expectedDerived;
+        } else {
+            if (coordHash == bytes32(0) || coordHash != info.coordHash) {
+                revert InvalidCoordHash();
+            }
+            effCoordHash = coordHash;
         }
 
-        chunkId = computeChunkIdFromHash(coordHash);
-        zoneId = computeZoneIdFromHash(info.sectorId, coordHash);
+        chunkId = computeChunkIdFromHash(effCoordHash);
+        zoneId = computeZoneIdFromHash(info.sectorId, effCoordHash);
         uint32 computedSectorId = info.sectorId;
         if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
 
@@ -166,7 +193,7 @@ contract Exploration {
             targetRound: targetRound,
             deadlineRound: deadlineRound,
             lockedProbBps: lockedProbBps,
-            coordHash: coordHash,
+            coordHash: effCoordHash,
             finalized: false
         });
 
@@ -219,6 +246,9 @@ contract Exploration {
                 maxScale,
                 c.coordHash
             );
+            if (commitPaidWithBound[chunkId]) {
+                planets.markBoundPlanet(planetId);
+            }
             if (!firstDiscoveryBonusPaid[planetId]) {
                 firstDiscoveryBonusPaid[planetId] = true;
                 uint256 bonus = computeFirstDiscoveryBonus();

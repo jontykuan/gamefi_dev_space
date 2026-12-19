@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -240,10 +241,15 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         uint256 f4 = fsm.createFleet(alice, 1, keccak256("f4"));
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, f1, p1);
         docking.dockAtPlanet(f1, p1, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f1b, p1);
         docking.dockAtPlanet(f1b, p1, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f2, p2);
         docking.dockAtPlanet(f2, p2, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f3, p3);
         docking.dockAtPlanet(f3, p3, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f4, p4);
         docking.dockAtPlanet(f4, p4, 168, type(uint256).max);
 
         docking.startDockedHarvest(f1);
@@ -295,6 +301,8 @@ contract YieldMainPoolOuterStakingAndDecayTest is Test {
         uint256 pDest = planets.mintPlanet(planetOwner, 11, 2, 1_000, 1);
         uint256 fAlice = fsm.createFleet(alice, 1, keccak256("recall_f"));
 
+        LegacyDockAlign.alignAt(vm, planets, fsm, fAlice, pOrigin, 0, 0, 0);
+        LegacyDockAlign.alignPlanetOnly(vm, planets, pDest, 20, 15, 5);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, pOrigin, 168, type(uint256).max);
 

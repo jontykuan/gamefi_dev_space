@@ -131,7 +131,10 @@ export async function importEncryptedSaltVault(
   const salt = base64ToBytes(parsed.saltB64);
   const iv = base64ToBytes(parsed.ivB64);
   const ciphertext = base64ToBytes(parsed.ciphertextB64);
-  const key = await deriveAesKey(passphrase, salt, parsed.iterations || PBKDF2_ITERATIONS);
+  if (parsed.iterations !== PBKDF2_ITERATIONS) {
+    throw new Error(`Unsupported PBKDF2 iterations: expected ${PBKDF2_ITERATIONS}.`);
+  }
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
 
   let plainBuf: ArrayBuffer;
   try {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -162,6 +163,7 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
         roster.appendShipUnit(fAlice, 101, dmgUnit); // 10 missing durability points
 
         // Main Planet (no bay discount = 100%): 10 * 2 = 20 Silicon, 10 * 5 = 50 FUEL
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, mainPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         ShipRepair.RepairQuote memory qMain = repair.quoteRepair(fAlice, 0);
@@ -172,6 +174,7 @@ contract S10c_LootMinOneAndRepairPricingTest is Test {
         // Outer Repair Bay (8折 = 80%): 20 * 0.8 = 16 Silicon, 50 * 0.8 = 40 FUEL
         vm.startPrank(alice);
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerBayPlanetId);
         docking.dockAtPlanet(fAlice, outerBayPlanetId, 168, type(uint256).max);
         vm.stopPrank();
         ShipRepair.RepairQuote memory qOuter = repair.quoteRepair(fAlice, 0);

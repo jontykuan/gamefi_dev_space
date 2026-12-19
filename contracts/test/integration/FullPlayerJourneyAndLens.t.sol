@@ -195,7 +195,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         (,,, uint32 p2Sector,) = deploy.planets().planetCoord(ctx.planet2);
         deploy.tokens().setApprovalForAll(address(deploy.fsm()), true);
         vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
-        (uint64 minerArr,) = deploy.fsm().initiateMove(ctx.minerFleet, p2Sector, keccak256("miner_p2"), 1, 0, 0, hex"01");
+        (uint64 minerArr,) = deploy.fsm().initiateMove(ctx.minerFleet, p2Sector, deploy.planets().planetCoordHash(ctx.planet2), 1, 0, 0, hex"01");
         vm.clearMockedCalls();
         vm.warp(uint256(minerArr) + 1);
         deploy.fsm().completeMove(ctx.minerFleet);
@@ -231,7 +231,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         deploy.docking().undock(ctx.aliceFleet);
         (,,, uint32 p2Sec,) = deploy.planets().planetCoord(ctx.planet2);
         vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
-        (uint64 aliceArr,) = deploy.fsm().initiateMove(ctx.aliceFleet, p2Sec, ctx.startCoordHash, 1, 0, 0, hex"01");
+        (uint64 aliceArr,) = deploy.fsm().initiateMove(ctx.aliceFleet, p2Sec, deploy.planets().planetCoordHash(ctx.planet2), 1, 0, 0, hex"01");
         vm.clearMockedCalls();
         vm.warp(uint256(aliceArr) + 1);
         deploy.fsm().completeMove(ctx.aliceFleet);
@@ -257,6 +257,11 @@ contract FullPlayerJourneyAndLensTest is Test {
         assertTrue(deploy.shipModuleManager().towCharged(ctx.aliceFleet));
 
         deploy.docking().undock(ctx.aliceFleet);
+        vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
+        (uint64 backArr,) = deploy.fsm().initiateMove(ctx.aliceFleet, p2Sec, ctx.startCoordHash, 1, 0, 0, hex"01");
+        vm.clearMockedCalls();
+        vm.warp(uint256(backArr) + 1);
+        deploy.fsm().completeMove(ctx.aliceFleet);
         (uint256 fuelDue, uint256 hexDue) = deploy.shipModuleManager().activateEmergencyTow(
             ctx.aliceFleet, START_X, START_Y, START_Z, SALT, MAIN_PLANET_ID
         );
@@ -505,7 +510,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.startPrank(bob);
         (,,, uint32 outerSec,) = deploy.planets().planetCoord(outerPlanetId);
         vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
-        (uint64 bobArr,) = deploy.fsm().initiateMove(fBob, outerSec, keccak256("bob_outer"), 1, 0, 0, hex"01");
+        (uint64 bobArr,) = deploy.fsm().initiateMove(fBob, outerSec, deploy.planets().planetCoordHash(outerPlanetId), 1, 0, 0, hex"01");
         vm.clearMockedCalls();
         vm.warp(uint256(bobArr) + 1);
         deploy.fsm().completeMove(fBob);

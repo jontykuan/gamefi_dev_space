@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -117,6 +118,7 @@ contract ShipRepairTest is Test {
         roster.appendShipUnit(fAlice, 101, assaultUnit);
 
         // Dock at Main Planet (ID 1): free Lv.1 bay (0% fee, 100% material)
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, mainPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
 
@@ -146,6 +148,7 @@ contract ShipRepairTest is Test {
         // Assault crippled (20/120 <= 20%) at Outer Lv.2 (10% fee, 85% materials) & Lv.3 (15% fee, 75% materials)
         vm.startPrank(alice);
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, pLv2);
         docking.dockAtPlanet(fAlice, pLv2, 168, type(uint256).max);
         vm.stopPrank();
 
@@ -161,6 +164,7 @@ contract ShipRepairTest is Test {
 
         vm.startPrank(alice);
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, pLv3);
         docking.dockAtPlanet(fAlice, pLv3, 168, type(uint256).max);
         vm.stopPrank();
 
@@ -209,6 +213,7 @@ contract ShipRepairTest is Test {
         fsm.transitionState(fAlice, IFleetState.FleetState.IdleExposed);
 
         // 3. Docked at planet WITHOUT repair bay reverts NoRepairBayOnPlanet
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, pNoBay);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, pNoBay, 168, type(uint256).max);
         vm.prank(alice);
@@ -218,6 +223,7 @@ contract ShipRepairTest is Test {
         // 4. Docked at outer Lv.1 (5% fee, 100% materials) with 50% light damage (no ID6 needed)
         vm.startPrank(alice);
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, pLv1);
         docking.dockAtPlanet(fAlice, pLv1, 168, type(uint256).max);
         vm.stopPrank();
 

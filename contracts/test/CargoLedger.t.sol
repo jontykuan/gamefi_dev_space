@@ -221,7 +221,7 @@ contract CargoLedgerTest is Test {
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
-                ICargoLedger.FleetCannotBeTowed.selector, fleetId, IFleetState.FleetState.InTransit
+                FleetStateMachine.FleetStateLocked.selector, fleetId, IFleetState.FleetState.InTransit
             )
         );
         ledger.towFleetToDefaultPlanet(fleetId);

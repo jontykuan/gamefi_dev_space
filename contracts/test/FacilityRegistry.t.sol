@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FacilityRegistry} from "../src/world/FacilityRegistry.sol";
 import {PlanetNFT} from "../src/world/PlanetNFT.sol";
@@ -96,13 +97,17 @@ contract FacilityRegistryTest is Test {
         uint256 f3 = fsm.createFleet(alice, 1, bytes32(uint256(3)));
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, f1, p1);
         docking.dockAtPlanet(f1, p1, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f2, p1);
         docking.dockAtPlanet(f2, p1, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f3, p1);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BerthsFullCandidateRequired.selector, p1));
         docking.dockAtPlanet(f3, p1, 168, type(uint256).max);
 
         // Upgrading Infra to Lv.1 raises berth cap to 5 -> 3rd fleet docks immediately
         infra.setInfraLevel(p1, 1);
+        LegacyDockAlign.align(vm, planets, fsm, f3, p1);
         docking.dockAtPlanet(f3, p1, 168, type(uint256).max);
         vm.stopPrank();
         assertEq(docking.getDockedFleets(p1).length, 3);

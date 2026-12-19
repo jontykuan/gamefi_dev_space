@@ -28,6 +28,7 @@ export interface WalEntry {
 export interface EncryptedWalRecord {
   id: string;
   account: string;
+  chainId?: number;
   fleetId: string;
   action: "move" | "explore" | "stealth_register";
   status: WalStatus;
@@ -122,12 +123,23 @@ async function idbDeleteRecord(id: string): Promise<void> {
   });
 }
 
-async function idbClearAllRecords(): Promise<void> {
+async function idbClearRecordsByAccount(account: string): Promise<number> {
+  const norm = account.toLowerCase();
   const db = await openWalIdb();
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).clear();
-    tx.oncomplete = () => { db.close(); resolve(); };
+    const store = tx.objectStore(IDB_STORE);
+    const idx = store.index("account");
+    const req = idx.getAllKeys(norm);
+    let deleted = 0;
+    req.onsuccess = () => {
+      const keys = req.result || [];
+      for (const k of keys) {
+        store.delete(k);
+        deleted++;
+      }
+    };
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
     tx.onerror = () => { db.close(); reject(tx.error || new Error("IndexedDB 清空失敗")); };
   });
 }
@@ -140,20 +152,36 @@ async function idbClearAllRecords(): Promise<void> {
 export class EncryptedIndexedDbWal {
   private entries: WalEntry[] = [];
   private activeAccount = "";
+  private activeChainId = 0;
   private activeKey: CryptoKey | null = null;
+  private deletedIds = new Set<string>();
+  private idbQueue: Promise<void> = Promise.resolve();
+
+  private enqueueIdb(op: () => Promise<void>): Promise<void> {
+    this.idbQueue = this.idbQueue.then(op, op).catch(() => {});
+    return this.idbQueue;
+  }
+
+  private buildAad(account: string, chainId: number): Uint8Array {
+    return new TextEncoder().encode(`aether:wal:v2:${account.toLowerCase()}:${Number(chainId || 0)}`);
+  }
 
   clearMemory(): void {
     this.entries = [];
     this.activeAccount = "";
+    this.activeChainId = 0;
     this.activeKey = null;
+    this.deletedIds.clear();
   }
 
-  setSessionKey(account: string, key: CryptoKey): void {
+  setSessionKey(account: string, key: CryptoKey, chainId = 0): void {
     const norm = account.toLowerCase();
     if (this.activeAccount && this.activeAccount !== norm) {
       this.entries = [];
+      this.deletedIds.clear();
     }
     this.activeAccount = norm;
+    this.activeChainId = Number(chainId || 0);
     this.activeKey = key;
   }
 
@@ -179,10 +207,16 @@ export class EncryptedIndexedDbWal {
       targetCoordHash: entry.targetCoordHash,
     });
     const encoded = new TextEncoder().encode(secretPayload);
-    const cipherBuf = await globalThis.crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+    const additionalData = this.buildAad(account, this.activeChainId);
+    const cipherBuf = await globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: additionalData as BufferSource },
+      key,
+      encoded
+    );
     return {
       id: entry.id,
       account,
+      chainId: this.activeChainId,
       fleetId: entry.fleetId,
       action: entry.action,
       status: entry.status,
@@ -206,7 +240,16 @@ export class EncryptedIndexedDbWal {
       try {
         const iv = b64ToBytes(rec.iv);
         const cipher = b64ToBytes(rec.ciphertext);
-        const plainBuf = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
+        const recChainId = Number(rec.chainId ?? this.activeChainId ?? 0);
+        if (this.activeChainId && rec.chainId != null && recChainId !== this.activeChainId) {
+          continue;
+        }
+        const additionalData = this.buildAad(account, recChainId);
+        const plainBuf = await globalThis.crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: iv as BufferSource, additionalData: additionalData as BufferSource },
+          key,
+          cipher as BufferSource
+        );
         const secret = JSON.parse(new TextDecoder().decode(plainBuf));
         decrypted.push({
           id: rec.id,
@@ -263,37 +306,51 @@ export class EncryptedIndexedDbWal {
   }
 
   async deleteEntryAsync(id: string): Promise<boolean> {
+    this.deletedIds.add(id);
     const idx = this.entries.findIndex((e) => e.id === id);
     if (idx !== -1) this.entries.splice(idx, 1);
     if (typeof indexedDB !== "undefined") {
-      try { await idbDeleteRecord(id); } catch {}
+      await this.enqueueIdb(async () => {
+        try { await idbDeleteRecord(id); } catch {}
+      });
     }
     return idx !== -1;
   }
 
-  async clearAllAsync(): Promise<number> {
+  async clearAllAsync(targetAccount?: string): Promise<number> {
+    const acc = (targetAccount || this.activeAccount || "").toLowerCase();
+    for (const e of this.entries) this.deletedIds.add(e.id);
     const count = this.entries.length;
     this.entries = [];
-    if (typeof indexedDB !== "undefined") {
-      try { await idbClearAllRecords(); } catch {}
+    if (typeof indexedDB !== "undefined" && acc) {
+      await this.enqueueIdb(async () => {
+        try { await idbClearRecordsByAccount(acc); } catch {}
+      });
     }
     return count;
   }
 
   deleteEntry(id: string): boolean {
+    this.deletedIds.add(id);
     const idx = this.entries.findIndex((e) => e.id === id);
     if (idx !== -1) this.entries.splice(idx, 1);
     if (typeof indexedDB !== "undefined") {
-      idbDeleteRecord(id).catch(() => {});
+      this.enqueueIdb(async () => {
+        try { await idbDeleteRecord(id); } catch {}
+      });
     }
     return idx !== -1;
   }
 
-  clearAll(): number {
+  clearAll(targetAccount?: string): number {
+    const acc = (targetAccount || this.activeAccount || "").toLowerCase();
+    for (const e of this.entries) this.deletedIds.add(e.id);
     const count = this.entries.length;
     this.entries = [];
-    if (typeof indexedDB !== "undefined") {
-      idbClearAllRecords().catch(() => {});
+    if (typeof indexedDB !== "undefined" && acc) {
+      this.enqueueIdb(async () => {
+        try { await idbClearRecordsByAccount(acc); } catch {}
+      });
     }
     return count;
   }
@@ -329,7 +386,13 @@ export class EncryptedIndexedDbWal {
     };
     this.entries.push(entry);
     if (this.activeKey && typeof indexedDB !== "undefined") {
-      this.encryptRecord(entry).then((enc) => idbPutRecord(enc)).catch(() => {});
+      const snap = { ...entry };
+      this.enqueueIdb(async () => {
+        if (this.deletedIds.has(snap.id)) return;
+        const enc = await this.encryptRecord(snap);
+        if (this.deletedIds.has(snap.id)) return;
+        await idbPutRecord(enc);
+      });
     }
     return { ...entry };
   }
@@ -340,7 +403,13 @@ export class EncryptedIndexedDbWal {
     entry.txHash = txHash;
     entry.updatedAt = Date.now();
     if (this.activeKey && typeof indexedDB !== "undefined") {
-      this.encryptRecord(entry).then((enc) => idbPutRecord(enc)).catch(() => {});
+      const snap = { ...entry };
+      this.enqueueIdb(async () => {
+        if (this.deletedIds.has(snap.id)) return;
+        const enc = await this.encryptRecord(snap);
+        if (this.deletedIds.has(snap.id)) return;
+        await idbPutRecord(enc);
+      });
     }
     return { ...entry };
   }

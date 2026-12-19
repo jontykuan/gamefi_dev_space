@@ -15,6 +15,7 @@ import {ShipHullRegistry} from "../core/ShipHullRegistry.sol";
 ///         - Salvaging requires prior radar scan (`scanDerelict`) in the same sector before claiming cargo residual.
 interface IFleetStateLockGuard {
     function requireActiveAndNotLocked(uint256 fleetId) external view;
+    function requireNotLockedOrImpounded(uint256 fleetId) external view;
 }
 
 interface IPlanetDockingBerthReleaseDS {
@@ -156,6 +157,7 @@ contract DerelictSalvage is Ownable {
     function markDerelict(uint256 fleetId) external {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.state == IFleetState.FleetState.Derelict) revert AlreadyDerelict(fleetId);
+        IFleetStateLockGuard(address(fleetState)).requireNotLockedOrImpounded(fleetId);
 
         uint256 required = gameConfig.derelictIdleSeconds();
         uint256 idle = block.timestamp > info.lastActionAt ? block.timestamp - uint256(info.lastActionAt) : 0;

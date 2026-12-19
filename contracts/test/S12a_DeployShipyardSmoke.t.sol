@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {DeployAether} from "../script/DeployAether.s.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
@@ -57,6 +58,7 @@ contract S12a_DeployShipyardSmokeTest is Test {
         vm.startPrank(seller);
         deployed.fuel().approve(address(deployed.ledger()), type(uint256).max);
         deployed.fuel().approve(address(deployed.shipyard()), type(uint256).max);
+        LegacyDockAlign.align(vm, deployed.planets(), deployed.fsm(), fSeller, mainPlanetId);
         deployed.docking().dockAtPlanet(fSeller, mainPlanetId, 168, type(uint256).max);
 
         // 1. Build Pro Shipyard -> 2. Build Assault T1 warship at 35% discount (97.5 FUEL) -> 3. List for 1,000 FUEL
@@ -70,6 +72,7 @@ contract S12a_DeployShipyardSmokeTest is Test {
 
         // Buyer docks at main planet
         vm.startPrank(buyer);
+        LegacyDockAlign.align(vm, deployed.planets(), deployed.fsm(), fBuyer, mainPlanetId);
         deployed.docking().dockAtPlanet(fBuyer, mainPlanetId, 168, type(uint256).max);
 
         // Approve regression guard: buying without ERC20 approve MUST revert

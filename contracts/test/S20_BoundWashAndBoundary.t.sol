@@ -7,6 +7,7 @@ import {ICargoLedger} from "../src/interfaces/ICargoLedger.sol";
 import {CargoLedger} from "../src/core/CargoLedger.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
+import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {PlanetDocking} from "../src/world/PlanetDocking.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
 import {IFleetState} from "../src/interfaces/IFleetState.sol";
@@ -182,7 +183,7 @@ contract S20_BoundWashAndBoundaryTest is Test {
 
         // Mint outer planet #2 owned by bob and make it public with docking fee 5 FUEL/hr
         vm.startPrank(deployer);
-        uint256 outerPlanetId = deploy.planets().mintPlanet(bob, 1, 1, 50_000, 3);
+        uint256 outerPlanetId = deploy.planets().mintPlanetWithCoordHash(bob, 1, deploy.fsm().spawnSectorId(), 1, 50_000, 3, keccak256("s20_outer"));
         deploy.infra().setPlanetDockingFeePerHour(1, 2e18);
         vm.stopPrank();
 
@@ -208,6 +209,13 @@ contract S20_BoundWashAndBoundaryTest is Test {
 
         // Undock and try docking at outer planet #2 with ONLY bound FUEL -> MUST revert BoundFuelForbiddenForDockingFee
         docking.undock(fId);
+        vm.stopPrank();
+        address pAddr = address(deploy.pioneerShip());
+        FleetStateMachine fsmC = deploy.fsm();
+        uint32 spSec = fsmC.spawnSectorId();
+        vm.prank(pAddr);
+        fId = fsmC.createFleet(alice, spSec, keccak256("s20_outer"));
+        vm.startPrank(alice);
         uint256 remBound = ledger.getBoundBalance(alice, 0);
         vm.expectRevert(
             abi.encodeWithSelector(

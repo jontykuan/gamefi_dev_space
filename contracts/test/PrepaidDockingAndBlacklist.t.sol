@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
@@ -97,6 +98,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
         vm.stopPrank();
 
         // Alice's tx with maxFeePerHour = 4e18 is blocked by anti-frontrunning check!
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, p1);
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.DockingFeeExceedsMax.selector, p1, 8e18, 4e18));
         docking.dockAtPlanet(fAlice, p1, 3, 4e18);
@@ -104,6 +106,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
         // Alice docks with maxFeePerHour = 8e18 for 3 hours -> pays 24 FUEL to Bob, locks paidUntil
         uint256 bobFuelBefore = fuel.balanceOf(bob);
         uint256 aliceFuelBefore = fuel.balanceOf(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, p1);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, p1, 3, 8e18);
 
@@ -133,6 +136,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
         // Planet owner's own ship docks & extends for FREE (0 FUEL charged)
         uint256 bobBeforeOwn = fuel.balanceOf(bob);
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, p1);
         docking.dockAtPlanet(fBob, p1, 4, 0);
         docking.extendDocking(fBob, 2, 0);
         vm.stopPrank();
@@ -152,23 +156,27 @@ contract PrepaidDockingAndBlacklistTest is Test {
         // Credit 50 Silicon Iron onboard f1 to verify cargo preservation on eviction
         ledger.creditFleetCargo(f1, 1, 50);
 
+        LegacyDockAlign.align(vm, planets, fsm, f1, p1);
         vm.prank(alice);
         docking.dockAtPlanet(f1, p1, 2, 10e18); // 2h prepaid
         vm.prank(alice);
         docking.startDockedHarvest(f1);
 
+        LegacyDockAlign.align(vm, planets, fsm, f2, p1);
         vm.prank(charlie);
         docking.dockAtPlanet(f2, p1, 10, 10e18); // 10h prepaid
 
         // While f1 is still within paidUntil (1h elapsed < 2h), Bob CANNOT evict f1
         vm.warp(block.timestamp + 1 hours);
         uint256 f1LastAct = fsm.getFleetInfo(f1).lastActionAt;
+        LegacyDockAlign.align(vm, planets, fsm, f3, p1);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.CandidateStillActive.selector, f1, f1LastAct));
         docking.dockAtPlanet(f3, p1, 2, 10e18, f1);
 
         // Once f1's paidUntil expires (2h + 1s total, well under 7d), Bob evicts f1 in O(1) to orbital safe zone
         vm.warp(block.timestamp + 1 hours + 1);
+        LegacyDockAlign.align(vm, planets, fsm, f3, p1);
         vm.prank(bob);
         docking.dockAtPlanet(f3, p1, 2, 10e18, f1);
 
@@ -177,7 +185,8 @@ contract PrepaidDockingAndBlacklistTest is Test {
         assertFalse(harvestActive);
         assertEq(fsm.getFleetInfo(f1).dockedPlanetId, 0);
         assertGe(fsm.getFleetInfo(f1).immuneUntil, uint64(block.timestamp + docking.ORBITAL_SAFE_IMMUNITY()));
-        assertEq(ledger.getFleetCargo(f1, 1), 50);
+        // S-25b2: pending harvest (26) is settled before eviction rather than wiped (50 + 26 = 76)
+        assertEq(ledger.getFleetCargo(f1, 1), 76);
 
         PlanetDocking.DockingStatus memory st1 = docking.getDockingStatus(f1);
         assertFalse(st1.isDocked);
@@ -207,6 +216,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
         // 2) Deposit into planet vault
         docking.depositToVault(p1, 1, 100);
         // 3) Docked fleet with 4h prepaid + active harvest
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, p1);
         docking.dockAtPlanet(fAlice, p1, 4, 10e18);
         docking.startDockedHarvest(fAlice);
         // 4) Bound tow beacon
@@ -235,6 +245,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
         docking.depositToVault(p1, 1, 10);
 
         // 3) New dockAtPlanet & extendDocking blocked
+        LegacyDockAlign.align(vm, planets, fsm, fAlice2, p1);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BlacklistedByPlanet.selector, p1, alice));
         docking.dockAtPlanet(fAlice2, p1, 1, 10e18);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BlacklistedByPlanet.selector, p1, alice));
@@ -291,6 +302,7 @@ contract PrepaidDockingAndBlacklistTest is Test {
 
         // Alice can now dock, deposit, and bind beacon again!
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice2, p1);
         docking.dockAtPlanet(fAlice2, p1, 1, 10e18);
         docking.depositToVault(p1, 1, 10);
         docking.bindTowBeacon(fAlice3, p1);

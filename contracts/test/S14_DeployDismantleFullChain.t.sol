@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import "forge-std/Test.sol";
 import {DeployAether} from "../script/DeployAether.s.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
@@ -147,6 +148,7 @@ contract S14_DeployDismantleFullChainTest is Test {
         fuel.approve(address(deploy.shipRepair()), type(uint256).max);
         deploy.pioneerShip().claimStarterPack();
         (, uint256 fleetId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
+        LegacyDockAlign.align(vm, planets, deploy.fsm(), fleetId, outerPlanetId);
         deploy.docking().dockAtPlanet(fleetId, outerPlanetId, 168, type(uint256).max);
 
         // 1. Build Assault (101) at outer Pro Shipyard Lv.1 (8% discount -> 138 FUEL, 55 Sil, 27 Hex, 13 Cry)
@@ -227,6 +229,7 @@ contract S14_DeployDismantleFullChainTest is Test {
 
         vm.startPrank(player);
         fuel.approve(address(ledger), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fId, p1);
         docking.dockAtPlanet(fId, p1, 168, type(uint256).max);
         sy.buildShip(fId, 101);
         vm.stopPrank();

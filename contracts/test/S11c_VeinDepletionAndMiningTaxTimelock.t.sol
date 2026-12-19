@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
@@ -110,6 +111,7 @@ contract S11c_VeinDepletionAndMiningTaxTimelockTest is Test {
         // Alice docks and starts harvest -> locks 5% (500 bps)
         uint256 fAlice = fsm.createFleet(alice, 2, keccak256("s11c_alice"));
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fAlice);
         vm.stopPrank();
@@ -142,6 +144,7 @@ contract S11c_VeinDepletionAndMiningTaxTimelockTest is Test {
         // Bob enters AFTER 24h -> Bob locks the new 15% tax rate
         uint256 fBob = fsm.createFleet(bob, 2, keccak256("s11c_bob"));
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, planetId);
         docking.dockAtPlanet(fBob, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fBob);
         vm.stopPrank();

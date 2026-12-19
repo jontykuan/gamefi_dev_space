@@ -1,4 +1,5 @@
 import esbuild from "esbuild";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -51,4 +52,16 @@ if (!fs.existsSync(appOut) || !fs.existsSync(workerOut)) {
   throw new Error("Build verification failed: web/dist/app.js or web/dist/worker.js missing");
 }
 
-console.log(`Built ${path.relative(clientDir, workerOut)}, ${path.relative(clientDir, appOut)}, and copied Noir WASM assets.`);
+const appContent = fs.readFileSync(appOut, "utf8");
+if (appContent.includes("aether-snapshot")) {
+  throw new Error("Build verification failed: legacy aether-snapshot residue detected in web/dist/app.js");
+}
+const sha256 = (fp) => crypto.createHash("sha256").update(fs.readFileSync(fp)).digest("hex");
+const buildManifest = {
+  appSha256: sha256(appOut),
+  workerSha256: sha256(workerOut),
+  builtAt: new Date().toISOString(),
+};
+fs.writeFileSync(path.join(distDir, "build-manifest.json"), JSON.stringify(buildManifest, null, 2) + "\n", "utf8");
+
+console.log(`Built ${path.relative(clientDir, workerOut)}, ${path.relative(clientDir, appOut)} (sha256=${buildManifest.appSha256.slice(0, 12)}...), and copied Noir WASM assets.`);

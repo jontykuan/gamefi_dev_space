@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "../helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../../src/core/FleetStateMachine.sol";
 import {IFleetState} from "../../src/interfaces/IFleetState.sol";
@@ -189,6 +190,7 @@ contract Attack1000_06_Medium11Test is Test {
 
         // Bob docks at outerPlanet, then gets added to 封鎖名單 -> startDockedHarvest reverts
         uint256 fBob = fsm.createFleet(bob, 1, keccak256("bob_m01"));
+        LegacyDockAlign.align(vm, planets, fsm, fBob, outerPlanetId);
         vm.prank(bob);
         docking.dockAtPlanet(fBob, outerPlanetId, 168, type(uint256).max);
 
@@ -203,6 +205,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fBob2 = fsm.createFleet(bob, 0, keccak256("bob_m01_2"));
         docking.setPublicPlanet(mainPlanetId, true);
         docking.setPublicPlanet(outerPlanetId, true);
+        LegacyDockAlign.align(vm, planets, fsm, fBob2, mainPlanetId);
         vm.prank(bob);
         docking.dockAtPlanet(fBob2, mainPlanetId, 168, type(uint256).max);
 
@@ -233,6 +236,7 @@ contract Attack1000_06_Medium11Test is Test {
         vm.startPrank(bob);
         fuel.approve(address(modules), type(uint256).max);
         fuel.approve(address(ledger), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, mainPlanetId);
         docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         modules.installModule(fBob, modules.MODULE_TOW());
         modules.refillTowModule(fBob);
@@ -291,6 +295,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fBob = fsm.createFleet(bob, 0, keccak256("bob_m03"));
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, mainPlanetId);
         docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fAlice, shipyard.HULL_ASSAULT_T1());
         uint256 shipLid = shipyard.listShipForSale(fAlice, 0, 50e18);
@@ -299,6 +304,7 @@ contract Attack1000_06_Medium11Test is Test {
 
         vm.startPrank(bob);
         fuel.approve(address(shipyard), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, mainPlanetId);
         docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Shipyard.SellerFleetNotAtListingPlanet.selector, mainPlanetId, 0));
         shipyard.buyListedShip(shipLid, fBob);
@@ -317,6 +323,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fBob = fsm.createFleet(bob, 1, keccak256("bob_m04"));
         vm.startPrank(bob);
         fuel.approve(address(docking), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, outerPlanetId);
         docking.dockAtPlanet(fBob, outerPlanetId, 2, 1e18);
         vm.stopPrank();
 
@@ -360,6 +367,7 @@ contract Attack1000_06_Medium11Test is Test {
         // Mothballed salvager cannot scan derelict
         uint256 fBob = fsm.createFleet(bob, 5, keccak256("bob_m05"));
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, mainPlanetId);
         docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fBob);
         fuel.approve(address(salvage), type(uint256).max);
@@ -399,6 +407,7 @@ contract Attack1000_06_Medium11Test is Test {
 
         uint256 fBob = fsm.createFleet(bob, 0, keccak256("bob_m07"));
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fBob, mainPlanetId);
         docking.dockAtPlanet(fBob, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fBob);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fBob));
@@ -463,6 +472,7 @@ contract Attack1000_06_Medium11Test is Test {
         vm.startPrank(carol);
         pioneer.claimStarterPack();
         (, uint256 fCarol) = pioneer.mintPioneerShip(0, keccak256("carol_m10"));
+        LegacyDockAlign.align(vm, planets, fsm, fCarol, mainPlanetId);
         docking.dockAtPlanet(fCarol, mainPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fCarol);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fCarol));
@@ -475,6 +485,7 @@ contract Attack1000_06_Medium11Test is Test {
         uint256 fAlice = fsm.createFleet(alice, 42, keccak256("alice_m11"));
         uint256 fBob = fsm.createFleet(bob, 42, keccak256("bob_m11"));
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerPlanetId);
         docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
         fsm.mothballFleet(fAlice);
         vm.expectRevert(abi.encodeWithSelector(FleetStateMachine.FleetIsMothballed.selector, fAlice));

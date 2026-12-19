@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
@@ -98,10 +99,12 @@ contract S12e_PioneerPositioningTest is Test {
         assertEq(docking.getFleetHarvestEfficiencyBps(fWarship), 10_000);
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fPioneer, planetId);
         docking.dockAtPlanet(fPioneer, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fPioneer);
         vm.stopPrank();
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, fWarship, planetId);
         docking.dockAtPlanet(fWarship, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(fWarship);
         vm.stopPrank();

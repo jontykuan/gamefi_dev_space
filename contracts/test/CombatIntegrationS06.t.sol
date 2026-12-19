@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -140,6 +141,7 @@ contract CombatIntegrationS06Test is Test {
 
         // Dock & dispatch fMiner for outer-planet staking harvest
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fMiner, outerPlanet);
         docking.dockAtPlanet(fMiner, outerPlanet, 168, type(uint256).max);
         docking.startDockedHarvest(fMiner);
 

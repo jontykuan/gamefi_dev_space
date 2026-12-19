@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "../helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../../src/core/FleetStateMachine.sol";
 import {FleetRoster} from "../../src/core/FleetRoster.sol";
@@ -147,6 +148,7 @@ contract Attack1000_05_FacilityAndRefuel is Test {
     /// @notice Vector 15: refuelAtStation actually delivers 1:1 backed FUEL into fleetFuelTank (escrow & station-reserve modes).
     function test_V15_RefuelAtStationActuallyDeliversFuel() public {
         uint256 fleetId = fsm.createFleet(alice, 2, keccak256("v15_fleet"));
+        LegacyDockAlign.align(vm, planets, fsm, fleetId, outerPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fleetId, outerPlanetId, 168, type(uint256).max);
 

@@ -75,7 +75,7 @@ contract S21_Round4BlastFixesTest is Test {
 
         vm.startPrank(deployer);
         planets.setMinter(deployer, true);
-        outerPlanetId = planets.mintPlanet(planetOwner, 2, 1, 100_000, 2);
+        outerPlanetId = planets.mintPlanetWithCoordHash(planetOwner, 2, 1, 1, 100_000, 2, keccak256("s21_outer"));
         fuel.mint(alice, 100_000e18);
         fuel.mint(bob, 100_000e18);
         fuel.mint(planetOwner, 100_000e18);
@@ -373,8 +373,8 @@ contract S21_Round4BlastFixesTest is Test {
     // Item 5: Rolling dock fee rate snapshot & eviction arrears settlement
     // -------------------------------------------------------------------------
     function test_S21_5_RollingDockRateSnapshotAndEvictionSettlement() public {
-        uint256 fAlice = _spawnFleet(alice, 1, keccak256("s21_roll_a"));
-        uint256 fBob = _spawnFleet(bob, 1, keccak256("s21_roll_b"));
+        uint256 fAlice = _spawnFleet(alice, 1, keccak256("s21_outer"));
+        uint256 fBob = _spawnFleet(bob, 1, keccak256("s21_outer"));
 
         // Disable hover fuel to isolate rolling dock fee arrears; enable rolling dock fee: 1h free, 1 FUEL/hr base
         vm.startPrank(deployer);

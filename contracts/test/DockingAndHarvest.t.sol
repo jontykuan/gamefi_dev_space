@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {DirectionTokens} from "../src/core/DirectionTokens.sol";
@@ -62,11 +63,13 @@ contract DockingAndHarvestTest is Test {
         uint256 f2 = fsm.createFleet(bob, 1, keccak256("f2"));
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
         docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 
         // Bob cannot dock without candidate when berths full
+        LegacyDockAlign.align(vm, planets, fsm, f2, planetId);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.BerthsFullCandidateRequired.selector, planetId));
         docking.dockAtPlanet(f2, planetId, 168, type(uint256).max);
@@ -80,12 +83,14 @@ contract DockingAndHarvestTest is Test {
         // Exactly 7 days after lastActionAt -> still active (must be strictly > 7 days)
         vm.warp(block.timestamp + 7 days);
         uint64 lastAction = fsm.getFleetInfo(f1).lastActionAt;
+        LegacyDockAlign.align(vm, planets, fsm, f2, planetId);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(PlanetDocking.CandidateStillActive.selector, f1, lastAction));
         docking.dockAtPlanet(f2, planetId, 168, type(uint256).max, f1);
 
         // 1 second past 7 days since lastActionAt -> lazy eviction succeeds and clears Alice's harvest session
         vm.warp(block.timestamp + 1);
+        LegacyDockAlign.align(vm, planets, fsm, f2, planetId);
         vm.prank(bob);
         docking.dockAtPlanet(f2, planetId, 168, type(uint256).max, f1);
 
@@ -101,6 +106,7 @@ contract DockingAndHarvestTest is Test {
 
         // 1. Bob docks and starts staking harvest -> goes into fleet cargo
         vm.startPrank(bob);
+        LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
         docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
@@ -131,10 +137,12 @@ contract DockingAndHarvestTest is Test {
         uint256 f1 = fsm.createFleet(alice, 1, keccak256("alice_f1"));
 
         // Stranger cannot dock Alice's fleet
+        LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
         vm.prank(carol);
         vm.expectRevert(PlanetDocking.UnauthorizedFleetOwner.selector);
         docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
 
+        LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
 

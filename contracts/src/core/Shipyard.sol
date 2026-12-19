@@ -22,6 +22,10 @@ import {PlanetNFT} from "../world/PlanetNFT.sol";
 ///           (bound assets accepted first via `CargoLedger.consumeAssetBoundFirst`).
 ///         - Appends the constructed `ShipUnit` to `FleetRoster` (enforcing `GameConfig.MAX_ROSTER_SIZE = 10`),
 ///           dynamically expanding fleet cargo weight capacity while keeping lootable resource types hard-locked at 16.
+interface IFleetStateMutatorGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 contract Shipyard is Ownable {
     uint16 public constant HULL_ASSAULT_T1 = 101;
     uint16 public constant HULL_SHIELD_T1 = 201;
@@ -375,6 +379,7 @@ contract Shipyard is Ownable {
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetMustBeDocked(fleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
 
         if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {
             revert CannotDismantleBoundShip(fleetId, shipIndex);
@@ -633,6 +638,7 @@ contract Shipyard is Ownable {
         if (priceFuel == 0) revert InvalidListingPrice();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (info.dockedPlanetId == 0) revert FleetMustBeDocked(fleetId);
 
         if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {

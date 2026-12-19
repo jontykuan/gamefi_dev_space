@@ -33,6 +33,7 @@ export interface NewbieOrbitView {
   canClaimMainPool: boolean;
   cutoffWarningLevel: "ok" | "warning" | "critical";
   cutoffMessage: string;
+  warningsZh: string[];
 }
 
 export function buildNewbieOrbitView(input: NewbieOrbitInput): NewbieOrbitView {
@@ -68,6 +69,10 @@ export function buildNewbieOrbitView(input: NewbieOrbitInput): NewbieOrbitView {
     cutoffMessage = `主池歸零預警：距離 45 天硬歸零僅剩 ${leftDays.toFixed(1)} 天（產率 ${(input.yieldRateBps / 100).toFixed(1)}%）。`;
   }
 
+  const warningsZh: string[] = [];
+  if (cutoffWarningLevel !== "ok") {
+    warningsZh.push(cutoffMessage);
+  }
   return {
     inNewbieOrbit,
     daysElapsed,
@@ -78,6 +83,7 @@ export function buildNewbieOrbitView(input: NewbieOrbitInput): NewbieOrbitView {
     canClaimMainPool,
     cutoffWarningLevel,
     cutoffMessage,
+    warningsZh,
   };
 }
 

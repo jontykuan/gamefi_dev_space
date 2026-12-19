@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -100,6 +101,7 @@ contract S17bPlaytestFixesTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fId) = pioneer.mintPioneerShip(0, keccak256("p1"));
+        LegacyDockAlign.align(vm, planets, fsm, fId, 1);
         docking.dockAtPlanet(fId, 1, 1, 1e18);
         pool.startMining(fId);
         vm.stopPrank();
@@ -135,6 +137,7 @@ contract S17bPlaytestFixesTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fId) = pioneer.mintPioneerShip(0, keccak256("p-fsm"));
+        LegacyDockAlign.align(vm, planets, fsm, fId, 1);
         docking.dockAtPlanet(fId, 1, 1, 1e18);
         assertEq(docking.getDockedFleets(1).length, 1);
 
@@ -151,6 +154,7 @@ contract S17bPlaytestFixesTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fId) = pioneer.mintPioneerShip(0, keccak256("p-smm"));
+        LegacyDockAlign.align(vm, planets, fsm, fId, 1);
         docking.dockAtPlanet(fId, 1, 1, 1e18);
         assertEq(docking.getDockedFleets(1).length, 1);
 
@@ -168,6 +172,7 @@ contract S17bPlaytestFixesTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fId) = pioneer.mintPioneerShip(0, keccak256("p-reset"));
+        LegacyDockAlign.align(vm, planets, fsm, fId, 1);
         docking.dockAtPlanet(fId, 1, 1, 1e18);
         assertEq(docking.getDockedFleets(1).length, 1);
 
@@ -186,6 +191,7 @@ contract S17bPlaytestFixesTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fId) = pioneer.mintPioneerShip(0, keccak256("p-active"));
+        LegacyDockAlign.align(vm, planets, fsm, fId, 1);
         docking.dockAtPlanet(fId, 1, 1, 1e18);
         vm.stopPrank();
 

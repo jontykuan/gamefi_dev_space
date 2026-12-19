@@ -78,12 +78,14 @@ contract GameConfig is Ownable {
     error InvalidConfigBounds();
 
     function setConfig(Config calldata next) external onlyOwner {
-        if (next.derelictIdleDays < MIN_DERELICT_IDLE_DAYS) {
+        if (next.derelictIdleDays < MIN_DERELICT_IDLE_DAYS || next.derelictIdleDays > 365) {
             revert InvalidDerelictIdleDays(next.derelictIdleDays);
         }
         if (
-            next.halfLifeBlocks < MIN_HALF_LIFE_BLOCKS || next.timeFactor < MIN_TIME_FACTOR
-                || next.pioneerMintCost == 0 || next.fleetBuildFuelCost == 0
+            next.halfLifeBlocks < MIN_HALF_LIFE_BLOCKS || next.halfLifeBlocks > 10_000_000
+                || next.timeFactor < MIN_TIME_FACTOR || next.timeFactor > 3_600
+                || next.pioneerMintCost == 0 || next.pioneerMintCost > 10_000e18
+                || next.fleetBuildFuelCost == 0 || next.fleetBuildFuelCost > 100_000e18
         ) {
             revert InvalidConfigBounds();
         }
@@ -121,6 +123,9 @@ contract GameConfig is Ownable {
     }
 
     function setMainPoolParams(uint256 baseRatePerHour, uint256 totalCapacity, uint256 regenBps) external onlyOwner {
+        if (baseRatePerHour > 10_000e18 || totalCapacity > 100_000_000e18 || regenBps > 10_000) {
+            revert InvalidConfigBounds();
+        }
         mainPoolBaseRatePerHour = baseRatePerHour;
         mainPoolTotalCapacity = totalCapacity;
         mainPoolRegenBps = regenBps;

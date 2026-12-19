@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -128,6 +129,7 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack(); // +100e18 bound FUEL
         (, uint256 fAlice) = pioneer.mintPioneerShip(0, keccak256("alice_pioneer")); // -20e18 bound FUEL -> 80e18 left
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, mainPlanetId);
         docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
         vm.stopPrank();
 
@@ -164,12 +166,14 @@ contract ShipyardAndRosterMergeTest is Test {
 
         // 3. Undock and dock at outer planet WITHOUT repair bay -> reverts PlanetLacksRepairBay
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerNoBay);
         docking.dockAtPlanet(fAlice, outerNoBay, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(Shipyard.PlanetLacksRepairBay.selector, outerNoBay));
         shipyard.buildShip(fAlice, 301);
 
         // 4. Move to outer planet WITH repair bay -> Build 301 Disruptor (+800 cap) -> total 3,400
         docking.undock(fAlice);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerWithBay);
         docking.dockAtPlanet(fAlice, outerWithBay, 168, type(uint256).max);
         (uint256 len3, uint256 cap3) = shipyard.buildShip(fAlice, 301);
         assertEq(len3, 4);
@@ -202,6 +206,7 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shipyard.FleetMustBeDocked.selector, fAlice));
         shipyard.buildShip(fAlice, 201);
 
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, mainPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, mainPlanetId, 168, type(uint256).max);
 
@@ -244,6 +249,7 @@ contract ShipyardAndRosterMergeTest is Test {
         vm.startPrank(alice);
         pioneer.claimStarterPack();
         (, uint256 fSrc) = pioneer.mintPioneerShip(0, keccak256("src_fleet"));
+        LegacyDockAlign.align(vm, planets, fsm, fSrc, mainPlanetId);
         docking.dockAtPlanet(fSrc, mainPlanetId, 168, type(uint256).max);
         vm.stopPrank();
 
@@ -251,6 +257,7 @@ contract ShipyardAndRosterMergeTest is Test {
 
         // Single-ship fleet (length < 2) cannot split
         uint256 fSingle = fsm.createFleet(alice, 0, keccak256("single_fleet"));
+        LegacyDockAlign.align(vm, planets, fsm, fSingle, mainPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fSingle, mainPlanetId, 168, type(uint256).max);
         fuel.mint(alice, 500e18);
@@ -287,6 +294,7 @@ contract ShipyardAndRosterMergeTest is Test {
         tokens.mint(alice, 4, 80);
         tokens.mint(alice, 2, 20);
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fClean, mainPlanetId);
         docking.dockAtPlanet(fClean, mainPlanetId, 168, type(uint256).max);
         shipyard.buildShip(fClean, 201);
         shipyard.buildShip(fClean, 201);

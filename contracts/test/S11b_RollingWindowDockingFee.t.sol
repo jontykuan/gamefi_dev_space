@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
@@ -52,6 +53,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         fuel.approve(address(docking), type(uint256).max);
 
         // 1. Dock for 6 days (<=7d free window -> 0 fee)
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         vm.warp(block.timestamp + 6 days);
@@ -66,6 +68,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         docking.undock(fAlice);
         vm.roll(block.number + 1);
         vm.warp(block.timestamp + 2);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
 
@@ -77,6 +80,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         (,,,, bool canResetShort) = docking.getRollingDockInfo(fAlice);
         assertFalse(canResetShort);
 
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
 
@@ -101,6 +105,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         (,,,, bool canResetFull) = docking.getRollingDockInfo(fAlice);
         assertTrue(canResetFull);
 
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         (uint256 totReset, uint256 ovReset, uint256 feeReset,,) = docking.getRollingDockInfo(fAlice);

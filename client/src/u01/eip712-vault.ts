@@ -31,10 +31,7 @@ export function resolveDefaultVerifyingContract(chainId: number): `0x${string}` 
   const nets = (bundledDeployments as unknown as { networks?: Record<string, { contracts?: { fsm?: string } }> })?.networks || {};
   const byChain = nets[String(chainId)]?.contracts?.fsm;
   if (isValidNonZeroAddress(byChain)) return byChain;
-  for (const net of Object.values(nets)) {
-    if (isValidNonZeroAddress(net?.contracts?.fsm)) return net.contracts.fsm;
-  }
-  throw new Error("EIP-712 verifyingContract 未設定或為無效零地址，請確認 deployments.json。");
+  throw new Error(`目標鏈 (${chainId}) 缺少有效的 EIP-712 verifyingContract，禁止跨鏈 fallback。`);
 }
 
 export interface Eip712TypedDataSigner {

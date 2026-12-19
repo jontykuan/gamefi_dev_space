@@ -296,7 +296,7 @@ contract S23_SecurityAndWiringFixesTest is Test {
         tokens.mint(alice, 2, 5_000);
         tokens.mint(alice, 4, 5_000);
         tokens.mint(alice, 10001, 10_000e18);
-        uint256 outerPlanetId = planets.mintPlanet(bob, 1, 1, 100_000, 2);
+        uint256 outerPlanetId = planets.mintPlanetWithCoordHash(bob, 1, 1, 1, 100_000, 2, keccak256("at_outer_s23"));
         vm.stopPrank();
 
         vm.prank(bob);

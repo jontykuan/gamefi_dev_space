@@ -100,6 +100,24 @@ export function validateDeploymentConfig(
   if (expectedChainId != null && Number(expectedChainId) > 0 && cid !== Number(expectedChainId)) {
     errors.push(`網路 chainId 不符：預期 ${expectedChainId}，設定檔為 ${cid}`);
   }
+  const rpcUrl = String(dep.rpc || "").trim();
+  if (!rpcUrl) {
+    errors.push("缺少有效的 RPC URL");
+  } else {
+    try {
+      const parsed = new URL(rpcUrl);
+      const isLocalhost =
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "::1" ||
+        parsed.hostname === "[::1]";
+      if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocalhost)) {
+        errors.push(`非本機 RPC 必須使用 HTTPS：${rpcUrl}`);
+      }
+    } catch {
+      errors.push(`RPC URL 格式無效：${rpcUrl}`);
+    }
+  }
   const contracts = (dep.contracts || {}) as Record<string, unknown>;
   for (const key of REQUIRED_DEPLOYMENT_CONTRACT_KEYS) {
     const val = contracts[key];
@@ -107,10 +125,10 @@ export function validateDeploymentConfig(
       errors.push(`必要合約地址無效或為零地址：${key} = ${String(val ?? "(missing)")}`);
     }
   }
-  // Any populated optional contract must also be a valid non-zero EVM address (never 0x000...000 or malformed hex)
+  // U-13b: Reject ANY empty string, zero address, or malformed address in contracts map
   for (const [key, val] of Object.entries(contracts)) {
-    if (typeof val === "string" && val.trim() !== "" && !isValidNonZeroAddress(val)) {
-      errors.push(`合約地址格式無效或為零地址：${key} = ${val}`);
+    if (val === "" || (typeof val === "string" && val.trim() === "") || !isValidNonZeroAddress(val)) {
+      errors.push(`合約地址為空、格式無效或為零地址：${key} = ${String(val)}`);
     }
   }
   if (errors.length > 0) {
@@ -119,37 +137,60 @@ export function validateDeploymentConfig(
   return { ok: true };
 }
 
-export async function loadDeploymentsManifest(
-  url = "./deployments.json",
-  fetchImpl?: typeof fetch
-): Promise<DeploymentsManifest> {
-  const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
-  if (fetcher) {
-    try {
-      const res = await fetcher(url, { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as DeploymentsManifest;
-        if (json && json.networks && Object.keys(json.networks).length > 0) {
-          return json;
-        }
-      }
-    } catch {
-      // Fallback to bundled deployments.json (e.g., offline / Node test runner)
-    }
-  }
-  return bundledDeployments as unknown as DeploymentsManifest;
+/**
+ * U-13b: Bundled deployments.json is the sole root of trust (no unverified remote fetch override).
+ */
+export async function loadDeploymentsManifest(): Promise<DeploymentsManifest> {
+  return JSON.parse(JSON.stringify(bundledDeployments)) as DeploymentsManifest;
 }
 
+/**
+ * U-13b: Strict network lookup — NEVER silently falls back to another chain when an explicit chainId is requested.
+ */
 export function selectNetworkDeployment(
   manifest: DeploymentsManifest,
   chainId?: number | string | null
-): NetworkDeployment {
-  const key = chainId != null ? String(chainId) : String(manifest.defaultChainId);
-  return (
-    manifest.networks[key] ??
-    manifest.networks[String(manifest.defaultChainId)] ??
-    Object.values(manifest.networks)[0]
-  );
+): NetworkDeployment | null {
+  if (!manifest || !manifest.networks) return null;
+  if (chainId != null && String(chainId).trim() !== "") {
+    return manifest.networks[String(chainId).trim()] ?? null;
+  }
+  return manifest.networks[String(manifest.defaultChainId)] ?? null;
+}
+
+/**
+ * U-13b: Verify live RPC eth_chainId matches deployment chainId.
+ */
+export async function verifyDeploymentRpcChainId(
+  dep: NetworkDeployment,
+  fetchImpl?: typeof fetch
+): Promise<{ ok: true; rpcChainId: number } | { ok: false; error: string }> {
+  const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
+  if (!fetcher || !dep?.rpc) {
+    return { ok: false, error: "無法連線 RPC 驗證鏈編號" };
+  }
+  try {
+    const res = await fetcher(dep.rpc, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+    });
+    if (!res.ok) return { ok: false, error: `RPC HTTP ${res.status}` };
+    const json = (await res.json()) as { result?: string; error?: { message?: string } };
+    if (json?.error || !json?.result) {
+      return { ok: false, error: `RPC eth_chainId 回傳異常：${json?.error?.message || "空回應"}` };
+    }
+    const rpcChainId = parseInt(json.result, 16);
+    if (rpcChainId !== Number(dep.chainId)) {
+      return {
+        ok: false,
+        error: `RPC 實測 chainId (${rpcChainId}) 與目標部署鏈 (${dep.chainId}) 不符`,
+      };
+    }
+    return { ok: true, rpcChainId };
+  } catch (err) {
+    return { ok: false, error: `RPC eth_chainId 驗證失敗：${String(err)}` };
+  }
 }
 
 /**
@@ -194,7 +235,8 @@ export class UnifiedEip712SaltSession {
       this.cachedSignature &&
       this.cachedChainId === chainId &&
       this.cachedVerifyingContract?.toLowerCase() === resolvedContract.toLowerCase() &&
-      (!normAcc || this.cachedAccount === normAcc)
+      normAcc !== "" &&
+      this.cachedAccount === normAcc
     ) {
       return {
         masterSignature: this.cachedSignature,
@@ -268,7 +310,7 @@ export class UnifiedEip712SaltSession {
     let walEntry: WalEntry;
     if (params.wal instanceof EncryptedIndexedDbWal) {
       if (params.account && walKey) {
-        params.wal.setSessionKey(params.account, walKey);
+        params.wal.setSessionKey(params.account, walKey, params.chainId);
       }
       walEntry = await params.wal.appendPendingAsync(entryInput);
     } else {

@@ -763,7 +763,7 @@ contract FacilityRegistry is Ownable {
             veinRemaining[inst.planetId][inst.resourceId] = rem - actualYield;
         veinCumulativeExtracted[inst.planetId][inst.resourceId] += actualYield;
             settledAccountBalance[recipient][inst.resourceId] += actualYield;
-            if (isExtractorBound[inst.instanceId] && address(cargoLedger) != address(0)) {
+            if ((isExtractorBound[inst.instanceId] || planets.isBoundPlanet(inst.planetId)) && address(cargoLedger) != address(0)) {
                 cargoLedger.creditBound(recipient, inst.resourceId, actualYield);
             } else if (address(resourceTokens) != address(0)) {
                 resourceTokens.mint(recipient, uint256(inst.resourceId), actualYield);

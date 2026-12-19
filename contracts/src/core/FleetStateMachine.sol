@@ -16,6 +16,7 @@ interface IRadarStealthHook {
 
 interface IPlanetDockingBerthRelease {
     function releaseDerelictBerth(uint256 fleetId) external;
+    function releaseFleetBerthOnDeparture(uint256 fleetId) external;
 }
 
 interface IMainPoolDockHook {
@@ -237,6 +238,14 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     /// @notice S-15b/S-21: Unified lock guard allowing only active IdleExposed/Stealth fleets not mothballed, loot-locked, or impounded.
+    function requireNotLockedOrImpounded(uint256 fleetId) external view {
+        FleetInfo storage f = _fleets[fleetId];
+        if (f.state == FleetState.CombatLocked || f.state == FleetState.InBattle) {
+            revert FleetStateLocked(fleetId, f.state);
+        }
+        _requireNotLockedOrImpounded(fleetId);
+    }
+
     function requireActiveAndNotLocked(uint256 fleetId) public view {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
@@ -254,7 +263,10 @@ contract FleetStateMachine is IFleetState, Ownable {
     /// @notice Player fleet-expansion entry point: burns `fleetBuildFuelCost` FUEL to create a new fleet
     ///         owned by `msg.sender` with no per-address fleet cap.
     /// @notice S-24: Locks createFleetForSelf spawn point to Silent Harbor (#1) on-chain.
+    error InvalidSpawnLocation();
+
     function setSpawnLocation(uint32 _sectorId, bytes32 _coordHash) external onlyOwner {
+        if (_sectorId == 0 || _coordHash == bytes32(0)) revert InvalidSpawnLocation();
         spawnSectorId = _sectorId;
         spawnCoordHash = _coordHash;
     }
@@ -529,6 +541,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         FleetInfo storage f = _fleets[fleetId];
         if (f.dockedPlanetId != 0) {
             uint256 prevPlanet = f.dockedPlanetId;
+            if (planetDocking != address(0)) {
+                IPlanetDockingBerthRelease(planetDocking).releaseFleetBerthOnDeparture(fleetId);
+            }
             f.dockedPlanetId = 0;
             emit FleetDockedPlanetChanged(fleetId, 0);
             if (mainPlanetPool != address(0)) {

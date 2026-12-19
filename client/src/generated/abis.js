@@ -428,6 +428,35 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
+    "name": "deriveExploreCoordHash",
+    "inputs": [
+      {
+        "name": "baseCoordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
     "name": "exploreChunk",
     "inputs": [
       {
@@ -512,6 +541,25 @@ export const EXPLORATION_ABI = [
         "name": "",
         "type": "bool",
         "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "fleetExploreNonce",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -6920,6 +6968,19 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "planetDocking",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "planetVaultDecayReductionBps",
     "inputs": [],
     "outputs": [
@@ -7119,6 +7180,19 @@ export const CARGO_LEDGER_ABI = [
         "name": "locked",
         "type": "bool",
         "internalType": "bool"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setPlanetDocking",
+    "inputs": [
+      {
+        "name": "_planetDocking",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [],
@@ -13118,6 +13192,38 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "mainPaidDockExpiry",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "mainPlanetPool",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "maxBerthsPerPlanet",
     "inputs": [],
     "outputs": [
@@ -13379,6 +13485,19 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "releaseFleetBerthOnDeparture",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "renounceOwnership",
     "inputs": [],
     "outputs": [],
@@ -13419,6 +13538,19 @@ export const PLANET_DOCKING_ABI = [
         "name": "",
         "type": "bool",
         "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "rollingFeeEpoch",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -13538,6 +13670,19 @@ export const PLANET_DOCKING_ABI = [
     "inputs": [
       {
         "name": "_gameConfig",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setMainPlanetPool",
+    "inputs": [
+      {
+        "name": "_mpp",
         "type": "address",
         "internalType": "address"
       }
@@ -14854,6 +14999,11 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "error",
+    "name": "InvalidRollingDockParams",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NoBoundTowBeacon",
     "inputs": [
       {
@@ -15387,11 +15537,64 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "function",
+    "name": "cumulativeClaimed",
+    "inputs": [
+      {
+        "name": "player",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "currentPoolReserve",
     "inputs": [],
     "outputs": [
       {
         "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "epochSnapshots",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "startedAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "regenBasePerMinerPerHour",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "maxAccountAgeSeconds",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "minEligibilityRateBps",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -15773,6 +15976,19 @@ export const MAIN_PLANET_POOL_ABI = [
         "name": "",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "paramEpoch",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -16440,6 +16656,11 @@ export const MAIN_PLANET_POOL_ABI = [
         "internalType": "enum IFleetState.FleetState"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "InvalidPoolParamBounds",
+    "inputs": []
   },
   {
     "type": "error",
@@ -17678,6 +17899,19 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
+    "name": "requireNotLockedOrImpounded",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "setAuthorizedModule",
     "inputs": [
       {
@@ -18691,6 +18925,11 @@ export const FLEET_STATE_MACHINE_ABI = [
         "internalType": "uint256"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "InvalidSpawnLocation",
+    "inputs": []
   },
   {
     "type": "error",
@@ -20213,6 +20452,35 @@ export const PLANET_NFT_ABI = [
   },
   {
     "type": "function",
+    "name": "computeCoordHash",
+    "inputs": [
+      {
+        "name": "x",
+        "type": "int32",
+        "internalType": "int32"
+      },
+      {
+        "name": "y",
+        "type": "int32",
+        "internalType": "int32"
+      },
+      {
+        "name": "z",
+        "type": "int32",
+        "internalType": "int32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
     "name": "computeCoordKey",
     "inputs": [
       {
@@ -20356,6 +20624,25 @@ export const PLANET_NFT_ABI = [
   },
   {
     "type": "function",
+    "name": "isBoundPlanet",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "lockPlanetCoordHash",
     "inputs": [
       {
@@ -20367,6 +20654,19 @@ export const PLANET_NFT_ABI = [
         "name": "coordHash",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "markBoundPlanet",
+    "inputs": [
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [],
@@ -21260,6 +21560,17 @@ export const PLANET_NFT_ABI = [
       }
     ],
     "anonymous": false
+  },
+  {
+    "type": "error",
+    "name": "BoundPlanetNonTransferable",
+    "inputs": [
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",

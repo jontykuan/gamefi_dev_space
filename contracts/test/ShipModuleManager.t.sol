@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {ShipModuleManager} from "../src/core/ShipModuleManager.sol";
 import {ShipHullRegistry} from "../src/core/ShipHullRegistry.sol";
@@ -116,7 +117,9 @@ contract ShipModuleManagerTest is Test {
 
         // Dock both fleets
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, fPioneer, p1);
         docking.dockAtPlanet(fPioneer, p1, 168, type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fAssault, p1);
         docking.dockAtPlanet(fAssault, p1, 168, type(uint256).max);
 
         // Pioneer cannot equip Radar
@@ -170,6 +173,7 @@ contract ShipModuleManagerTest is Test {
         fuel.mint(alice, 200e18);
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fPioneer, p1);
         docking.dockAtPlanet(fPioneer, p1, 168, type(uint256).max);
         modules.installModule(fPioneer, modules.MODULE_TOW());
 
@@ -268,6 +272,7 @@ contract ShipModuleManagerTest is Test {
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
         fuel.approve(address(modules), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, fWar, pHome);
         docking.dockAtPlanet(fWar, pHome, 168, type(uint256).max);
         modules.installModule(fWar, modules.MODULE_TOW());
         modules.refillTowModule(fWar);
@@ -286,6 +291,7 @@ contract ShipModuleManagerTest is Test {
         assertEq(tokens.balanceOf(alice, 4), 67);
 
         // Re-dock, refill 50 FUEL, then abandonFleet -> 50 FUEL is NOT refunded
+        LegacyDockAlign.align(vm, planets, fsm, fWar, pHome);
         docking.dockAtPlanet(fWar, pHome, 168, type(uint256).max);
         modules.refillTowModule(fWar);
         uint256 fuelAfterRefill = fuel.balanceOf(alice);

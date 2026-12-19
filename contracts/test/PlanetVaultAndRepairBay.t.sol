@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -138,6 +139,7 @@ contract PlanetVaultAndRepairBayTest is Test {
             shipClass: IFleetState.ShipClass.Assault, hp: 10, maxHp: 100, attack: 40, shield: 10
         });
         roster.appendShipUnit(fAlice, 101, dmgUnit);
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
 
@@ -149,6 +151,7 @@ contract PlanetVaultAndRepairBayTest is Test {
 
     function testS05a_PlanetVaultInfraLv2BoundGuardLootSnapshotExclusionAndAdversarialBlacklistLocks() public {
         uint256 fAlice = fsm.createFleet(alice, 5, keccak256("vault_fleet"));
+        LegacyDockAlign.align(vm, planets, fsm, fAlice, outerPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, outerPlanetId, 168, type(uint256).max);
 
@@ -190,6 +193,7 @@ contract PlanetVaultAndRepairBayTest is Test {
         // 5. TowImpounded blocks deposit
         uint256 fImp = fsm.createFleet(alice, 5, keccak256("imp_fleet"));
         ledger.setFleetHullModel(fImp, 101);
+        LegacyDockAlign.align(vm, planets, fsm, fImp, outerPlanetId);
         vm.prank(alice);
         docking.dockAtPlanet(fImp, outerPlanetId, 168, type(uint256).max);
         ledger.creditBound(alice, 0, 100e18);

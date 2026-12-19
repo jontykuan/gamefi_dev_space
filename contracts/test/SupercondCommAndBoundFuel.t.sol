@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {GameConfig} from "../src/core/GameConfig.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -319,6 +320,7 @@ contract SupercondCommAndBoundFuelTest is Test {
         uint256 fBob = fsm.createFleet(bob, 1, bytes32(uint256(77)));
 
         // 1. S-19: Docking fee accepts bound FUEL FIRST (burned, NEVER transferred to planet owner as tradable FUEL)
+        LegacyDockAlign.align(vm, planets, fsm, fBob, p1);
         vm.prank(bob);
         docking.dockAtPlanet(fBob, p1, 2, 5e18);
         assertEq(fuel.balanceOf(alice), 0, "Bound docking fee must NOT transfer to planet owner");

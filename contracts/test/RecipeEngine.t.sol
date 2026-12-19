@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 import {Test} from "forge-std/Test.sol";
 import {RecipeEngine} from "../src/core/RecipeEngine.sol";
 import {ResourceRegistry} from "../src/core/ResourceRegistry.sol";
@@ -94,6 +95,7 @@ contract RecipeEngineTest is Test {
         engine.craft(1, f1, 1, false);
 
         // Dock at Main Planet (ID 1): REC-08 (Radar Module) MUST revert RecipeForbiddenOnMainPlanet
+        LegacyDockAlign.align(vm, planets, fsm, f1, pMain);
         docking.dockAtPlanet(f1, pMain, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(RecipeEngine.RecipeForbiddenOnMainPlanet.selector, 8, pMain));
         engine.craft(8, f1, 1, false);
@@ -101,6 +103,7 @@ contract RecipeEngineTest is Test {
         // Move to outer planet with Infra Lv.1 -> REC-08 MUST revert InsufficientInfraForRecipe
         docking.undock(f1);
         infra.setInfraLevel(pOuter, 1);
+        LegacyDockAlign.align(vm, planets, fsm, f1, pOuter);
         docking.dockAtPlanet(f1, pOuter, 168, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(RecipeEngine.InsufficientInfraForRecipe.selector, 8, pOuter, 1, 2));
         engine.craft(8, f1, 1, false);
@@ -125,6 +128,7 @@ contract RecipeEngineTest is Test {
         ledger.creditBound(alice, 0, 10e18);
 
         vm.startPrank(alice);
+        LegacyDockAlign.align(vm, planets, fsm, f1, pMain);
         docking.dockAtPlanet(f1, pMain, 168, type(uint256).max);
 
         // S-20: REC-01 from bound Crystal -> 600 bound AXIS_X (boolean contamination)
@@ -159,6 +163,7 @@ contract RecipeEngineTest is Test {
 
         vm.startPrank(alice);
         fuel.approve(address(ledger), type(uint256).max);
+        LegacyDockAlign.align(vm, planets, fsm, f1, pMain);
         docking.dockAtPlanet(f1, pMain, 168, type(uint256).max);
 
         // 101 batches of ID 6 (weight 10 each = 1,010 > 1,000 cap) -> atomic revert (inputs NOT burned!)

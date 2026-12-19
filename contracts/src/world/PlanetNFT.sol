@@ -48,6 +48,8 @@ contract PlanetNFT is ERC721, Ownable {
     // S-13b: Exploration-minted planets lock their private coordinate commitment hash immutably (no post-hoc coordinate picking).
     mapping(uint256 => bytes32) public planetCoordHash;
     mapping(bytes32 => bool) public occupiedCoordHash;
+    // S-25a: Planets minted from bound-FUEL exploration are non-transferable and yield strictly bound outputs.
+    mapping(uint256 => bool) public isBoundPlanet;
 
     event UpdateUser(uint256 indexed tokenId, address indexed user, uint64 expires);
     event DeedNFTUpdated(address indexed deedNFT);
@@ -76,6 +78,7 @@ contract PlanetNFT is ERC721, Ownable {
     error InvalidCoordHash();
     error CoordHashAlreadyOccupied(bytes32 coordHash);
     error CoordHashAlreadyLocked(uint256 planetId);
+    error BoundPlanetNonTransferable(uint256 planetId);
     error CoordHashMismatch(uint256 planetId, bytes32 expected, bytes32 actual);
 
     constructor() ERC721("Aether Planet", "PLANET") Ownable(msg.sender) {}
@@ -157,6 +160,16 @@ contract PlanetNFT is ERC721, Ownable {
     }
 
     /// @notice S-13b: One-time coordHash lock for legacy planets; strictly reverts once locked (no post-hoc coordinate picking).
+    /// @notice S-25a: Single source of truth for deed planet coordHash derivation.
+    function computeCoordHash(int32 x, int32 y, int32 z) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked("AETHER_DEED_COORD", x, y, z));
+    }
+
+    function markBoundPlanet(uint256 planetId) external {
+        if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
+        isBoundPlanet[planetId] = true;
+    }
+
     function lockPlanetCoordHash(uint256 planetId, bytes32 coordHash) external {
         if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
         if (planetCoordHash[planetId] != bytes32(0)) revert CoordHashAlreadyLocked(planetId);
@@ -233,6 +246,9 @@ contract PlanetNFT is ERC721, Ownable {
             maxScale: maxScale
         });
         planetCoord[planetId] = PlanetCoord({x: x, y: y, z: z, sectorId: sectorId, hasCoord: true});
+        bytes32 deedCoordHash = computeCoordHash(x, y, z);
+        planetCoordHash[planetId] = deedCoordHash;
+        occupiedCoordHash[deedCoordHash] = true;
 
         emit PlanetMintedWithDeed(planetId, deedTokenId, msg.sender, sectorId, x, y, z);
     }
@@ -258,6 +274,10 @@ contract PlanetNFT is ERC721, Ownable {
 
     /// @dev O(1) blacklist epoch reset and ERC-4907 user clear on NFT transfer (T-204).
     function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
+        address curOwner = _ownerOf(tokenId);
+        if (curOwner != address(0) && to != address(0) && isBoundPlanet[tokenId]) {
+            revert BoundPlanetNonTransferable(tokenId);
+        }
         from = super._update(to, tokenId, auth);
         if (from != address(0) && from != to) {
             blacklistEpoch[tokenId]++;

@@ -20,6 +20,14 @@ interface IRosterCapacityReader {
 ///         - Dual cargo caps: max 16 distinct lootable resource types + total hull capacity (default 1,000 via GameConfig).
 ///         - `LootLocked` blocks outbound `unloadCargo` and tow rescue, while still allowing inbound `creditFleetCargo`.
 ///         - Rescue options: paid tow back to default home planet (50 FUEL via GameConfig) or free public distress signal.
+interface IFleetStateMutatorGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
+interface IPlanetDockingDepartureRelease {
+    function releaseFleetBerthOnDeparture(uint256 fleetId) external;
+}
+
 contract CargoLedger is ICargoLedger, Ownable {
     uint256 public constant override MAX_RESOURCE_SLOTS = 16;
     uint256 public constant DEFAULT_CARGO_CAPACITY = 1_000;
@@ -30,6 +38,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     DirectionTokens public immutable resourceTokens;
 
     GameConfig public gameConfig;
+    address public planetDocking;
     FuelToken public fuelToken;
     ICoordHasher public coordHasher;
     ResourceRegistry public resourceRegistry;
@@ -116,6 +125,10 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     function setAuthorizedModule(address module, bool allowed) external onlyOwner {
         authorizedModules[module] = allowed;
+    }
+
+    function setPlanetDocking(address _planetDocking) external onlyOwner {
+        planetDocking = _planetDocking;
     }
 
     function setGameConfig(address _gameConfig) external onlyOwner {
@@ -211,18 +224,16 @@ contract CargoLedger is ICargoLedger, Ownable {
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
-        if (
-            info.state == IFleetState.FleetState.InTransit || info.state == IFleetState.FleetState.CombatLocked
-                || info.state == IFleetState.FleetState.InBattle || info.state == IFleetState.FleetState.Derelict
-        ) {
-            revert FleetCannotBeTowed(fleetId, info.state);
-        }
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
 
         uint256 towCost = address(gameConfig) != address(0) ? gameConfig.towCostFuel() : DEFAULT_TOW_COST_FUEL;
         if (towCost > 0) {
             _consumeAssetBoundFirst(msg.sender, ASSET_FUEL, towCost);
         }
 
+        if (info.dockedPlanetId != 0 && planetDocking != address(0)) {
+            IPlanetDockingDepartureRelease(planetDocking).releaseFleetBerthOnDeparture(fleetId);
+        }
         if (info.state != IFleetState.FleetState.IdleExposed) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);
         }
@@ -414,6 +425,8 @@ contract CargoLedger is ICargoLedger, Ownable {
 
         IFleetState.FleetInfo memory fromInfo = fleetState.getFleetInfo(fromFleetId);
         if (fromInfo.owner != msg.sender) revert UnauthorizedLedgerCaller(msg.sender);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fromFleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(toFleetId);
         IFleetState.FleetInfo memory toInfo = fleetState.getFleetInfo(toFleetId);
 
         if (fromInfo.sectorId == defaultHomeSectorId) {

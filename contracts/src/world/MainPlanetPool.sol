@@ -83,8 +83,24 @@ contract MainPlanetPool is Ownable {
     uint256 public newbieOrbitFuelCap = 800e18;
     uint256 public maxAccountAgeSeconds = 45 days;
     uint256 public minEligibilityRateBps = 1_000; // 10%
+    uint256 public paramEpoch;
+
+    struct PoolEpochSnapshot {
+        uint64 startedAt;
+        uint256 regenBasePerMinerPerHour;
+        uint256 maxAccountAgeSeconds;
+        uint256 minEligibilityRateBps;
+    }
+
+    mapping(uint256 => PoolEpochSnapshot) public epochSnapshots;
+    error InvalidPoolParamBounds();
     mapping(address => uint64) public accountFirstSeenAt;
     mapping(address => uint256) public accountTotalClaimed;
+
+    /// @notice S-25a: Monotonic cumulative FUEL-equivalent claimed by player in MainPlanetPool (never decreases on spend).
+    function cumulativeClaimed(address player) external view returns (uint256) {
+        return accountTotalClaimed[player];
+    }
 
     mapping(address => uint256) public accountCreatedBlock;
     mapping(address => MinerSession) public miners;
@@ -195,10 +211,25 @@ contract MainPlanetPool is Ownable {
         uint256 _maxAgeSeconds,
         uint256 _minRateBps
     ) external onlyOwner {
+        if (
+            _newbieDuration > 90 days || _newbieFuelCap > 100_000e18
+                || _maxAgeSeconds < 1 days || _maxAgeSeconds > 365 days
+                || _minRateBps > BPS_DENOMINATOR
+        ) {
+            revert InvalidPoolParamBounds();
+        }
+        _syncPool();
         newbieOrbitDuration = _newbieDuration;
         newbieOrbitFuelCap = _newbieFuelCap;
         maxAccountAgeSeconds = _maxAgeSeconds;
         minEligibilityRateBps = _minRateBps;
+        paramEpoch += 1;
+        epochSnapshots[paramEpoch] = PoolEpochSnapshot({
+            startedAt: uint64(block.timestamp),
+            regenBasePerMinerPerHour: regenBasePerActiveMinerPerHour,
+            maxAccountAgeSeconds: _maxAgeSeconds,
+            minEligibilityRateBps: _minRateBps
+        });
         emit NewbieOrbitParamsUpdated(
             newbieOrbitEnabled, hardAgeCutoffEnabled, _newbieDuration, _newbieFuelCap, _maxAgeSeconds, _minRateBps
         );
@@ -241,8 +272,18 @@ contract MainPlanetPool is Ownable {
         if (lowThreshBps > highThreshBps || highThreshBps > BPS_DENOMINATOR) {
             revert InvalidWaterThresholds(lowThreshBps, highThreshBps);
         }
+        if (perMinerPerHour > 10_000e18 || lowFactorBps > 50_000 || midFactorBps > 50_000 || highFactorBps > 50_000) {
+            revert InvalidPoolParamBounds();
+        }
         _syncPool();
         regenBasePerActiveMinerPerHour = perMinerPerHour;
+        paramEpoch += 1;
+        epochSnapshots[paramEpoch] = PoolEpochSnapshot({
+            startedAt: uint64(block.timestamp),
+            regenBasePerMinerPerHour: perMinerPerHour,
+            maxAccountAgeSeconds: maxAccountAgeSeconds,
+            minEligibilityRateBps: minEligibilityRateBps
+        });
         lowWaterThresholdBps = lowThreshBps;
         highWaterThresholdBps = highThreshBps;
         lowWaterFactorBps = lowFactorBps;

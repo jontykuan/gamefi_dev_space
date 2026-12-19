@@ -4,6 +4,11 @@ import path from "node:path";
 
 const args = process.argv.slice(2);
 const chainIdArg = args[0] || "84532";
+const chainIdNum = Number(chainIdArg);
+if (!Number.isInteger(chainIdNum) || chainIdNum <= 0) {
+  console.error(`Invalid chainId: ${chainIdArg}`);
+  process.exit(1);
+}
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
 const broadcastPath =
   args[1] ||
@@ -90,25 +95,31 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 for (const [k, addr] of Object.entries(deployed)) {
-  if (String(addr).toLowerCase().includes("12345678")) {
-    console.error(`Placeholder address detected for ${k}: ${addr}`);
+  const norm = String(addr || "").trim();
+  if (!norm || !EVM_ADDR_RE.test(norm) || norm.toLowerCase() === ZERO_ADDR || norm.toLowerCase().includes("12345678")) {
+    console.error(`Invalid, empty, zero, or placeholder address detected for ${k}: ${addr}`);
     process.exit(1);
   }
 }
 
 const existing = JSON.parse(fs.readFileSync(deploymentsPath, "utf8"));
-const netKey = String(chainIdArg);
-const prevNet = existing.networks?.[netKey] || {
-  chainId: Number(chainIdArg),
-  name: netKey === "84532" ? "Base Sepolia" : `Chain ${netKey}`,
-  rpc: netKey === "84532" ? "https://sepolia.base.org" : (process.env.ANVIL_RPC_URL || process.env.RPC_URL || `http://127.0.0.1:${process.env.ANVIL_PORT || 8545}`),
-};
+const netKey = String(chainIdNum);
+const explicitRpc = args[2] || process.env.RPC_URL || process.env.ANVIL_RPC_URL || "";
+const prevNet = existing.networks?.[netKey] || null;
+const resolvedRpc = explicitRpc || prevNet?.rpc || (netKey === "84532" ? "https://sepolia.base.org" : "");
+if (!resolvedRpc) {
+  console.error(`Missing RPC URL for chain ${netKey}: pass RPC_URL / ANVIL_RPC_URL or 3rd CLI arg (no hardcoded 8545 fallback)`);
+  process.exit(1);
+}
+const resolvedName = prevNet?.name || (netKey === "84532" ? "Base Sepolia" : `Chain ${netKey}`);
 
 existing.networks[netKey] = {
-  chainId: Number(chainIdArg),
-  name: prevNet.name,
-  rpc: prevNet.rpc,
+  chainId: chainIdNum,
+  name: resolvedName,
+  rpc: resolvedRpc,
   ...(minBlock !== null ? { fromBlock: Number(minBlock) } : {}),
   contracts: deployed,
 };

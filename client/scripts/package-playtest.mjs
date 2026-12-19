@@ -6,6 +6,7 @@
  * into client/dist/playtest-web/ so fresh clones / deploys never 404.
  */
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,7 @@ const requiredRelativePaths = [
   "deployments.json",
   "dist/app.js",
   "dist/worker.js",
+  "dist/build-manifest.json",
   "dist/acvm_js_bg.wasm",
   "dist/noirc_abi_wasm_bg.wasm",
   "strings/zh-TW.json",
@@ -49,6 +51,13 @@ for (const rel of requiredRelativePaths) {
   }
 }
 
+const manifest = JSON.parse(fs.readFileSync(path.join(outDir, "dist/build-manifest.json"), "utf8"));
+const sha256 = (fp) => crypto.createHash("sha256").update(fs.readFileSync(fp)).digest("hex");
+const appHash = sha256(path.join(outDir, "dist/app.js"));
+const workerHash = sha256(path.join(outDir, "dist/worker.js"));
+if (appHash !== manifest.appSha256 || workerHash !== manifest.workerSha256) {
+  throw new Error(`Playtest SHA-256 mismatch: app=${appHash} vs ${manifest.appSha256}`);
+}
 console.log(
-  `[package:playtest] Ready at ${path.relative(clientDir, outDir)} (${requiredRelativePaths.length} verified assets, dist/app.js=${fs.statSync(path.join(outDir, "dist/app.js")).size} B)`
+  `[package:playtest] Ready at ${path.relative(clientDir, outDir)} (${requiredRelativePaths.length} verified assets, dist/app.js=${fs.statSync(path.join(outDir, "dist/app.js")).size} B, sha256=${appHash.slice(0, 12)}...)`
 );

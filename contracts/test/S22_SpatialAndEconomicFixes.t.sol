@@ -98,10 +98,12 @@ contract S22_SpatialAndEconomicFixesTest is Test {
 
         // Fleet at spawnSectorId attempting to dock at outerPlanetId MUST revert FleetNotAtPlanetSector
         uint32 spawnSec = pioneerShip.spawnSectorId();
+        bytes32 outerHash = planets.planetCoordHash(outerPlanetId);
+        bytes32 spHash0 = pioneerShip.spawnCoordHash();
         vm.prank(alice);
         vm.expectRevert(
             abi.encodeWithSelector(
-                PlanetDockingHarvestLib.FleetNotAtPlanetSector.selector, fAlice, outerPlanetId, spawnSec, outerSector
+                PlanetDockingHarvestLib.FleetNotAtPlanetCoord.selector, fAlice, outerPlanetId, spHash0, outerHash
             )
         );
         docking.dockAtPlanet(fAlice, outerPlanetId, 2, 10e18);
@@ -131,7 +133,7 @@ contract S22_SpatialAndEconomicFixesTest is Test {
 
         vm.startPrank(alice);
         vm.mockCall(address(fsm.moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
-        (uint64 arr,) = fsm.initiateMove(fAlice, outerSector, keccak256("at_outer"), 1, 0, 0, hex"01");
+        (uint64 arr,) = fsm.initiateMove(fAlice, outerSector, outerHash, 1, 0, 0, hex"01");
         vm.clearMockedCalls();
         vm.warp(uint256(arr) + 1);
         fsm.completeMove(fAlice);
@@ -161,7 +163,11 @@ contract S22_SpatialAndEconomicFixesTest is Test {
         // Alice creates an empty fleet (0 ships, no pioneer hull) directly at outerSector
         vm.startPrank(alice);
         fuel.approve(address(fsm), type(uint256).max);
-        uint256 emptyFleet = fsm.createFleetForSelf(outerSector, keccak256("empty_at_outer"));
+        vm.stopPrank();
+        bytes32 outerHash2 = planets.planetCoordHash(outerPlanetId);
+        vm.prank(address(pioneerShip));
+        uint256 emptyFleet = fsm.createFleet(alice, outerSector, outerHash2);
+        vm.startPrank(alice);
         docking.dockAtPlanet(emptyFleet, outerPlanetId, 2, 10e18);
 
         // Attempting to startDockedHarvest with 0 ships MUST revert EmptyFleet

@@ -13,6 +13,10 @@ interface ITowChargeReader {
     function towCharged(uint256 fleetId) external view returns (bool);
 }
 
+interface IFleetStateMutatorGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 /// @title FleetRoster
 /// @notice Authoritative on-chain ShipUnit[] registry with S-04a dynamic multi-ship cargo aggregation,
 ///         GameConfig MAX_ROSTER_SIZE=10 enforcement, ship appending, and split-fleet invariants (T-302, S-04a).
@@ -246,6 +250,8 @@ contract FleetRoster is IFleetRoster, Ownable {
     function splitShipFromFleet(uint256 sourceFleetId, uint256 shipIndex, uint256 targetFleetId) external {
         if (_lockedForCombat[sourceFleetId]) revert RosterLockedForCombat(sourceFleetId);
         if (_lockedForCombat[targetFleetId]) revert RosterLockedForCombat(targetFleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(sourceFleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(targetFleetId);
 
         IFleetState.FleetInfo memory srcInfo = fleetState.getFleetInfo(sourceFleetId);
         IFleetState.FleetInfo memory dstInfo = fleetState.getFleetInfo(targetFleetId);

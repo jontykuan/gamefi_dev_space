@@ -115,7 +115,7 @@
   "error.inputRawUnitForbidden": "禁止輸入原始最小單位數值，請直接輸入人類可讀 FUEL 單位（例如 100 代表 100 FUEL）。",
   "error.inputFuelEmpty": "請輸入 FUEL 金額（不可為空）。",
   "error.inputFuelInvalid": "無效的 FUEL 金額格式：「{input}」，請輸入正數（例如 100 或 12.5）。",
-  "error.eip712PhishingWarning": "【防釣魚警語】此 EIP-712 簽名僅用於在最後錨點（Lastmoor）本地派生艦隊鹽值，絕不消耗任何資產或授權代幣轉移；請確認網域無誤後再簽署。",
+  "error.eip712PhishingWarning": "【主鑰警語】EIP-712 主簽名等同座標與本機金鑰主鑰，請務必核對網域、勿於非官方站簽署。此簽名絕不轉移任何鏈上資產。",
   "error.walletOrContractMissing": "[系統] 請先連線錢包並確認網路設定已載入。",
   "error.srsNotReady": "[系統] 無法啟動航行證明：系統參數尚未預載完成，請稍候再試。",
   "error.connectFailed": "[系統] 連線失敗：{reason}",
