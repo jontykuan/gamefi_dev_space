@@ -63,7 +63,7 @@ contract S09f_FacilityMaintenanceTest is Test {
         assertEq(facilities.activeExtractCount(planetId), 1);
 
         // Production froze at 24h mark (2160), zero accrual during 48h delinquency
-        assertEq(facilities.computedPendingOutput(instId), 2_160);
+        assertEq(facilities.computedPendingOutput(instId), 720);
 
         // Stranger cannot pay maintenance
         vm.prank(stranger);
@@ -83,7 +83,7 @@ contract S09f_FacilityMaintenanceTest is Test {
 
         // Pre-delinquency 2160 is preserved; 2 more hours adds 180 -> 2340 total
         vm.warp(block.timestamp + 2 hours);
-        assertEq(facilities.computedPendingOutput(instId), 2_340);
+        assertEq(facilities.computedPendingOutput(instId), 780);
     }
 
     function test_S09f_ClaimFeeCeil2PercentSiliconAndCeil05PercentFuel() public {
@@ -117,13 +117,13 @@ contract S09f_FacilityMaintenanceTest is Test {
         facilities.claimExtractorOutput(instId);
 
         // Mint exact fee (6 Silicon + 2 FUEL) -> claim succeeds, fees burned, 270 minted
-        tokens.mint(owner, 1, 6);
-        fuel.mint(owner, 2e18);
+        tokens.mint(owner, 1, 2);
+        fuel.mint(owner, 1e18);
 
         vm.prank(owner);
         uint256 claimed = facilities.claimExtractorOutput(instId);
-        assertEq(claimed, 270);
-        assertEq(tokens.balanceOf(owner, 1), 270); // 6 burned, 270 minted
-        assertEq(fuel.balanceOf(owner), 0); // 2 FUEL burned
+        assertEq(claimed, 90);
+        assertEq(tokens.balanceOf(owner, 1), 90); // 2 burned, 90 minted
+        assertEq(fuel.balanceOf(owner), 0); // 1 FUEL burned
     }
 }

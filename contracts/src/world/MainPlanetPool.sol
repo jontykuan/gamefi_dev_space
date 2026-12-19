@@ -100,6 +100,7 @@ contract MainPlanetPool is Ownable {
     error UnauthorizedDockHookCaller(address caller);
     error InvalidWaterThresholds(uint256 lowBps, uint256 highBps);
     error MainPoolEligibilityExpired(address player);
+    error EmptyFleet(uint256 fleetId);
 
     event MainPoolMiningStarted(address indexed player, uint256 indexed fleetId, uint256 createdBlock);
     event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId);
@@ -530,6 +531,9 @@ contract MainPlanetPool is Ownable {
         if (!isEligibleForMainPool(player)) {
             revert MainPoolEligibilityExpired(player);
         }
+        if (pioneerShip.pioneerTokenOf(player) == 0 || s.fleetId != pioneerShip.pioneerFleetOf(player)) {
+            revert EmptyFleet(s.fleetId);
+        }
         bool inNewbie = isInNewbieOrbit(player);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
@@ -541,16 +545,16 @@ contract MainPlanetPool is Ownable {
         }
 
         _syncPool();
-        uint256 elapsedReward = _computeElapsedReward(player, s.lastClaimAt, poolReserve);
-        uint256 totalReward = s.accruedReward + elapsedReward;
-        reward = Math.min(totalReward, poolReserve);
+        bool forceBound = inNewbie
+            || (newbieOrbitEnabled && accountFirstSeenAt[player] != 0
+                && uint256(s.lastClaimAt) < uint256(accountFirstSeenAt[player]) + newbieOrbitDuration);
+        reward = Math.min(s.accruedReward + _computeElapsedReward(player, s.lastClaimAt, poolReserve), poolReserve);
 
         s.accruedReward = 0;
         s.lastClaimAt = uint64(block.timestamp);
         if (reward > 0) {
             poolReserve -= reward;
             accountTotalClaimed[player] += reward;
-            bool forceBound = inNewbie;
             if (triSplitBoundEnabled) {
                 fuelBound = Math.mulDiv(reward, TRI_FUEL_SHARE, TRI_TOTAL_SHARES);
                 uint256 rawSilicon = Math.mulDiv(reward, TRI_SILICON_SHARE, TRI_TOTAL_SHARES * 1e18);

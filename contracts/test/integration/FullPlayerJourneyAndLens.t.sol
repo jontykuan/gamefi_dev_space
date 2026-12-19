@@ -147,9 +147,12 @@ contract FullPlayerJourneyAndLensTest is Test {
         deploy.fuel().mint(bob, 5_000e18);
         deploy.tokens().mint(alice, 1, 500);
         deploy.tokens().mint(alice, 2, 500);
+        deploy.tokens().mint(bob, 10001, 10_000e18);
         deploy.tokens().mint(alice, 4, 200);
         deploy.tokens().mint(alice, 6, 50);
         deploy.tokens().mint(alice, 101, 50); // Axis X for remote recall
+        deploy.tokens().mint(alice, 10001, 10_000e18);
+        deploy.tokens().mint(alice, 10002, 10_000e18);
         deploy.tokens().mint(bob, 1, 500);
         deploy.tokens().mint(bob, 2, 500);
         deploy.tokens().mint(bob, 4, 300);
@@ -186,6 +189,16 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.startPrank(alice);
         ctx.minerFleet = deploy.fsm().createFleetForSelf(ctx.startSector, ctx.startCoordHash);
         deploy.fuel().approve(address(deploy.docking()), 1_000e18);
+        deploy.docking().dockAtPlanet(ctx.minerFleet, MAIN_PLANET_ID, 2, 10e18);
+        deploy.shipyard().buildShip(ctx.minerFleet, 101);
+        deploy.docking().undock(ctx.minerFleet);
+        (,,, uint32 p2Sector,) = deploy.planets().planetCoord(ctx.planet2);
+        deploy.tokens().setApprovalForAll(address(deploy.fsm()), true);
+        vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
+        (uint64 minerArr,) = deploy.fsm().initiateMove(ctx.minerFleet, p2Sector, keccak256("miner_p2"), 1, 0, 0, hex"01");
+        vm.clearMockedCalls();
+        vm.warp(uint256(minerArr) + 1);
+        deploy.fsm().completeMove(ctx.minerFleet);
         // Prepaid docking at planet2 (2h @ 2 FUEL/h) + extend 2h
         deploy.docking().dockAtPlanet(ctx.minerFleet, ctx.planet2, 2, 2e18);
         deploy.docking().extendDocking(ctx.minerFleet, 2, 2e18);
@@ -200,7 +213,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.startPrank(alice);
         uint256 harvested = deploy.docking().claimDockedHarvest(ctx.minerFleet);
         assertGt(harvested, 0);
-        (uint64 recallArrival,,) = deploy.docking().initiateRemoteRecall(ctx.minerFleet, MAIN_PLANET_ID, 10, 0, 0);
+        (uint64 recallArrival,,) = deploy.docking().initiateRemoteRecall(ctx.minerFleet, MAIN_PLANET_ID, 1200, 800, 0);
         vm.stopPrank();
 
         vm.warp(uint256(recallArrival) + 1);
@@ -216,6 +229,12 @@ contract FullPlayerJourneyAndLensTest is Test {
         // Stage 8: PlanetVault deposit/withdraw + OrderbookMarket place/fill
         vm.startPrank(alice);
         deploy.docking().undock(ctx.aliceFleet);
+        (,,, uint32 p2Sec,) = deploy.planets().planetCoord(ctx.planet2);
+        vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
+        (uint64 aliceArr,) = deploy.fsm().initiateMove(ctx.aliceFleet, p2Sec, ctx.startCoordHash, 1, 0, 0, hex"01");
+        vm.clearMockedCalls();
+        vm.warp(uint256(aliceArr) + 1);
+        deploy.fsm().completeMove(ctx.aliceFleet);
         deploy.docking().dockAtPlanet(ctx.aliceFleet, ctx.planet2, 2, 2e18);
         deploy.planetVaultAndRepairBay().depositToVault(ctx.planet2, ctx.aliceFleet, 1, 50);
         assertEq(deploy.planetVaultAndRepairBay().vaultBalance(ctx.planet2, alice, 1), 50);
@@ -454,6 +473,7 @@ contract FullPlayerJourneyAndLensTest is Test {
         deploy.fuel().mint(bob, 5_000e18);
         deploy.tokens().mint(alice, 1, 500);
         deploy.tokens().mint(alice, 2, 500);
+        deploy.tokens().mint(bob, 10001, 10_000e18);
         uint256 deedId = deploy.planetDeeds().mintDeed(alice, 3, 50_000, 2); // Subspace planet deed
         vm.stopPrank();
 
@@ -483,6 +503,12 @@ contract FullPlayerJourneyAndLensTest is Test {
         vm.stopPrank();
 
         vm.startPrank(bob);
+        (,,, uint32 outerSec,) = deploy.planets().planetCoord(outerPlanetId);
+        vm.mockCall(address(deploy.fsm().moveVerifier()), abi.encodeWithSignature("verify(bytes,bytes32[])"), abi.encode(true));
+        (uint64 bobArr,) = deploy.fsm().initiateMove(fBob, outerSec, keccak256("bob_outer"), 1, 0, 0, hex"01");
+        vm.clearMockedCalls();
+        vm.warp(uint256(bobArr) + 1);
+        deploy.fsm().completeMove(fBob);
         deploy.docking().dockAtPlanet(fBob, outerPlanetId, 2, 10e18);
         deploy.paymentEscrow().releaseEscrow(escrowId, fBob);
         deploy.docking().startDockedHarvest(fBob);

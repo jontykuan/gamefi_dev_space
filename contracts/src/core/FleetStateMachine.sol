@@ -490,6 +490,9 @@ contract FleetStateMachine is IFleetState, Ownable {
             revert InvalidStateTransition(fleetId, f.state, FleetState.InTransit);
         }
 
+        if (targetCoordHash != f.coordHash && dx == 0 && dy == 0 && dz == 0) {
+            revert InvalidMoveProof(fleetId);
+        }
         if (address(moveVerifier) != address(0)) {
             _verifyMoveProof(fleetId, f, targetSectorId, targetCoordHash, dx, dy, dz, zkProof);
         }

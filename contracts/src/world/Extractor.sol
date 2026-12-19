@@ -82,11 +82,12 @@ contract Extractor is Ownable {
     function computeRatePerHour(uint256 planetId, uint8 level) public view returns (uint256) {
         dutyCycleSeconds(level);
         (,,, uint8 maxScale) = planets.planetData(planetId);
-        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        uint256 effLevel = (maxScale > 0 && level > maxScale) ? uint256(maxScale) : uint256(level);
+        if (effLevel > 3) effLevel = 3;
         uint256 baseRate = address(gameConfig) != address(0)
             ? gameConfig.getConfig().extractorBaseRatePerHour
             : DEFAULT_BASE_RATE_PER_HOUR;
-        return baseRate * uint256(level) * scale;
+        return baseRate * effLevel;
     }
 
     /// @notice Installs or upgrades extractor; ratePerHour is determined strictly on-chain.

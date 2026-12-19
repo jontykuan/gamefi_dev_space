@@ -82,6 +82,8 @@ library PlanetDockingHarvestLib {
     error HarvestShipSlotsFull(uint256 planetId, uint256 usedSlots, uint256 fleetShips, uint256 slotCap);
     error NoOwnerPriorityYield(uint256 planetId);
     error InvalidOwnerMiningTaxBps(uint256 bps);
+    error FleetNotAtPlanetCoord(uint256 fleetId, uint256 planetId, bytes32 fleetCoordHash, bytes32 planetCoordHash);
+    error FleetNotAtPlanetSector(uint256 fleetId, uint256 planetId, uint32 fleetSectorId, uint32 planetSectorId);
 
     event OwnerMiningTaxScheduled(uint256 indexed planetId, uint256 oldBps, uint256 newBps, uint64 effectiveAt);
     event DockedHarvestStarted(uint256 indexed planetId, uint256 indexed fleetId, uint64 startedAt);
@@ -242,6 +244,7 @@ library PlanetDockingHarvestLib {
         }
 
         uint256 ships = _fleetShipCount(d, fleetId);
+        if (ships == 0) revert EmptyFleet(fleetId);
         IPlanetDockingTypes.PlanetHarvestPool storage pool = s.planetPools[info.dockedPlanetId];
         if (pool.totalStakedShips + ships > slotCap) {
             revert HarvestShipSlotsFull(info.dockedPlanetId, pool.totalStakedShips, ships, slotCap);
@@ -314,6 +317,7 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.DockedHarvestSession storage hs = s.harvestSessions[fleetId];
         if (!hs.active) revert HarvestSessionNotActive(fleetId);
         if (info.dockedPlanetId != hs.planetId) revert FleetNotDocked(fleetId);
+        if (_fleetShipCount(d, fleetId) == 0) revert EmptyFleet(fleetId);
 
         amount = _settleFleetHarvestAmount(s, d, fleetId, hs.planetId);
 
@@ -353,6 +357,8 @@ library PlanetDockingHarvestLib {
 
     error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
     error CandidateStillActive(uint256 candidateId, uint256 lastActionAt);
+    error EmptyFleet(uint256 fleetId);
+    error RemoteRecallCoordMismatch(uint256 originPlanetId, uint256 destPlanetId);
 
     struct EvictConfig {
         uint256 maxIdleAge;
@@ -498,7 +504,7 @@ library PlanetDockingHarvestLib {
     function getFleetHarvestEfficiencyBps(Deps memory d, uint256 fleetId) public view returns (uint256) {
         if (address(d.fleetRoster) == address(0)) return BPS_DENOMINATOR;
         try d.fleetRoster.getFleetRoster(fleetId) returns (CombatMath.ShipUnit[] memory units) {
-            if (units.length == 0) return BPS_DENOMINATOR;
+            if (units.length == 0) return 0;
             for (uint256 i = 0; i < units.length; ++i) {
                 if (units[i].shipClass != IFleetState.ShipClass.Civilian) {
                     return BPS_DENOMINATOR;
@@ -516,6 +522,21 @@ library PlanetDockingHarvestLib {
         uint256 dx;
         uint256 dy;
         uint256 dz;
+    }
+
+    function _verifyRecallCoords(Deps memory d, uint256 originPlanetId, RecallArgs memory a) internal view {
+        if (address(d.planets) == address(0)) return;
+        (int32 ox, int32 oy, int32 oz,, bool oHas) = d.planets.planetCoord(originPlanetId);
+        (int32 txP, int32 tyP, int32 tzP,, bool dHas) = d.planets.planetCoord(a.destPlanetId);
+        if (!oHas && originPlanetId == 1) oHas = true;
+        if (!dHas && a.destPlanetId == 1) dHas = true;
+        if (!oHas || !dHas) return;
+        uint256 rDx = ox >= txP ? uint256(int256(ox) - int256(txP)) : uint256(int256(txP) - int256(ox));
+        uint256 rDy = oy >= tyP ? uint256(int256(oy) - int256(tyP)) : uint256(int256(tyP) - int256(oy));
+        uint256 rDz = oz >= tzP ? uint256(int256(oz) - int256(tzP)) : uint256(int256(tzP) - int256(oz));
+        if (a.dx != rDx || a.dy != rDy || a.dz != rDz) {
+            revert RemoteRecallCoordMismatch(originPlanetId, a.destPlanetId);
+        }
     }
 
     function initiateRemoteRecallPrecheckAndCharge(
@@ -536,6 +557,7 @@ library PlanetDockingHarvestLib {
             revert BlacklistedByPlanet(a.destPlanetId, msg.sender);
         }
 
+        _verifyRecallCoords(d, originPlanetId, a);
         uint256 dist = a.dx + a.dy + a.dz;
         if (dist == 0) revert RemoteRecallZeroDistance();
 
@@ -603,7 +625,7 @@ library PlanetDockingHarvestLib {
         returns (uint256)
     {
         uint256 ships = s.fleetMiningShips[fleetId];
-        if (ships == 0) ships = 1;
+        if (ships == 0 || _fleetShipCount(d, fleetId) == 0) return 0;
         uint256 accumulated = (ships * simAcc) / ACC_PRECISION;
         uint256 debt = s.fleetRewardDebt[fleetId];
         uint256 raw = s.fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
@@ -616,7 +638,7 @@ library PlanetDockingHarvestLib {
     {
         _updatePlanetPool(s, d, planetId);
         uint256 ships = s.fleetMiningShips[fleetId];
-        if (ships == 0) ships = 1;
+        if (ships == 0) return 0;
         uint256 accumulated = (ships * s.planetPools[planetId].accYieldPerShip) / ACC_PRECISION;
         uint256 debt = s.fleetRewardDebt[fleetId];
         uint256 raw = s.fleetPendingSaved[fleetId] + (accumulated > debt ? accumulated - debt : 0);
@@ -660,10 +682,14 @@ library PlanetDockingHarvestLib {
     function _fleetShipCount(Deps memory d, uint256 fleetId) internal view returns (uint256) {
         if (address(d.fleetRoster) == address(0)) return 1;
         try d.fleetRoster.getFleetRoster(fleetId) returns (CombatMath.ShipUnit[] memory units) {
-            return units.length > 0 ? units.length : 1;
-        } catch {
-            return 1;
+            if (units.length > 0) return units.length;
+        } catch {}
+        if (address(d.cargoLedger) != address(0)) {
+            try d.cargoLedger.hasFleetHullModel(fleetId) returns (bool hasHull) {
+                if (hasHull) return 1;
+            } catch {}
         }
+        return 0;
     }
 
     function _burnFuelBoundFirst(Deps memory d, address user, uint256 amount) internal {
@@ -817,6 +843,24 @@ library PlanetDockingHarvestLib {
         }
         if (isUndocking) {
             rw.lastUndockAt = uint64(block.timestamp);
+        }
+    }
+
+    function verifyDockCoords(
+        PlanetNFT planets,
+        uint256 fleetId,
+        uint256 planetId,
+        bytes32 fleetCoordHash,
+        uint32 fleetSectorId
+    ) external view {
+        if (address(planets) == address(0)) return;
+        bytes32 pHash = planets.planetCoordHash(planetId);
+        if (pHash != bytes32(0) && fleetCoordHash != pHash) {
+            revert FleetNotAtPlanetCoord(fleetId, planetId, fleetCoordHash, pHash);
+        }
+        (,,, uint32 pSectorId, bool hasCoord) = planets.planetCoord(planetId);
+        if ((hasCoord || pHash != bytes32(0)) && fleetSectorId != pSectorId) {
+            revert FleetNotAtPlanetSector(fleetId, planetId, fleetSectorId, pSectorId);
         }
     }
 }

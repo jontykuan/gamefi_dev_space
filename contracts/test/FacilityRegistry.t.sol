@@ -209,23 +209,23 @@ contract FacilityRegistryTest is Test {
         // then claim inst1 (computed 600, capped to remaining 0), then demolish inst1 (0, burns 20 FUEL).
         vm.stopPrank();
         tokens.setOperator(address(this), true);
-        tokens.mint(alice, 1, 2);
+        tokens.mint(alice, 1, 3);
         fuel.mint(alice, 10e18);
         vm.startPrank(alice);
         uint256 fuelBefore = fuel.balanceOf(alice);
 
         uint256 y3 = facilities.claimExtractorOutput(inst3);
-        assertEq(y3, 20);
-        assertEq(facilities.getVeinRemaining(p1, 1), 30);
+        assertEq(y3, 10);
+        assertEq(facilities.getVeinRemaining(p1, 1), 40);
 
-        // Demolish inst2 settles unclaimed yield FIRST (capped at 30) and burns 20 FUEL
+        // Demolish inst2 settles unclaimed yield FIRST (20) and burns 20 FUEL
         uint256 y2 = facilities.demolishExtractor(inst2);
-        assertEq(y2, 30);
-        assertEq(facilities.getVeinRemaining(p1, 1), 0);
+        assertEq(y2, 20);
+        assertEq(facilities.getVeinRemaining(p1, 1), 20);
 
-        // Claim inst1 when vein is depleted => actualYield == 0
+        // Claim inst1 capped at remaining 20
         uint256 y1 = facilities.claimExtractorOutput(inst1);
-        assertEq(y1, 0);
+        assertEq(y1, 20);
 
         // Demolish inst1 => settledYield == 0, still burns 20 FUEL, no refund
         uint256 y1Demo = facilities.demolishExtractor(inst1);
@@ -242,7 +242,7 @@ contract FacilityRegistryTest is Test {
         assertEq(totalMinted, initialVein);
         assertLe(totalMinted, initialVein);
         assertEq(facilities.getVeinRemaining(p1, 1), 0);
-        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST() + 2e18);
+        assertEq(fuelBefore - fuel.balanceOf(alice), 2 * facilities.DEMOLISH_FUEL_COST() + 3e18);
     }
 
     function testERC4907RenterCanMaintainCannotDemolish() public {
@@ -266,12 +266,12 @@ contract FacilityRegistryTest is Test {
 
         // Planet owner (alice) CAN demolish, settling accrued 3h output (60) + S-21 claim maintenance fee (ceil(60*2%)=2 sil, ceil(60*0.5%)=1 FUEL) and burning 20 FUEL
         tokens.setOperator(address(this), true);
-        tokens.mint(alice, 1, 2);
+        tokens.mint(alice, 1, 1);
         uint256 fuelBefore = fuel.balanceOf(alice);
         vm.prank(alice);
         uint256 settled = facilities.demolishExtractor(inst1);
-        assertEq(settled, 60);
-        assertEq(tokens.balanceOf(alice, 1), 60);
+        assertEq(settled, 30);
+        assertEq(tokens.balanceOf(alice, 1), 30);
         assertEq(fuelBefore - fuel.balanceOf(alice), facilities.DEMOLISH_FUEL_COST() + 1e18);
         assertFalse(facilities.getExtractorInstance(inst1).active);
     }

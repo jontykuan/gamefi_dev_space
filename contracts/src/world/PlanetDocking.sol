@@ -72,6 +72,8 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     error UnauthorizedFleetOwner();
     error AlreadyDocked(uint256 fleetId, uint256 planetId);
     error FleetNotDocked(uint256 fleetId);
+    error FleetNotAtPlanetCoord(uint256 fleetId, uint256 planetId, bytes32 fleetCoordHash, bytes32 planetCoordHash);
+    error FleetNotAtPlanetSector(uint256 fleetId, uint256 planetId, uint32 fleetSectorId, uint32 planetSectorId);
     error BerthsFullCandidateRequired(uint256 planetId);
     error CandidateNotDockedHere(uint256 candidateId, uint256 planetId);
     error CandidateStillActive(uint256 candidateId, uint256 lastActionAt);
@@ -635,6 +637,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (info.dockedPlanetId != 0) revert AlreadyDocked(fleetId, info.dockedPlanetId);
+        PlanetDockingHarvestLib.verifyDockCoords(planets, fleetId, planetId, info.coordHash, info.sectorId);
 
         if (info.state == IFleetState.FleetState.Stealth) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);

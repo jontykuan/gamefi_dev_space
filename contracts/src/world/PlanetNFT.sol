@@ -14,6 +14,7 @@ import {ICoordHasher} from "../interfaces/ICoordHasher.sol";
 contract PlanetNFT is ERC721, Ownable {
     uint64 public constant OFFSET_2_31 = 2147483648;
     uint64 public constant SECTOR_WIDTH = 20_000; // Matches SECTOR_HALF_SPAN = 10,000
+    uint8 public constant MAX_PLANET_SCALE = 3;
 
     struct UserInfo {
         address user;
@@ -113,6 +114,7 @@ contract PlanetNFT is ERC721, Ownable {
         uint8 maxScale
     ) external returns (uint256 planetId) {
         if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
+        if (maxScale > MAX_PLANET_SCALE) maxScale = MAX_PLANET_SCALE;
         planetId = nextPlanetId++;
         _safeMint(to, planetId);
         planetData[planetId] = PlanetData({
@@ -138,6 +140,7 @@ contract PlanetNFT is ERC721, Ownable {
         if (coordHash == bytes32(0)) revert InvalidCoordHash();
         if (occupiedCoordHash[coordHash]) revert CoordHashAlreadyOccupied(coordHash);
 
+        if (maxScale > MAX_PLANET_SCALE) maxScale = MAX_PLANET_SCALE;
         occupiedCoordHash[coordHash] = true;
         planetId = nextPlanetId++;
         _safeMint(to, planetId);
@@ -217,6 +220,7 @@ contract PlanetNFT is ERC721, Ownable {
         deedNFT.markRedeemed(deedTokenId);
 
         (uint16 resourceId, uint256 totalReserves, uint8 maxScale,) = deedNFT.deedSpecs(deedTokenId);
+        if (maxScale > MAX_PLANET_SCALE) maxScale = MAX_PLANET_SCALE;
         sectorId = computeSectorId(x, y, z);
         uint32 zoneId = computeZoneId(x, y, z);
 

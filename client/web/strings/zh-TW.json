@@ -195,5 +195,12 @@
   "error.durabilityCheckFailed": "[系統] 查詢艦隊耐久失敗：{reason}",
   "notice.boundMixWarning": "本次操作將動用配給資源，產出將標記為配給（不可轉售）",
   "error.contractNotDeployed": "目前網路尚未部署對應合約（{name}），請確認已切換至正確網路或完成部署。",
-  "error.noActiveChainId": "尚未確認目標鏈 ID，請先連線錢包並確認網路設定。"
+  "error.noActiveChainId": "尚未確認目標鏈 ID，請先連線錢包並確認網路設定。",
+  "error.txRevertedOnChain": "鏈上交易未通過，請檢查艦隊狀態、授權額度與餘額後重試。",
+  "error.txFailed": "[系統] 交易失敗：{reason}",
+  "error.inputPositiveIntRequired": "「{field}」須為大於 0 的整數，不可留空或輸入非數字。",
+  "error.inputNonNegativeIntRequired": "「{field}」須為大於或等於 0 的整數，不可留空或輸入非數字。",
+  "error.inputPositiveFuelRequired": "「{field}」須為大於 0 的有效 FUEL 數值，不可留空或輸入非數字。",
+  "copilot.accountSwitched": "[系統] 已切換錢包帳號至 {account}，並重新同步艦隊與餘額。",
+  "copilot.accountDisconnected": "[系統] 錢包已中斷連線，已清除目前艦隊快取。"
 }

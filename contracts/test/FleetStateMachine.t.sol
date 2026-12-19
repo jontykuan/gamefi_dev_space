@@ -150,7 +150,7 @@ contract FleetStateMachineTest is Test {
         vm.expectEmit(true, true, false, false, address(fsm));
         emit IFleetState.FleetSectorExposed(id, 3);
         vm.prank(alice);
-        (uint64 arrivalTs, uint256 spentFuel) = fsm.initiateMove(id, 3, keccak256("c1"), 0, 0, 0, "");
+        (uint64 arrivalTs, uint256 spentFuel) = fsm.initiateMove(id, 3, keccak256("c0"), 0, 0, 0, "");
         assertEq(arrivalTs, uint64(block.timestamp));
         assertEq(spentFuel, 0);
         assertEq(uint256(fsm.getFleetState(id)), uint256(IFleetState.FleetState.InTransit));
@@ -163,7 +163,7 @@ contract FleetStateMachineTest is Test {
 
         IFleetState.FleetInfo memory info = fsm.getFleetInfo(id);
         assertEq(uint256(info.state), uint256(IFleetState.FleetState.IdleExposed));
-        assertEq(info.coordHash, keccak256("c1"));
+        assertEq(info.coordHash, keccak256("c0"));
         assertEq(info.moveNonce, 1);
     }
 

@@ -30,7 +30,8 @@
     "prestart": "npm run build:web",
     "start": "npm run serve:web",
     "package:playtest": "node scripts/package-playtest.mjs",
-    "sync:abis": "node scripts/sync-abis.mjs"
+    "sync:abis": "node scripts/sync-abis.mjs",
+    "test:e2e:u10": "node scripts/e2e-u10-smoke.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",

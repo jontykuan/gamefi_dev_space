@@ -466,7 +466,8 @@ contract S21_Round4BlastFixesTest is Test {
         uint256 settled = facilityRegistry.demolishExtractor(instId);
         assertEq(settled, pending);
         assertEq(fuelBefore - fuel.balanceOf(planetOwner), facilityRegistry.DEMOLISH_FUEL_COST() + fuelFee);
-        assertEq(tokens.balanceOf(planetOwner, 1), pending);
+        assertEq(tokens.balanceOf(planetOwner, 1), 0); // S-22: free EXT_SILICON credits boundBalance, not tradable
+        assertEq(ledger.getBoundBalance(planetOwner, 1), pending);
     }
 
     // -------------------------------------------------------------------------

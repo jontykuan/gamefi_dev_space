@@ -81,7 +81,7 @@ contract GameConfigAndExtractorTest is Test {
 
         (uint8 level, uint256 ratePerHour,,) = extractor.extractors(planetId);
         assertEq(level, 2);
-        // baseRate (10) * level (2) * maxScale (3) = 60 (R-08)
-        assertEq(ratePerHour, 60);
+        // S-22 linear rate: baseRate (10) * level (2) = 20
+        assertEq(ratePerHour, 20);
     }
 }

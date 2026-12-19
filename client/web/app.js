@@ -9,7 +9,28 @@ import {
   formatResourceName,
   computeNewbieOrbitRemainingHours,
 } from "../src/s16/strings.js";
-import { EXPLORATION_ABI, SHIPYARD_ABI, FLEET_ROSTER_ABI } from "../src/generated/abis.js";
+import {
+  EXPLORATION_ABI,
+  SHIPYARD_ABI,
+  FLEET_ROSTER_ABI,
+  RECIPE_ENGINE_ABI,
+  CARGO_LEDGER_ABI,
+  ORDERBOOK_MARKET_ABI,
+  PLANET_MARKET_ABI,
+  PLANET_DEED_MARKET_ABI,
+  PLANET_DEED_NFT_ABI,
+  PAYMENT_ESCROW_ABI as GENERATED_PAYMENT_ESCROW_ABI,
+  PLANET_DOCKING_ABI,
+  MAIN_PLANET_POOL_ABI,
+  FLEET_STATE_MACHINE_ABI,
+  PLANET_INFRA_ABI,
+  PLANET_NFT_ABI,
+  FUEL_TOKEN_ABI,
+  GRAVITY_WAVE_RADAR_ABI,
+  PIONEER_SHIP_NFT_ABI,
+  POSEIDON2_COORD_HASHER_ABI,
+  GAME_LENS_ABI,
+} from "../src/generated/abis.js";
 import {
   guardCoordVisibilityToggle,
   guardShipyardBuildOrUpgrade,
@@ -86,11 +107,6 @@ import {
   restoreAetherSecretsToStorage,
 } from "../src/salt-vault.ts";
 import {
-  GAME_LENS_S09_ABI,
-  DEED_MARKET_ABI,
-  DEED_NFT_ABI,
-  PAYMENT_ESCROW_ABI,
-  FSM_HOVER_ABI,
   parseIdList,
   formatFuelWei,
   formatDeedValuation,
@@ -104,51 +120,20 @@ import {
   buildSaltBackupFilename,
 } from "../src/s09-lens.ts";
 
-const RADAR_ABI = parseAbi([
-  "function pings(uint256 pingId) external view returns (address pinger, uint32 sectorId, uint256 targetFleetId, uint64 deadline, bool resolved)",
-  "function registerStealth(uint32 sectorId, uint256 fleetId) external",
-  "function respondToPing(uint256 pingId, bytes calldata zkProof, bytes32 newCoordHash, uint64 dx, uint64 dy, uint64 dz) external",
-]);
-
-const PIONEER_ABI = parseAbi([
-  "function starterClaimed(address player) external view returns (bool)",
-  "function pioneerTokenOf(address player) external view returns (uint256)",
-  "function pioneerFleetOf(address player) external view returns (uint256)",
-  "function claimStarterPack() external",
-  "function mintPioneerShip(uint32 sectorId, bytes32 coordHash) external returns (uint256 tokenId, uint256 fleetId)",
-]);
-
-const HASHER_ABI = parseAbi([
-  "function hashCoord(int32 x, int32 y, int32 z, bytes32 salt) external view returns (bytes32)",
-]);
-
-const FSM_ABI = parseAbi([
-  "function getFleetInfo(uint256 fleetId) external view returns ((address owner, uint8 state, uint64 lastActionAt, uint64 moveNonce, uint32 sectorId, bytes32 coordHash, uint256 dockedPlanetId, uint64 immuneUntil))",
-]);
-
-// EXPLORATION_ABI imported from ../src/generated/abis.js (forge artifact)
-
-const FUEL_ABI = parseAbi([
-  "function allowance(address owner, address spender) external view returns (uint256)",
-  "function approve(address spender, uint256 amount) external returns (bool)",
-  "function balanceOf(address owner) external view returns (uint256)",
-]);
-
-const INFRA_ABI = parseAbi([
-  "function infraLevel(uint256 planetId) external view returns (uint8)",
-  "function dailyQuotaLimit(uint8 level) external pure returns (uint256)",
-  "function dailyQuotaUsed(uint256 planetId, uint256 day, address user) external view returns (uint256)",
-  "function setInfraLevel(uint256 planetId, uint8 level) external",
-  "function planetTaxBps(uint256 planetId) external view returns (uint16)",
-]);
-
-const PLANETS_ABI = parseAbi([
-  "function ownerOf(uint256 tokenId) external view returns (address)",
-]);
-
-const MARKET_ABI = parseAbi([
-  "function placeOrder(uint256 planetId, uint16 resourceId, uint256 amount, uint256 pricePerUnitFuel, uint64 expiryBlock) external returns (uint256 orderId)",
-]);
+// U-10: All contract ABIs are auto-generated from Forge build artifacts via scripts/sync-abis.mjs
+const RADAR_ABI = GRAVITY_WAVE_RADAR_ABI;
+const PIONEER_ABI = PIONEER_SHIP_NFT_ABI;
+const HASHER_ABI = POSEIDON2_COORD_HASHER_ABI;
+const FSM_ABI = FLEET_STATE_MACHINE_ABI;
+const FSM_HOVER_ABI = FLEET_STATE_MACHINE_ABI;
+const FUEL_ABI = FUEL_TOKEN_ABI;
+const INFRA_ABI = PLANET_INFRA_ABI;
+const PLANETS_ABI = PLANET_NFT_ABI;
+const MARKET_ABI = ORDERBOOK_MARKET_ABI;
+const GAME_LENS_S09_ABI = GAME_LENS_ABI;
+const DEED_MARKET_ABI = PLANET_DEED_MARKET_ABI;
+const DEED_NFT_ABI = PLANET_DEED_NFT_ABI;
+const PAYMENT_ESCROW_ABI = GENERATED_PAYMENT_ESCROW_ABI;
 
 export const PRESETS = {
   baseSepolia: {
@@ -331,9 +316,92 @@ function describeDockStatusFromFleetInfo(info) {
   return "深空航行";
 }
 
+const ACCOUNT_SCOPED_FLEET_INPUTS = [
+  "econFleetId",
+  "fleetId",
+  "abandonFleetId",
+  "shipBuildFleetId",
+  "dismantleFleetId",
+  "mothballFleetId",
+  "shipListFleetId",
+  "shipBuyTargetFleetId",
+];
+
+function resetAccountScopedState(nextAccount = null) {
+  activeAccount = nextAccount || null;
+  bridgeHudState.fleetId = "--";
+  bridgeHudState.dockStatus = activeAccount ? "同步中..." : "未連線";
+  bridgeHudState.boundFuelText = "--";
+  bridgeHudState.tradableFuelText = "--";
+  renderBridgeHud();
+  newbieOrbitRemainingSeconds = DEFAULT_NEWBIE_ORBIT_SECONDS;
+  for (const id of ACCOUNT_SCOPED_FLEET_INPUTS) {
+    if (el(id)) el(id).value = "";
+  }
+  if (el("splitFuelSummary")) el("splitFuelSummary").textContent = "--";
+  if (typeof cachedMarketOrders !== "undefined" && cachedMarketOrders?.clear) {
+    cachedMarketOrders.clear();
+  }
+  if (el("walletStatusBadge")) {
+    el("walletStatusBadge").textContent = activeAccount
+      ? `${activeAccount.slice(0, 6)}...${activeAccount.slice(-4)}`
+      : "未連線";
+    el("walletStatusBadge").className = activeAccount ? "badge done" : "badge";
+  }
+}
+
+let walletProviderEventsBound = false;
+function bindWalletProviderEvents() {
+  if (walletProviderEventsBound || !window.ethereum || typeof window.ethereum.on !== "function") return;
+  walletProviderEventsBound = true;
+  window.ethereum.on("accountsChanged", async (accounts) => {
+    const nextAcc = Array.isArray(accounts) && accounts.length > 0 ? accounts[0] : null;
+    debugLog("wallet-accounts-changed", { previous: activeAccount, next: nextAcc });
+    resetAccountScopedState(nextAcc);
+    if (!nextAcc) {
+      playerLog("connLog", t("copilot.accountDisconnected"));
+      refreshAllActionGuards();
+      return;
+    }
+    playerLog("connLog", t("copilot.accountSwitched", { account: `${nextAcc.slice(0, 6)}...${nextAcc.slice(-4)}` }));
+    await syncBridgeHudFromChain().catch(() => {});
+    refreshTutorialProgress().catch(() => {});
+    refreshAllActionGuards();
+  });
+  window.ethereum.on("chainChanged", async (chainHex) => {
+    const parsedChain = typeof chainHex === "string" && chainHex.startsWith("0x")
+      ? parseInt(chainHex, 16)
+      : Number(chainHex || 0);
+    debugLog("wallet-chain-changed", { chainId: parsedChain });
+    if (parsedChain > 0) {
+      activeChainId = parsedChain;
+      if (deploymentsManifest) {
+        const matched = Object.values(deploymentsManifest.networks || {}).find(
+          (n) => Number(n.chainId) === Number(activeChainId)
+        );
+        if (matched) {
+          activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
+          if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
+          renderDeploymentsTable();
+        }
+      }
+      updateChainMismatchBanner(activeChainId);
+    }
+    resetAccountScopedState(activeAccount);
+    await syncBridgeHudFromChain().catch(() => {});
+    refreshTutorialProgress().catch(() => {});
+    refreshAllActionGuards();
+  });
+}
+
 async function syncBridgeHudFromChain() {
-  if (!activeAccount) {
-    updateBridgeHud({ fleetId: "--", dockStatus: "未連線" });
+  const queryAccount = activeAccount;
+  if (!queryAccount) {
+    bridgeHudState.fleetId = "--";
+    bridgeHudState.dockStatus = "未連線";
+    bridgeHudState.boundFuelText = "--";
+    bridgeHudState.tradableFuelText = "--";
+    renderBridgeHud();
     return;
   }
   const updates = {};
@@ -342,7 +410,7 @@ async function syncBridgeHudFromChain() {
     if (ledgerAddr) {
       const boundRaw = await ethCall(
         ledgerAddr,
-        encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [activeAccount, 0] })
+        encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [queryAccount, 0] })
       );
       updates.boundFuelWei = decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", data: boundRaw });
     }
@@ -352,15 +420,28 @@ async function syncBridgeHudFromChain() {
     if (fuelAddr) {
       const tradRaw = await ethCall(
         fuelAddr,
-        encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [activeAccount] })
+        encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [queryAccount] })
       );
       updates.tradableFuelWei = decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: tradRaw });
     }
   } catch {}
   try {
     const fsmAddr = getContract("fsm");
-    const fleetVal = el("econFleetId")?.value?.trim() || el("fleetId")?.value?.trim();
-    if (fsmAddr && fleetVal && BigInt(fleetVal) > 0n) {
+    const pioneerAddr = getContract("pioneer");
+    let fleetVal = el("econFleetId")?.value?.trim() || el("fleetId")?.value?.trim() || "";
+    if (!fleetVal && pioneerAddr) {
+      try {
+        const pfRaw = await ethCall(
+          pioneerAddr,
+          encodeFunctionData({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", args: [queryAccount] })
+        );
+        const pfId = decodeFunctionResult({ abi: PIONEER_ABI, functionName: "pioneerFleetOf", data: pfRaw });
+        if (pfId && pfId > 0n) {
+          fleetVal = pfId.toString();
+        }
+      } catch {}
+    }
+    if (fsmAddr && fleetVal && /^\d+$/.test(fleetVal) && BigInt(fleetVal) > 0n) {
       const fid = BigInt(fleetVal);
       const infoRaw = await ethCall(
         fsmAddr,
@@ -369,18 +450,32 @@ async function syncBridgeHudFromChain() {
       const info = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: infoRaw });
       const isOwnedByMe = Boolean(
         info?.owner &&
-        activeAccount &&
-        String(info.owner).toLowerCase() === String(activeAccount).toLowerCase()
+        queryAccount &&
+        String(info.owner).toLowerCase() === String(queryAccount).toLowerCase()
       );
       if (isOwnedByMe) {
         updates.fleetId = `#${fid}`;
         updates.dockStatus = describeDockStatusFromFleetInfo(info);
+        updates._ownedFleetIdStr = fid.toString();
       } else {
         updates.fleetId = t("ui.hud.noOwnedFleet");
         updates.dockStatus = t("ui.hud.notOwnedFleet");
       }
+    } else {
+      updates.fleetId = t("ui.hud.noOwnedFleet");
+      updates.dockStatus = "--";
     }
-  } catch {}
+  } catch {
+    updates.fleetId = t("ui.hud.noOwnedFleet");
+    updates.dockStatus = "--";
+  }
+  // Ignore stale async response if account changed mid-flight
+  if (String(activeAccount || "").toLowerCase() !== String(queryAccount).toLowerCase()) return;
+  if (updates._ownedFleetIdStr) {
+    if (el("econFleetId") && !el("econFleetId").value.trim()) el("econFleetId").value = updates._ownedFleetIdStr;
+    if (el("fleetId") && !el("fleetId").value.trim()) el("fleetId").value = updates._ownedFleetIdStr;
+    delete updates._ownedFleetIdStr;
+  }
   updateBridgeHud(updates);
 }
 
@@ -642,17 +737,89 @@ async function sendTx(to, data, gasLimit = "0x186a00") {
   return rpc("eth_sendTransaction", [{ from: activeAccount, to, data, gas: gasLimit, chainId: chainIdHex }]);
 }
 
-async function waitForReceipt(txHash, timeoutMs = 45000) {
+// U-10: Unified receipt verification, reentrancy lock, and strict form input parsers
+const inFlightActions = new Set();
+
+function isReceiptSuccess(receipt) {
+  if (!receipt) return false;
+  return (
+    receipt.status === "0x1" ||
+    receipt.status === "success" ||
+    receipt.status === 1 ||
+    receipt.status === 1n
+  );
+}
+
+async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
   await ensureWalletChainMatchesDeployment();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const receipt = window.ethereum
       ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [txHash] })
       : await rpc("eth_getTransactionReceipt", [txHash]);
-    if (receipt) return receipt;
+    if (receipt) {
+      if (!options.allowReverted && !isReceiptSuccess(receipt)) {
+        debugLog("tx-receipt-reverted", { txHash, status: receipt.status });
+        throw new Error(t("error.txRevertedOnChain"));
+      }
+      return receipt;
+    }
     await new Promise((r) => setTimeout(r, 400));
   }
   throw new Error(`等待交易回執逾時: ${txHash}`);
+}
+
+async function executeTx(actionKey, btnEl, fn) {
+  if (inFlightActions.has(actionKey)) {
+    debugLog("tx-reentrancy-blocked", { actionKey });
+    return null;
+  }
+  inFlightActions.add(actionKey);
+  const prevDisabled = btnEl ? btnEl.disabled : false;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    inFlightActions.delete(actionKey);
+    if (btnEl) btnEl.disabled = prevDisabled;
+  }
+}
+
+function parseStrictPositiveInt(raw, fieldLabel) {
+  const s = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
+  if (!s || !/^\d+$/.test(s)) {
+    throw new Error(t("error.inputPositiveIntRequired", { field: fieldLabel }));
+  }
+  const v = BigInt(s);
+  if (v <= 0n) {
+    throw new Error(t("error.inputPositiveIntRequired", { field: fieldLabel }));
+  }
+  return v;
+}
+
+function parseStrictNonNegativeInt(raw, fieldLabel) {
+  const s = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
+  if (!s || !/^\d+$/.test(s)) {
+    throw new Error(t("error.inputNonNegativeIntRequired", { field: fieldLabel }));
+  }
+  return BigInt(s);
+}
+
+function parseStrictPositiveFuel(raw, fieldLabel) {
+  const s = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
+  if (!s) {
+    throw new Error(t("error.inputPositiveFuelRequired", { field: fieldLabel }));
+  }
+  let v;
+  try {
+    v = parseFuel(s);
+  } catch {
+    throw new Error(t("error.inputPositiveFuelRequired", { field: fieldLabel }));
+  }
+  if (v <= 0n) {
+    throw new Error(t("error.inputPositiveFuelRequired", { field: fieldLabel }));
+  }
+  return v;
 }
 
 async function ensureFuelAllowance(fuelAddr, owner, spender, neededWei) {
@@ -766,7 +933,10 @@ function hydrateLocalFleetFields() {
 
 // U-08a: Legacy manual preset buttons replaced by deployments.json auto-loader & #networkSelect
 
+bindWalletProviderEvents();
+
 el("btnConnect").onclick = async () => {
+  bindWalletProviderEvents();
   try {
     let chainHex;
     if (window.ethereum) {
@@ -854,7 +1024,7 @@ el("btnSyncFleet").onclick = async () => {
   }
 };
 
-el("btnProve").onclick = async () => {
+el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async () => {
   const log = el("proveLog");
   if (!srsReady) {
     playerLog(log, t("error.srsNotReady"));
@@ -1005,10 +1175,10 @@ el("btnProve").onclick = async () => {
     debugLog("zk-prove-error", String(err));
     playerLog(log, t("error.proveFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
 // 2. Exploration + drand Quicknet instant relay
-el("btnExplore").onclick = async () => {
+el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async () => {
   const log = el("exploreLog");
   try {
     const explorationAddr = getContract("exploration");
@@ -1138,7 +1308,7 @@ el("btnExplore").onclick = async () => {
     debugLog("explore-error", String(err));
     playerLog(log, t("error.exploreFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
 // 3. PlanetInfra Lv.0 Guidance & OrderbookMarket
 async function checkPlanetInfra() {
@@ -1228,7 +1398,7 @@ async function checkPlanetInfra() {
 
 el("btnCheckInfra").onclick = checkPlanetInfra;
 
-el("btnUpgradeInfra").onclick = async () => {
+el("btnUpgradeInfra").onclick = () => executeTx("upgradeInfra", el("btnUpgradeInfra"), async () => {
   const log = el("marketLog");
   try {
     const infraAddr = getContract("infra");
@@ -1247,18 +1417,18 @@ el("btnUpgradeInfra").onclick = async () => {
     debugLog("upgrade-infra-error", String(err));
     playerLog(log, t("error.infraUpgradeFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
-el("btnPlaceOrder").onclick = async () => {
+el("btnPlaceOrder").onclick = () => executeTx("placeOrder", el("btnPlaceOrder"), async () => {
   const log = el("marketLog");
   try {
     const marketAddr = getContract("market");
     const fuelAddr = getContract("fuel");
-    const planetId = BigInt(el("marketPlanetId").value.trim());
-    const resourceId = Number(el("orderResourceId").value.trim());
-    const amount = BigInt(el("orderAmount").value.trim());
-    const pricePerUnitFuel = parseFuel(el("orderPriceFuel").value.trim());
-    const offset = BigInt(el("orderExpiryOffset").value.trim());
+    const planetId = parseStrictPositiveInt(el("marketPlanetId")?.value, "星球編號");
+    const resourceId = Number(parseStrictPositiveInt(el("orderResourceId")?.value, "物資種類"));
+    const amount = parseStrictPositiveInt(el("orderAmount")?.value, "掛單數量");
+    const pricePerUnitFuel = parseStrictPositiveFuel(el("orderPriceFuel")?.value, "單價");
+    const offset = parseStrictPositiveInt(el("orderExpiryOffset")?.value, "有效區塊數");
 
     if (!activeAccount) {
       const accs = await rpc("eth_accounts");
@@ -1288,7 +1458,7 @@ el("btnPlaceOrder").onclick = async () => {
     debugLog("place-order-error", String(err));
     playerLog(log, t("error.orderPlaceFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
 
 // 0. New-Player Tutorial Skeleton (PioneerShipNFT onboarding)
@@ -1400,7 +1570,7 @@ async function refreshTutorialProgress() {
 
 el("btnRefreshTutorial").onclick = refreshTutorialProgress;
 
-el("btnClaimStarter").onclick = async () => {
+el("btnClaimStarter").onclick = () => executeTx("claimStarter", el("btnClaimStarter"), async () => {
   const log = el("tutorialLog");
   try {
     const pioneerAddr = getContract("pioneer");
@@ -1414,9 +1584,9 @@ el("btnClaimStarter").onclick = async () => {
     debugLog("claim-starter-error", String(err));
     playerLog(log, t("error.claimStarterFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
-el("btnMintPioneer").onclick = async () => {
+el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer"), async () => {
   const log = el("tutorialLog");
   try {
     const pioneerAddr = getContract("pioneer");
@@ -1455,11 +1625,13 @@ el("btnMintPioneer").onclick = async () => {
     const txHash = await sendTx(pioneerAddr, data, "0x927c0");
     coordWal.markSubmitted(mintWalEntry.id, txHash);
     renderWalLog();
-    const receipt = await waitForReceipt(txHash);
-    if (receipt.status === "0x1") {
+    const receipt = await waitForReceipt(txHash, 45000, { allowReverted: true });
+    if (isReceiptSuccess(receipt)) {
       coordWal.markConfirmed(mintWalEntry.id);
     } else {
       coordWal.markReverted(mintWalEntry.id, "鑄造開拓者號交易失敗");
+      renderWalLog();
+      throw new Error(t("error.txRevertedOnChain"));
     }
     renderWalLog();
     if (receipt.status === "0x1") {
@@ -1487,9 +1659,9 @@ el("btnMintPioneer").onclick = async () => {
     debugLog("mint-pioneer-error", String(err));
     playerLog(log, t("error.mintPioneerFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
-el("btnEnterStealth").onclick = async () => {
+el("btnEnterStealth").onclick = () => executeTx("enterStealth", el("btnEnterStealth"), async () => {
   const log = el("tutorialLog");
   try {
     const radarAddr = getContract("radar");
@@ -1510,7 +1682,7 @@ el("btnEnterStealth").onclick = async () => {
     debugLog("enter-stealth-error", String(err));
     playerLog(log, t("error.enterStealthFailed", { reason: translateContractError(err) }));
   }
-};
+});
 
 
 // --- G-07b: 3-Axis Calculator & Encrypted Salt Backup ---
@@ -1817,7 +1989,7 @@ if (el("btnSyncGameLens")) {
 }
 
 if (el("btnSettleHover")) {
-  el("btnSettleHover").onclick = async () => {
+  el("btnSettleHover").onclick = () => executeTx("settleHover", el("btnSettleHover"), async () => {
     const log = el("lensYieldLog");
     try {
       const fsmAddr = getContract("fsm");
@@ -1838,18 +2010,19 @@ if (el("btnSettleHover")) {
       debugLog("settle-hover-error", String(err));
       playerLog(log, t("error.hoverSettleFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 // --- 6. PlanetDeedMarket (S-09d: listDeed / buyDeed / cancelListing / getListing) ---
 if (el("btnListDeed")) {
-  el("btnListDeed").onclick = async () => {
+  el("btnListDeed").onclick = () => executeTx("listDeed", el("btnListDeed"), async () => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
       const deedNftAddr = getContract("deedNft");
-      const deedTokenId = BigInt(el("deedTokenId").value.trim());
-      const priceFuel = parseFuel((el("deedPriceFuel")?.value || el("deedPriceWei")?.value || "1000").trim());
+      const deedTokenId = parseStrictPositiveInt(el("deedTokenId")?.value, "星球開發特許狀編號");
+      const rawDeedPrice = el("deedPriceFuel") ? el("deedPriceFuel").value : (el("deedPriceWei")?.value ?? "");
+      const priceFuel = parseStrictPositiveFuel(rawDeedPrice, "星球開發特許狀售價");
       if (!deedMarketAddr || !deedNftAddr) throw new Error("請先填入 PlanetDeedMarket 與 PlanetDeedNFT 合約地址");
 
       playerLog(log, t("copilot.deedApproving", { tokenId: deedTokenId.toString() }));
@@ -1876,7 +2049,7 @@ if (el("btnListDeed")) {
       debugLog("list-deed-error", String(err));
       playerLog(log, t("error.charterListFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnGetDeedListing")) {
@@ -1912,7 +2085,7 @@ if (el("btnGetDeedListing")) {
 }
 
 if (el("btnBuyDeed")) {
-  el("btnBuyDeed").onclick = async () => {
+  el("btnBuyDeed").onclick = () => executeTx("buyDeed", el("btnBuyDeed"), async () => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
@@ -1947,11 +2120,11 @@ if (el("btnBuyDeed")) {
       debugLog("buy-deed-error", String(err));
       playerLog(log, t("error.charterBuyFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnCancelDeed")) {
-  el("btnCancelDeed").onclick = async () => {
+  el("btnCancelDeed").onclick = () => executeTx("cancelDeed", el("btnCancelDeed"), async () => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
@@ -1970,20 +2143,21 @@ if (el("btnCancelDeed")) {
       debugLog("cancel-deed-error", String(err));
       playerLog(log, t("error.charterCancelFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 // --- 7. PaymentEscrow (S-09h: createEscrow / releaseEscrow / refundEscrow / getEscrow) ---
 if (el("btnCreateEscrow")) {
-  el("btnCreateEscrow").onclick = async () => {
+  el("btnCreateEscrow").onclick = () => executeTx("createEscrow", el("btnCreateEscrow"), async () => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
       const fuelAddr = getContract("fuel");
-      const payee = el("escrowPayee").value.trim();
-      const targetPlanetId = BigInt(el("escrowTargetPlanet").value.trim());
-      const amountFuel = parseFuel((el("escrowAmountFuel")?.value || el("escrowAmountWei")?.value || "100").trim());
-      const deadlineOffsetSec = BigInt(el("escrowDeadlineSec").value.trim());
+      const payee = el("escrowPayee")?.value?.trim() || "";
+      const targetPlanetId = parseStrictPositiveInt(el("escrowTargetPlanet")?.value, "目標星球編號");
+      const rawEscrowAmt = el("escrowAmountFuel") ? el("escrowAmountFuel").value : (el("escrowAmountWei")?.value ?? "");
+      const amountFuel = parseStrictPositiveFuel(rawEscrowAmt, "結算金額");
+      const deadlineOffsetSec = parseStrictPositiveInt(el("escrowDeadlineSec")?.value, "逾期秒數");
       if (!escrowAddr || !fuelAddr || !payee) throw new Error("請填入 PaymentEscrow、FuelToken 與收款方地址");
       if (!activeAccount) {
         const accs = await rpc("eth_accounts");
@@ -2008,7 +2182,7 @@ if (el("btnCreateEscrow")) {
       debugLog("create-escrow-error", String(err));
       playerLog(log, t("error.escrowCreateFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnGetEscrow")) {
@@ -2044,7 +2218,7 @@ if (el("btnGetEscrow")) {
 }
 
 if (el("btnReleaseEscrow")) {
-  el("btnReleaseEscrow").onclick = async () => {
+  el("btnReleaseEscrow").onclick = () => executeTx("releaseEscrow", el("btnReleaseEscrow"), async () => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
@@ -2064,11 +2238,11 @@ if (el("btnReleaseEscrow")) {
       debugLog("release-escrow-error", String(err));
       playerLog(log, t("error.escrowReleaseFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnRefundEscrow")) {
-  el("btnRefundEscrow").onclick = async () => {
+  el("btnRefundEscrow").onclick = () => executeTx("refundEscrow", el("btnRefundEscrow"), async () => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
@@ -2087,7 +2261,7 @@ if (el("btnRefundEscrow")) {
       debugLog("refund-escrow-error", String(err));
       playerLog(log, t("error.escrowRefundFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 
@@ -2264,25 +2438,10 @@ initDeploymentsConfig().catch((err) => {
 });
 
 // ==================== U-08b: Economy Main Loop + Interactive Radar Quick-Flight ====================
-const DOCKING_U08_ABI = parseAbi([
-  "function dockAtPlanet(uint256 fleetId, uint256 planetId, uint256 hoursToPrepay, uint256 maxTotalFee) external",
-  "function startDockedHarvest(uint256 fleetId, uint256 planetId) external",
-  "function claimDockedHarvest(uint256 fleetId, uint256 planetId) external returns (uint256)",
-]);
-const MAIN_POOL_U08_ABI = parseAbi([
-  "function startMining(uint256 fleetId) external",
-  "function claimTriSplitReward() external returns (uint256 fuelOut, uint256 siliconOut, uint256 carbonOut)",
-  "function stopMining() external",
-  "function abandonAndResetAccount() external",
-]);
-const LEDGER_U08_ABI = parseAbi([
-  "function getBoundBalance(address user, uint16 assetId) external view returns (uint256)",
-  "function getFleetCargo(uint256 fleetId, uint16 resourceId) external view returns (uint256)",
-  "function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external",
-]);
-const RECIPE_U08_ABI = parseAbi([
-  "function craft(uint16 recipeId, uint256 fleetId, uint256 batches, bool toFleetCargo) external returns (uint256 totalOutput, bool outputBound)",
-]);
+const DOCKING_U08_ABI = PLANET_DOCKING_ABI;
+const MAIN_POOL_U08_ABI = MAIN_PLANET_POOL_ABI;
+const LEDGER_U08_ABI = CARGO_LEDGER_ABI;
+const RECIPE_U08_ABI = RECIPE_ENGINE_ABI;
 
 let radarSelectedTarget = { x: 36, y: 52, z: 48 };
 
@@ -2476,7 +2635,7 @@ if (el("btnSyncEconomy")) {
 }
 
 if (el("btnDockMainPlanet")) {
-  el("btnDockMainPlanet").onclick = async () => {
+  el("btnDockMainPlanet").onclick = () => executeTx("dockMainPlanet", el("btnDockMainPlanet"), async () => {
     const log = el("economyLog");
     try {
       const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
@@ -2499,11 +2658,11 @@ if (el("btnDockMainPlanet")) {
       debugLog("dock-error", String(err));
       playerLog(log, t("error.dockFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnStartMainPool")) {
-  el("btnStartMainPool").onclick = async () => {
+  el("btnStartMainPool").onclick = () => executeTx("startMainPool", el("btnStartMainPool"), async () => {
     const log = el("economyLog");
     try {
       const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
@@ -2516,11 +2675,11 @@ if (el("btnStartMainPool")) {
       debugLog("start-main-pool-error", String(err));
       playerLog(log, t("error.startMainPoolFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnClaimMainPool")) {
-  el("btnClaimMainPool").onclick = async () => {
+  el("btnClaimMainPool").onclick = () => executeTx("claimMainPool", el("btnClaimMainPool"), async () => {
     const log = el("economyLog");
     try {
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "claimTriSplitReward" });
@@ -2534,11 +2693,11 @@ if (el("btnClaimMainPool")) {
       debugLog("claim-main-pool-error", String(err));
       playerLog(log, t("error.claimMainPoolFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnStopMainPool")) {
-  el("btnStopMainPool").onclick = async () => {
+  el("btnStopMainPool").onclick = () => executeTx("stopMainPool", el("btnStopMainPool"), async () => {
     const log = el("economyLog");
     try {
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "stopMining" });
@@ -2550,7 +2709,7 @@ if (el("btnStopMainPool")) {
       debugLog("stop-main-pool-error", String(err));
       playerLog(log, t("error.stopMainPoolFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 async function getUnloadableCargo(fleetId, resourceId) {
@@ -2667,12 +2826,12 @@ if (el("btnMaxRefine")) {
 }
 
 if (el("btnOneClickUnload")) {
-  el("btnOneClickUnload").onclick = async () => {
+  el("btnOneClickUnload").onclick = () => executeTx("unloadCargo", el("btnOneClickUnload"), async () => {
     const log = el("economyLog");
     try {
-      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
-      const resourceId = Number(el("unloadResourceId")?.value?.trim() || "1");
-      const amount = BigInt(el("unloadAmount")?.value?.trim() || "1");
+      const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
+      const resourceId = Number(parseStrictPositiveInt(el("unloadResourceId")?.value, "物資種類"));
+      const amount = parseStrictPositiveInt(el("unloadAmount")?.value, "卸貨數量");
       const data = encodeFunctionData({
         abi: LEDGER_U08_ABI,
         functionName: "unloadCargo",
@@ -2688,16 +2847,16 @@ if (el("btnOneClickUnload")) {
       debugLog("unload-cargo-error", String(err));
       playerLog(log, t("error.unloadFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnExecuteRefine")) {
-  el("btnExecuteRefine").onclick = async () => {
+  el("btnExecuteRefine").onclick = () => executeTx("refine", el("btnExecuteRefine"), async () => {
     const log = el("economyLog");
     try {
-      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
-      const recipeId = Number(el("recRecipeSelect")?.value || "1");
-      const batch = BigInt(el("recBatchCount")?.value?.trim() || "1");
+      const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
+      const recipeId = Number(parseStrictPositiveInt(el("recRecipeSelect")?.value, "精煉配方"));
+      const batch = parseStrictPositiveInt(el("recBatchCount")?.value, "精煉批次");
       const data = encodeFunctionData({
         abi: RECIPE_U08_ABI,
         functionName: "craft",
@@ -2713,19 +2872,19 @@ if (el("btnExecuteRefine")) {
       debugLog("refine-error", String(err));
       playerLog(log, t("error.refineFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnStartOuterHarvest")) {
-  el("btnStartOuterHarvest").onclick = async () => {
+  el("btnStartOuterHarvest").onclick = () => executeTx("startOuterHarvest", el("btnStartOuterHarvest"), async () => {
     const log = el("outerHarvestLog");
     try {
-      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
-      const planetId = BigInt(el("outerHarvestPlanetId")?.value?.trim() || "2");
+      const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
+      const planetId = parseStrictPositiveInt(el("outerHarvestPlanetId")?.value, "外星編號");
       const data = encodeFunctionData({
         abi: DOCKING_U08_ABI,
         functionName: "startDockedHarvest",
-        args: [fleetId, planetId],
+        args: [fleetId],
       });
       const txHash = await sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
@@ -2735,19 +2894,19 @@ if (el("btnStartOuterHarvest")) {
       debugLog("start-outer-harvest-error", String(err));
       playerLog(log, t("error.outerHarvestStartFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnClaimOuterHarvest")) {
-  el("btnClaimOuterHarvest").onclick = async () => {
+  el("btnClaimOuterHarvest").onclick = () => executeTx("claimOuterHarvest", el("btnClaimOuterHarvest"), async () => {
     const log = el("outerHarvestLog");
     try {
-      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
-      const planetId = BigInt(el("outerHarvestPlanetId")?.value?.trim() || "2");
+      const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
+      const planetId = parseStrictPositiveInt(el("outerHarvestPlanetId")?.value, "外星編號");
       const data = encodeFunctionData({
         abi: DOCKING_U08_ABI,
         functionName: "claimDockedHarvest",
-        args: [fleetId, planetId],
+        args: [fleetId],
       });
       const txHash = await sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
@@ -2757,33 +2916,17 @@ if (el("btnClaimOuterHarvest")) {
       debugLog("claim-outer-harvest-error", String(err));
       playerLog(log, t("error.outerHarvestClaimFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 updateQuickFlightBar();
 
 // ==================== U-08c: Industry & Markets Real DOM + Unified Disabled Reason Guards ====================
-const INFRA_VIS_U08_ABI = parseAbi([
-  "function setPlanetCoordsPublic(uint256 planetId, bool isPublic) external",
-]);
+const INFRA_VIS_U08_ABI = PLANET_INFRA_ABI;
 const SHIPYARD_U08_ABI = SHIPYARD_ABI;
-const FSM_MOTH_U08_ABI = parseAbi([
-  "function mothballFleet(uint256 fleetId) external",
-  "function unmothballFleet(uint256 fleetId) external",
-  "function abandonFleet(uint256 fleetId) external",
-]);
-const ORDERBOOK_U08_ABI = parseAbi([
-  "function nextOrderId() external view returns (uint256)",
-  "function orders(uint256 orderId) external view returns (address seller, uint256 planetId, uint16 resourceId, uint256 remainingAmount, uint256 pricePerUnitFuel, uint64 expiryBlock, uint16 snapshotSellerTaxBps, uint256 placedDay, uint256 unitWeight, bool active, bool isBoundOrder)",
-  "function fillOrder(uint256 orderId, uint256 fillAmount, uint16 maxBuyerTaxBps) external",
-  "function cancelOrder(uint256 orderId) external",
-]);
-const PLANET_MARKET_U08_ABI = parseAbi([
-  "function listPlanet(uint256 planetId, uint256 priceFuel) external returns (uint256)",
-  "function buyPlanet(uint256 listingId, uint8 minShipyardLevel) external",
-  "function cancelPlanetListing(uint256 listingId) external",
-  "function pruneListing(uint256 listingId) external",
-]);
+const FSM_MOTH_U08_ABI = FLEET_STATE_MACHINE_ABI;
+const ORDERBOOK_U08_ABI = ORDERBOOK_MARKET_ABI;
+const PLANET_MARKET_U08_ABI = PLANET_MARKET_ABI;
 
 function applyGuardToDom(btnId, reasonId, res) {
   const btn = el(btnId);
@@ -2896,7 +3039,7 @@ export function refreshAllActionGuards(overrides = {}) {
 }
 
 if (el("btnTogglePlanetPublic")) {
-  el("btnTogglePlanetPublic").onclick = async () => {
+  el("btnTogglePlanetPublic").onclick = () => executeTx("togglePlanetPublic", el("btnTogglePlanetPublic"), async () => {
     const log = el("industryLog");
     try {
       const planetId = BigInt(el("indPlanetId").value.trim());
@@ -2913,11 +3056,11 @@ if (el("btnTogglePlanetPublic")) {
       debugLog("toggle-planet-public-error", String(err));
       playerLog(log, t("error.visibilityToggleFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnBuildOrUpgradeShipyard")) {
-  el("btnBuildOrUpgradeShipyard").onclick = async () => {
+  el("btnBuildOrUpgradeShipyard").onclick = () => executeTx("buildOrUpgradeShipyard", el("btnBuildOrUpgradeShipyard"), async () => {
     const log = el("industryLog");
     try {
       const planetId = BigInt(el("indPlanetId").value.trim());
@@ -2932,11 +3075,11 @@ if (el("btnBuildOrUpgradeShipyard")) {
       debugLog("shipyard-upgrade-error", String(err));
       playerLog(log, t("error.shipyardBuildFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnShipyardBuildShip")) {
-  el("btnShipyardBuildShip").onclick = async () => {
+  el("btnShipyardBuildShip").onclick = () => executeTx("shipyardBuildShip", el("btnShipyardBuildShip"), async () => {
     const log = el("industryLog");
     try {
       const fleetId = BigInt(el("shipBuildFleetId").value.trim());
@@ -2952,11 +3095,11 @@ if (el("btnShipyardBuildShip")) {
       debugLog("shipyard-build-error", String(err));
       playerLog(log, t("error.shipBuildFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnDismantleShip")) {
-  el("btnDismantleShip").onclick = async () => {
+  el("btnDismantleShip").onclick = () => executeTx("dismantleShip", el("btnDismantleShip"), async () => {
     const log = el("industryLog");
     try {
       const fleetId = BigInt(el("dismantleFleetId").value.trim());
@@ -2973,11 +3116,11 @@ if (el("btnDismantleShip")) {
       debugLog("dismantle-ship-error", String(err));
       playerLog(log, t("error.dismantleFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnMothballFleet")) {
-  el("btnMothballFleet").onclick = async () => {
+  el("btnMothballFleet").onclick = () => executeTx("mothballFleet", el("btnMothballFleet"), async () => {
     const log = el("industryLog");
     try {
       const fleetId = BigInt(el("mothballFleetId").value.trim());
@@ -2990,11 +3133,11 @@ if (el("btnMothballFleet")) {
       debugLog("mothball-fleet-error", String(err));
       playerLog(log, t("error.mothballFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnUnmothballFleet")) {
-  el("btnUnmothballFleet").onclick = async () => {
+  el("btnUnmothballFleet").onclick = () => executeTx("unmothballFleet", el("btnUnmothballFleet"), async () => {
     const log = el("industryLog");
     try {
       const fleetId = BigInt(el("mothballFleetId").value.trim());
@@ -3007,7 +3150,7 @@ if (el("btnUnmothballFleet")) {
       debugLog("unmothball-fleet-error", String(err));
       playerLog(log, t("error.unmothballFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 // S-19: High-risk confirmation modal for abandonFleet & abandonAndResetAccount
@@ -3045,7 +3188,7 @@ if (el("btnOpenAbandonModal")) el("btnOpenAbandonModal").onclick = () => openAba
 if (el("btnOpenResetModal")) el("btnOpenResetModal").onclick = () => openAbandonModal("resetAccount");
 if (el("btnCancelAbandonAction")) el("btnCancelAbandonAction").onclick = closeAbandonModal;
 if (el("btnConfirmAbandonAction")) {
-  el("btnConfirmAbandonAction").onclick = async () => {
+  el("btnConfirmAbandonAction").onclick = () => executeTx("confirmAbandon", el("btnConfirmAbandonAction"), async () => {
     const mode = pendingAbandonAction;
     closeAbandonModal();
     const log = el("industryLog");
@@ -3077,7 +3220,7 @@ if (el("btnConfirmAbandonAction")) {
         playerLog(log, t("error.accountResetFailed", { reason: translateContractError(err) }));
       }
     }
-  };
+  });
 }
 
 // S-19: Live Orderbook + Tax & Net Proceeds Preview + fillOrder approve check
@@ -3215,13 +3358,13 @@ if (el("btnRefreshOrderbook")) {
 }
 
 if (el("btnFillOrder")) {
-  el("btnFillOrder").onclick = async () => {
+  el("btnFillOrder").onclick = () => executeTx("fillOrder", el("btnFillOrder"), async () => {
     const log = el("marketLog");
     try {
       const marketAddr = getContract("market");
       const fuelAddr = getContract("fuel");
-      const orderId = BigInt(el("orderFillId").value.trim());
-      const fillAmt = BigInt(el("orderFillAmount").value.trim());
+      const orderId = parseStrictPositiveInt(el("orderFillId")?.value, "掛單編號");
+      const fillAmt = parseStrictPositiveInt(el("orderFillAmount")?.value, "吃單數量");
       if (!activeAccount) {
         const accs = await rpc("eth_accounts");
         activeAccount = accs[0];
@@ -3248,14 +3391,14 @@ if (el("btnFillOrder")) {
       debugLog("fill-order-error", String(err));
       playerLog(log, t("error.orderFillFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnCancelOrder")) {
-  el("btnCancelOrder").onclick = async () => {
+  el("btnCancelOrder").onclick = () => executeTx("cancelOrder", el("btnCancelOrder"), async () => {
     const log = el("marketLog");
     try {
-      const orderId = BigInt(el("orderFillId").value.trim());
+      const orderId = parseStrictPositiveInt(el("orderFillId")?.value, "掛單編號");
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "cancelOrder", args: [orderId] });
       const txHash = await sendTx(getContract("market"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
@@ -3265,16 +3408,16 @@ if (el("btnCancelOrder")) {
       debugLog("cancel-order-error", String(err));
       playerLog(log, t("error.orderCancelFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnListShip")) {
-  el("btnListShip").onclick = async () => {
+  el("btnListShip").onclick = () => executeTx("listShip", el("btnListShip"), async () => {
     const log = el("shipMarketLog");
     try {
-      const fleetId = BigInt(el("shipListFleetId").value.trim());
-      const unitId = BigInt(el("shipListUnitId").value.trim());
-      const priceWei = parseFuel(el("shipListPriceFuel").value.trim());
+      const fleetId = parseStrictPositiveInt(el("shipListFleetId")?.value, "艦隊編號");
+      const unitId = parseStrictNonNegativeInt(el("shipListUnitId")?.value, "艦船索引");
+      const priceWei = parseStrictPositiveFuel(el("shipListPriceFuel")?.value, "船艦售價");
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShipForSale", args: [fleetId, unitId, priceWei] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
@@ -3284,32 +3427,33 @@ if (el("btnListShip")) {
       debugLog("list-ship-error", String(err));
       playerLog(log, t("error.shipListFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnBuyShip")) {
-  el("btnBuyShip").onclick = async () => {
+  el("btnBuyShip").onclick = () => executeTx("buyShip", el("btnBuyShip"), async () => {
     const log = el("shipMarketLog");
     try {
-      const listingId = BigInt(el("shipMarketListingId").value.trim());
-      const buyerFleetId = BigInt(el("shipBuyTargetFleetId").value.trim());
-      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buyShip", args: [listingId, buyerFleetId] });
+      const listingId = parseStrictPositiveInt(el("shipMarketListingId")?.value, "船艦掛單編號");
+      const buyerFleetId = parseStrictPositiveInt(el("shipBuyTargetFleetId")?.value, "接收艦隊編號");
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buyListedShip", args: [listingId, buyerFleetId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("buy-ship", { listingId: listingId.toString(), buyerFleetId: buyerFleetId.toString(), txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.shipBought", { listingId: listingId.toString(), fleetId: buyerFleetId.toString() }));
     } catch (err) {
       debugLog("buy-ship-error", String(err));
       playerLog(log, t("error.shipBuyFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnCancelShipListing")) {
-  el("btnCancelShipListing").onclick = async () => {
+  el("btnCancelShipListing").onclick = () => executeTx("cancelShipListing", el("btnCancelShipListing"), async () => {
     const log = el("shipMarketLog");
     try {
-      const listingId = BigInt(el("shipMarketListingId").value.trim());
+      const listingId = parseStrictPositiveInt(el("shipMarketListingId")?.value, "船艦掛單編號");
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "cancelShipListing", args: [listingId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
@@ -3319,15 +3463,15 @@ if (el("btnCancelShipListing")) {
       debugLog("cancel-ship-listing-error", String(err));
       playerLog(log, t("error.shipCancelFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnListPlanet")) {
-  el("btnListPlanet").onclick = async () => {
+  el("btnListPlanet").onclick = () => executeTx("listPlanet", el("btnListPlanet"), async () => {
     const log = el("planetMarketLog");
     try {
-      const planetId = BigInt(el("pmPlanetId").value.trim());
-      const priceWei = parseFuel(el("pmPriceFuel").value.trim());
+      const planetId = parseStrictPositiveInt(el("pmPlanetId")?.value, "星球編號");
+      const priceWei = parseStrictPositiveFuel(el("pmPriceFuel")?.value, "星球售價");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "listPlanet", args: [planetId, priceWei] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
@@ -3337,15 +3481,15 @@ if (el("btnListPlanet")) {
       debugLog("list-planet-error", String(err));
       playerLog(log, t("error.planetListFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnBuyPlanet")) {
-  el("btnBuyPlanet").onclick = async () => {
+  el("btnBuyPlanet").onclick = () => executeTx("buyPlanet", el("btnBuyPlanet"), async () => {
     const log = el("planetMarketLog");
     try {
-      const listingId = BigInt(el("pmListingId").value.trim());
-      const minLevel = Number(el("pmMinShipyardLevel").value.trim() || "0");
+      const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
+      const minLevel = Number(parseStrictNonNegativeInt(el("pmMinShipyardLevel")?.value, "最低船廠等級"));
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "buyPlanet", args: [listingId, minLevel] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
@@ -3355,14 +3499,14 @@ if (el("btnBuyPlanet")) {
       debugLog("buy-planet-error", String(err));
       playerLog(log, t("error.planetBuyFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnCancelPlanetListing")) {
-  el("btnCancelPlanetListing").onclick = async () => {
+  el("btnCancelPlanetListing").onclick = () => executeTx("cancelPlanetListing", el("btnCancelPlanetListing"), async () => {
     const log = el("planetMarketLog");
     try {
-      const listingId = BigInt(el("pmListingId").value.trim());
+      const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "cancelPlanetListing", args: [listingId] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
@@ -3372,14 +3516,14 @@ if (el("btnCancelPlanetListing")) {
       debugLog("cancel-planet-listing-error", String(err));
       playerLog(log, t("error.planetCancelFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 if (el("btnPrunePlanetListing")) {
-  el("btnPrunePlanetListing").onclick = async () => {
+  el("btnPrunePlanetListing").onclick = () => executeTx("prunePlanetListing", el("btnPrunePlanetListing"), async () => {
     const log = el("planetMarketLog");
     try {
-      const listingId = BigInt(el("pmListingId").value.trim());
+      const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "pruneListing", args: [listingId] });
       const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
@@ -3389,7 +3533,7 @@ if (el("btnPrunePlanetListing")) {
       debugLog("prune-planet-listing-error", String(err));
       playerLog(log, t("error.planetPruneFailed", { reason: translateContractError(err) }));
     }
-  };
+  });
 }
 
 ["indTargetPublic", "shipyardTargetTier", "orderAmount", "orderFillAmount", "shipListPriceFuel", "pmPlanetId", "pmPriceFuel", "pmMinShipyardLevel"].forEach((id) => {

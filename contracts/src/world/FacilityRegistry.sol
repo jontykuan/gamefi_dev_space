@@ -40,6 +40,7 @@ contract FacilityRegistry is Ownable {
     uint256 public constant DEMOLISH_FUEL_COST = 20e18;
     uint256 public constant DEFAULT_BUILD_COOLDOWN = 1 hours;
     uint256 public constant DEFAULT_BASE_RATE_PER_HOUR = 10;
+    uint8 public constant MAX_EFFECTIVE_SCALE = 3;
     uint256 public constant BLOCKS_PER_HOUR = 1_800; // 2s/block
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint256 public constant DEFAULT_VEIN_REGEN_BPS = 1_500; // 15% of extraction rate
@@ -134,6 +135,8 @@ contract FacilityRegistry is Ownable {
     mapping(uint256 => uint64) public maintenancePaidUntil;
     mapping(uint256 => uint256) public savedPendingOutput;
     bool public claimMaintenanceFeeEnabled = true;
+    // S-22: Zero-cost or bound-built extractors strictly credit boundBalance (never tradable ERC-1155)
+    mapping(uint256 => bool) public isExtractorBound;
 
     error InvalidFacilityType(uint8 facilityType);
     error InvalidExtractorLevel(uint8 level);
@@ -481,7 +484,7 @@ contract FacilityRegistry is Ownable {
             ? 5
             : (address(gameConfig) != address(0) ? gameConfig.getConfig().extractorBaseRatePerHour : DEFAULT_BASE_RATE_PER_HOUR);
         (,,, uint8 maxScale) = planets.planetData(planetId);
-        uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
+        uint256 scale = maxScale == 0 ? 1 : (maxScale > MAX_EFFECTIVE_SCALE ? MAX_EFFECTIVE_SCALE : uint256(maxScale));
         return baseRate * scale;
     }
 
@@ -572,10 +575,15 @@ contract FacilityRegistry is Ownable {
             revert ExtractSlotsFull(planetId, curExtract, extractCap);
         }
 
-        ExtractorBuildCost memory cost = getExtractorBuildCost(facilityType, level);
-        _burnFuelBoundFirst(msg.sender, cost.fuelCost);
-        _burnResourceBoundFirst(msg.sender, RES_HEX_STEEL, cost.hexSteelCost);
-        _burnResourceBoundFirst(msg.sender, RES_CRYSTAL, cost.crystalCost);
+        if (maxScale > MAX_EFFECTIVE_SCALE) maxScale = MAX_EFFECTIVE_SCALE;
+        bool boundOutput;
+        {
+            ExtractorBuildCost memory cost = getExtractorBuildCost(facilityType, level);
+            bool usedBound = _burnFuelBoundFirst(msg.sender, cost.fuelCost);
+            if (_burnResourceBoundFirst(msg.sender, RES_HEX_STEEL, cost.hexSteelCost)) usedBound = true;
+            if (_burnResourceBoundFirst(msg.sender, RES_CRYSTAL, cost.crystalCost)) usedBound = true;
+            boundOutput = usedBound || (cost.fuelCost == 0 && cost.hexSteelCost == 0 && cost.crystalCost == 0);
+        }
 
         uint256 explicitRate = facilityLevelRates[facilityType][level];
         uint256 ratePerHour;
@@ -585,8 +593,7 @@ contract FacilityRegistry is Ownable {
             uint256 baseRate = address(gameConfig) != address(0)
                 ? gameConfig.getConfig().extractorBaseRatePerHour
                 : def.baseRatePerHour;
-            uint256 scale = maxScale == 0 ? 1 : uint256(maxScale);
-            ratePerHour = baseRate * uint256(level) * scale;
+            ratePerHour = baseRate * uint256(level);
         }
 
         uint64 nowTs = uint64(block.timestamp);
@@ -603,6 +610,7 @@ contract FacilityRegistry is Ownable {
             active: true
         });
         _planetInstanceIds[planetId].push(instanceId);
+        isExtractorBound[instanceId] = boundOutput;
         maintenancePaidUntil[instanceId] = uint64(uint256(nowTs) + MAINT_PERIOD);
         activeExtractCount[planetId] = curExtract + 1;
         lastBuildAt[planetId] = nowTs;
@@ -755,7 +763,9 @@ contract FacilityRegistry is Ownable {
             veinRemaining[inst.planetId][inst.resourceId] = rem - actualYield;
         veinCumulativeExtracted[inst.planetId][inst.resourceId] += actualYield;
             settledAccountBalance[recipient][inst.resourceId] += actualYield;
-            if (address(resourceTokens) != address(0)) {
+            if (isExtractorBound[inst.instanceId] && address(cargoLedger) != address(0)) {
+                cargoLedger.creditBound(recipient, inst.resourceId, actualYield);
+            } else if (address(resourceTokens) != address(0)) {
                 resourceTokens.mint(recipient, uint256(inst.resourceId), actualYield);
             }
         }
@@ -792,21 +802,25 @@ contract FacilityRegistry is Ownable {
         return false;
     }
 
-    function _burnFuelBoundFirst(address user, uint256 amount) internal {
-        if (amount == 0) return;
+    function _burnFuelBoundFirst(address user, uint256 amount) internal returns (bool usedBound) {
+        if (amount == 0) return false;
         if (address(cargoLedger) != address(0)) {
-            cargoLedger.consumeAssetBoundFirst(user, 0, amount);
+            (uint256 b,) = cargoLedger.consumeAssetBoundFirst(user, 0, amount);
+            return b > 0;
         } else {
             fuelToken.burnFrom(user, amount);
+            return false;
         }
     }
 
-    function _burnResourceBoundFirst(address user, uint16 resourceId, uint256 amount) internal {
-        if (amount == 0) return;
+    function _burnResourceBoundFirst(address user, uint16 resourceId, uint256 amount) internal returns (bool usedBound) {
+        if (amount == 0) return false;
         if (address(cargoLedger) != address(0)) {
-            cargoLedger.consumeAssetBoundFirst(user, resourceId, amount);
+            (uint256 b,) = cargoLedger.consumeAssetBoundFirst(user, resourceId, amount);
+            return b > 0;
         } else {
             resourceTokens.burn(user, uint256(resourceId), amount);
+            return false;
         }
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * sync-abis.mjs — T1 / S-20 ABI Codegen from Forge Artifacts (forbids hand-typed ABIs).
+ * sync-abis.mjs — T1 / S-20 / U-10 ABI Codegen from Forge Artifacts (forbids hand-typed ABIs).
  * Reads contracts/out/<Contract>.sol/<Contract>.json and writes client/src/generated/abis.js.
  */
 import fs from "node:fs";
@@ -18,6 +18,21 @@ const CONTRACTS = [
   { exportName: "FLEET_ROSTER_ABI", solFile: "FleetRoster.sol", contractName: "FleetRoster" },
   { exportName: "RECIPE_ENGINE_ABI", solFile: "RecipeEngine.sol", contractName: "RecipeEngine" },
   { exportName: "CARGO_LEDGER_ABI", solFile: "CargoLedger.sol", contractName: "CargoLedger" },
+  { exportName: "ORDERBOOK_MARKET_ABI", solFile: "OrderbookMarket.sol", contractName: "OrderbookMarket" },
+  { exportName: "PLANET_MARKET_ABI", solFile: "PlanetMarket.sol", contractName: "PlanetMarket" },
+  { exportName: "PLANET_DEED_MARKET_ABI", solFile: "PlanetDeedMarket.sol", contractName: "PlanetDeedMarket" },
+  { exportName: "PLANET_DEED_NFT_ABI", solFile: "PlanetDeedNFT.sol", contractName: "PlanetDeedNFT" },
+  { exportName: "PAYMENT_ESCROW_ABI", solFile: "PaymentEscrow.sol", contractName: "PaymentEscrow" },
+  { exportName: "PLANET_DOCKING_ABI", solFile: "PlanetDocking.sol", contractName: "PlanetDocking" },
+  { exportName: "MAIN_PLANET_POOL_ABI", solFile: "MainPlanetPool.sol", contractName: "MainPlanetPool" },
+  { exportName: "FLEET_STATE_MACHINE_ABI", solFile: "FleetStateMachine.sol", contractName: "FleetStateMachine" },
+  { exportName: "PLANET_INFRA_ABI", solFile: "PlanetInfra.sol", contractName: "PlanetInfra" },
+  { exportName: "PLANET_NFT_ABI", solFile: "PlanetNFT.sol", contractName: "PlanetNFT" },
+  { exportName: "FUEL_TOKEN_ABI", solFile: "FuelToken.sol", contractName: "FuelToken" },
+  { exportName: "GRAVITY_WAVE_RADAR_ABI", solFile: "GravityWaveRadar.sol", contractName: "GravityWaveRadar" },
+  { exportName: "PIONEER_SHIP_NFT_ABI", solFile: "PioneerShipNFT.sol", contractName: "PioneerShipNFT" },
+  { exportName: "POSEIDON2_COORD_HASHER_ABI", solFile: "Poseidon2CoordHasher.sol", contractName: "Poseidon2CoordHasher" },
+  { exportName: "GAME_LENS_ABI", solFile: "GameLens.sol", contractName: "GameLens" },
 ];
 
 fs.mkdirSync(path.dirname(targetFile), { recursive: true });

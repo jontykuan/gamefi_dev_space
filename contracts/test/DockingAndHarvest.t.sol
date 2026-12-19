@@ -122,9 +122,9 @@ contract DockingAndHarvestTest is Test {
         // Alice claims planet infra auto-output -> credited to Alice's address, NOT any fleet cargo
         vm.prank(alice);
         uint256 infraAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(infraAmt, 60);
-        assertEq(extractor.getInfraAccountBalance(alice, 3), 60);
-        assertEq(tokens.balanceOf(alice, 3), 60);
+        assertEq(infraAmt, 30);
+        assertEq(extractor.getInfraAccountBalance(alice, 3), 30);
+        assertEq(tokens.balanceOf(alice, 3), 30);
     }
 
     /// @notice Strict permission isolation across fleet owner, planet owner/renter, and stranger.
@@ -173,8 +173,8 @@ contract DockingAndHarvestTest is Test {
         planets.setUser(planetId, bob, uint64(block.timestamp + 1 days));
         vm.prank(bob);
         uint256 renterAmt = extractor.claimInfraToAddress(planetId);
-        assertEq(renterAmt, 20);
-        assertEq(tokens.balanceOf(bob, 3), 20);
+        assertEq(renterAmt, 10);
+        assertEq(tokens.balanceOf(bob, 3), 10);
     }
 
     /// @notice Comm-radius only (same sector, not physically docked) cannot load/unload cargo or start harvest.
