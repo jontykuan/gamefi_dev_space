@@ -130,7 +130,7 @@ const EXPLORATION_ABI = parseAbi([
   "function exploreChunk(uint256 fleetId, int32 x, int32 y, int32 z, bytes32 salt) external returns (bytes32 chunkId, uint32 zoneId)",
   "function finalizeExplore(bytes32 chunkId, bytes calldata beaconProof) external returns (bool spawned, uint256 planetId)",
   "function computeChunkId(int32 x, int32 y, int32 z) external pure returns (bytes32)",
-  "function commits(bytes32 chunkId) external view returns (address explorer, uint256 fleetId, uint32 zoneId, uint64 targetRound, bool finalized)",
+  "function commits(bytes32 chunkId) external view returns (address explorer, uint256 fleetId, uint32 zoneId, uint32 sectorId, uint64 targetRound, bytes32 coordHash, bool finalized)",
   "event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound)",
   "event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId)",
 ]);
@@ -146,6 +146,7 @@ const INFRA_ABI = parseAbi([
   "function dailyQuotaLimit(uint8 level) external pure returns (uint256)",
   "function dailyQuotaUsed(uint256 planetId, uint256 day, address user) external view returns (uint256)",
   "function setInfraLevel(uint256 planetId, uint8 level) external",
+  "function planetTaxBps(uint256 planetId) external view returns (uint16)",
 ]);
 
 const PLANETS_ABI = parseAbi([
@@ -212,6 +213,26 @@ const ERROR_TRANSLATIONS = [
   { sig: "CargoTransferForbiddenInMainSector(uint32)", msg: "寂靜港星域禁止艦隊間直接貨艙轉帳。" },
   { sig: "CentrifugeFacilityRequired(uint256)", msg: "REC-04 原液轉 FUEL 限於建有中子離心廠的星球執行。" },
   { sig: "HarvestShipSlotsFull(uint256,uint256,uint256,uint256)", msg: "該星球艦數採集槽已滿，無法新增採集艦隊。" },
+  { sig: "ActiveFleetsStillExist()", msg: "尚有存活艦隊，請先放棄所有艦隊後再執行帳號保底重置。" },
+  { sig: "UnauthorizedOnboardingReset()", msg: "無權執行帳號重置，請由主池棄船流程觸發。" },
+  { sig: "CannotTransferBoundFirstPurchaseShip(uint256)", msg: "此船艦動用過配給資源建造或為首購配給船，禁止移轉給他人或拆隊轉出。" },
+  { sig: "FirstPurchaseShipNonTransferable(uint256)", msg: "此船艦屬配給建造或首購綁定船，禁止上架至船艦市場販售，拆船回收將全數退回配給帳本。" },
+  { sig: "BoundAssetForbiddenForOrder(address,uint16)", msg: "配給物資僅限自用，禁止於此星球掛單出售。" },
+  { sig: "BoundAssetForbiddenForPayment(address,uint16)", msg: "配給 FUEL 僅限自用（造船、精煉、探索、停泊費與維護費），禁止用於市場吃單付款。" },
+  { sig: "OrderAmountBelowMin(uint256,uint256)", msg: "掛單或吃單數量低於最小成交門檻（至少 5 單位），請提高數量後重試。" },
+  { sig: "OrderInactiveOrExpired(uint256)", msg: "此掛單已成交、撤銷或超過有效區塊期限，請重新整理掛單簿。" },
+  { sig: "MainPlanetTradeDisabled()", msg: "寂靜港目前未開放配給物資掛單，請直接自用精煉或造船。" },
+  { sig: "PartyNotDockedAtMainPlanet(address,uint256)", msg: "買賣雙方艦隊皆須停泊於寂靜港才可於此交易。" },
+  { sig: "PlanetNotPublic(uint256)", msg: "目標星球目前為隱藏星球，尚未開放外部停泊或市場交易。" },
+  { sig: "InsufficientFleetCargo(uint256,uint16,uint256,uint256)", msg: "艦隊貨艙內指定物資不足，請先領取主池產出或調低卸貨數量。" },
+  { sig: "InsufficientBoundBalance(address,uint16,uint256,uint256)", msg: "配給餘額不足，請先停泊寂靜港領取主池產出或補充可交易餘額。" },
+  { sig: "FleetMustBeDocked(uint256)", msg: "艦隊必須先停泊於星球才可執行此操作。" },
+  { sig: "FleetNotDocked(uint256)", msg: "艦隊目前未停泊，請先執行停泊寂靜港或公開星球。" },
+  { sig: "FleetNotDockedAtMainPlanet(uint256,uint256)", msg: "此操作僅限艦隊停泊於寂靜港時執行。" },
+  { sig: "FleetNotDerelict(uint256)", msg: "該艦隊目前並非廢棄飛船狀態。" },
+  { sig: "NoActiveMiningSession(address)", msg: "目前尚未啟動寂靜港主池採集，請先點擊「開始主池採礦」。" },
+  { sig: "ShipUnitListedForSale(uint256)", msg: "該艦船正於船艦市場掛單中，請先撤單後再操作。" },
+  { sig: "InvalidHullModel(uint16)", msg: "無效的船體型號編號，請從下拉選單重新選擇。" },
 ];
 
 export function translateContractError(err) {
@@ -353,8 +374,18 @@ async function syncBridgeHudFromChain() {
         encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fid] })
       );
       const info = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: infoRaw });
-      updates.fleetId = `#${fid}`;
-      updates.dockStatus = describeDockStatusFromFleetInfo(info);
+      const isOwnedByMe = Boolean(
+        info?.owner &&
+        activeAccount &&
+        String(info.owner).toLowerCase() === String(activeAccount).toLowerCase()
+      );
+      if (isOwnedByMe) {
+        updates.fleetId = `#${fid}`;
+        updates.dockStatus = describeDockStatusFromFleetInfo(info);
+      } else {
+        updates.fleetId = t("ui.hud.noOwnedFleet");
+        updates.dockStatus = t("ui.hud.notOwnedFleet");
+      }
     }
   } catch {}
   updateBridgeHud(updates);
@@ -527,7 +558,69 @@ async function getLatestBlock() {
   };
 }
 
+function updateChainMismatchBanner(walletChainId) {
+  const banner = el("chainMismatchBanner");
+  const textEl = el("chainMismatchText");
+  const targetChainId = Number(activeDeployment?.chainId || 0);
+  if (!banner || !targetChainId || !walletChainId) return;
+  if (Number(walletChainId) !== targetChainId) {
+    banner.style.display = "flex";
+    if (textEl) {
+      textEl.textContent = t("error.chainMismatch", {
+        walletChainId: Number(walletChainId),
+        targetName: activeDeployment?.name || "目標鏈",
+        targetChainId,
+      });
+    }
+  } else {
+    banner.style.display = "none";
+  }
+}
+
+async function ensureWalletChainMatchesDeployment() {
+  const targetChainId = Number(activeDeployment?.chainId || 0);
+  if (!targetChainId) return;
+  let chainHex = null;
+  if (window.ethereum) {
+    chainHex = await window.ethereum.request({ method: "eth_chainId" });
+  } else {
+    chainHex = await rpc("eth_chainId");
+  }
+  const walletChainId = parseInt(chainHex, 16);
+  activeChainId = walletChainId;
+  updateChainMismatchBanner(walletChainId);
+  if (walletChainId !== targetChainId) {
+    throw new Error(
+      t("error.chainMismatch", {
+        walletChainId,
+        targetName: activeDeployment?.name || "目標鏈",
+        targetChainId,
+      })
+    );
+  }
+}
+
+if (el("btnSwitchTargetChain")) {
+  el("btnSwitchTargetChain").onclick = async () => {
+    try {
+      const targetChainId = Number(activeDeployment?.chainId || 0);
+      if (!window.ethereum || !targetChainId) return;
+      await window.ethereum.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: `0x${targetChainId.toString(16)}` }],
+      });
+      activeChainId = targetChainId;
+      updateChainMismatchBanner(targetChainId);
+      playerLog("connLog", t("copilot.chainSwitched", { network: activeDeployment.name, chainId: targetChainId }));
+    } catch (err) {
+      debugLog("chain-switch-error", String(err));
+      playerLog("connLog", t("error.chainSwitchFailed", { reason: translateContractError(err) }));
+    }
+  };
+}
+
 async function sendTx(to, data, gasLimit = "0x186a00") {
+  await ensureWalletChainMatchesDeployment();
   if (window.ethereum) {
     const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
     activeAccount = accounts[0];
@@ -541,7 +634,7 @@ async function sendTx(to, data, gasLimit = "0x186a00") {
     activeAccount = accs[0];
   }
   if (!activeAccount) {
-    throw new Error("無可用簽名帳戶（請連接 MetaMask 或使用已解鎖帳戶的本地 RPC）");
+    throw new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
   }
   return rpc("eth_sendTransaction", [{ from: activeAccount, to, data, gas: gasLimit }]);
 }
@@ -681,9 +774,24 @@ el("btnConnect").onclick = async () => {
     }
     activeChainId = parseInt(chainHex, 16);
     if (deploymentsManifest && activeChainId) {
-      activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
-      if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
-      renderDeploymentsTable();
+      const matched = Object.values(deploymentsManifest.networks || {}).find(
+        (n) => Number(n.chainId) === Number(activeChainId)
+      );
+      if (matched) {
+        activeDeployment = selectNetworkDeployment(deploymentsManifest, activeChainId);
+        if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
+        renderDeploymentsTable();
+      }
+      updateChainMismatchBanner(activeChainId);
+      if (activeDeployment && Number(activeDeployment.chainId) !== Number(activeChainId)) {
+        const msg = t("error.chainMismatch", {
+          walletChainId: activeChainId,
+          targetName: activeDeployment.name,
+          targetChainId: activeDeployment.chainId,
+        });
+        playerLog("connLog", msg);
+        return;
+      }
     }
     const blockNum = await rpc("eth_blockNumber");
     if (el("walletStatusBadge")) {
@@ -698,6 +806,7 @@ el("btnConnect").onclick = async () => {
     refreshSaltBackupUi();
     refreshTutorialProgress().catch(() => {});
     syncBridgeHudFromChain().catch(() => {});
+    refreshAllActionGuards();
     startSrsPreload();
   } catch (err) {
     debugLog("connect-error", String(err));
@@ -956,7 +1065,7 @@ el("btnExplore").onclick = async () => {
         encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [chunkId] })
       );
       const commit = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commits", data: commitRaw });
-      targetRound = commit[3];
+      targetRound = commit[4];
     }
 
     debugLog("explore-submitted", { txHash: exploreTxHash, chunkId, targetRound: targetRound.toString() });
@@ -1089,22 +1198,25 @@ async function checkPlanetInfra() {
       btnOrder.disabled = false;
     }
 
-    log.textContent = JSON.stringify(
-      {
-        planetId: planetId.toString(),
-        planetOwner,
-        isPlanetOwner: Boolean(isOwner),
-        infraLevel: level,
-        dailyQuotaLimit: limit.toString(),
-        dailyQuotaUsedToday: used.toString(),
-      },
-      null,
-      2
-    );
+    debugLog("check-infra", {
+      planetId: planetId.toString(),
+      planetOwner,
+      isPlanetOwner: Boolean(isOwner),
+      infraLevel: level,
+      dailyQuotaLimit: limit.toString(),
+      dailyQuotaUsedToday: used.toString(),
+    });
+    playerLog(log, t("copilot.infraChecked", {
+      planetId: planetId.toString(),
+      level,
+      used: used.toString(),
+      limit: limit.toString(),
+    }));
   } catch (err) {
     guide.style.display = "none";
     btnUpgrade.style.display = "none";
-    log.textContent = "檢查星球基建失敗: " + translateContractError(err);
+    debugLog("check-infra-error", String(err));
+    playerLog(log, t("error.infraCheckFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1122,10 +1234,12 @@ el("btnUpgradeInfra").onclick = async () => {
     });
     const txHash = await sendTx(infraAddr, data, "0x30d40");
     const receipt = await waitForReceipt(txHash);
-    log.textContent = `星球 #${planetId} 升級 Lv.1 交易已確認 (tx=${txHash}, status=${receipt.status})`;
+    debugLog("upgrade-infra", { planetId: planetId.toString(), txHash, status: receipt.status });
+    playerLog(log, t("copilot.infraUpgraded", { planetId: planetId.toString() }));
     await checkPlanetInfra();
   } catch (err) {
-    log.textContent = "升級星球基建失敗: " + translateContractError(err);
+    debugLog("upgrade-infra-error", String(err));
+    playerLog(log, t("error.infraUpgradeFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1156,17 +1270,17 @@ el("btnPlaceOrder").onclick = async () => {
     });
     const txHash = await sendTx(marketAddr, data, "0x927c0");
     const receipt = await waitForReceipt(txHash);
-    log.textContent = JSON.stringify(
-      {
-        txHash,
-        status: receipt.status,
-        gasUsed: parseInt(receipt.gasUsed, 16),
-      },
-      null,
-      2
-    );
+    debugLog("place-order", { txHash, status: receipt.status, gasUsed: parseInt(receipt.gasUsed, 16) });
+    playerLog(log, t("copilot.orderPlaced", {
+      planetId: planetId.toString(),
+      resourceName: formatResourceName(resourceId),
+      amount: amount.toString(),
+      price: formatFuel(pricePerUnitFuel),
+    }));
+    syncBridgeHudFromChain().catch(() => {});
   } catch (err) {
-    log.textContent = "市場掛單失敗: " + translateContractError(err);
+    debugLog("place-order-error", String(err));
+    playerLog(log, t("error.orderPlaceFailed", { reason: translateContractError(err) }));
   }
 };
 
@@ -1621,7 +1735,8 @@ async function queryLensDeedValuation() {
     const dv = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getDeedValuation", data: raw });
     log.textContent = formatDeedValuation(dv);
   } catch (err) {
-    log.textContent = "查詢星球開發特許狀估值失敗: " + translateContractError(err);
+    debugLog("lens-deed-val-error", String(err));
+    playerLog(log, t("error.deedValFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1638,7 +1753,8 @@ async function queryLensPendingYields() {
     const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getPendingYieldEstimates", data: raw });
     log.textContent = formatPendingYieldEstimates(items);
   } catch (err) {
-    log.textContent = "查詢待領產出與懸停油耗失敗: " + translateContractError(err);
+    debugLog("lens-yield-error", String(err));
+    playerLog(log, t("error.yieldCheckFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1655,7 +1771,8 @@ async function queryLensMaintenance() {
     const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getFacilityMaintenanceViews", data: raw });
     log.textContent = formatFacilityMaintenanceViews(items);
   } catch (err) {
-    log.textContent = "查詢設施維護狀態失敗: " + translateContractError(err);
+    debugLog("lens-maint-error", String(err));
+    playerLog(log, t("error.maintCheckFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1672,7 +1789,8 @@ async function queryLensDurability() {
     const items = decodeFunctionResult({ abi: GAME_LENS_S09_ABI, functionName: "getFleetDurabilityOverviews", data: raw });
     log.textContent = formatFleetDurabilityOverviews(items);
   } catch (err) {
-    log.textContent = "查詢艦隊耐久失敗: " + translateContractError(err);
+    debugLog("lens-durability-error", String(err));
+    playerLog(log, t("error.durabilityCheckFailed", { reason: translateContractError(err) }));
   }
 }
 
@@ -1707,10 +1825,12 @@ if (el("btnSettleHover")) {
       });
       const txHash = await sendTx(fsmAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
-      log.textContent = `艦隊 #${targetFleet} 懸停油耗結算已上鏈 (tx=${txHash}, status=${receipt.status})，正在重新同步...`;
+      debugLog("settle-hover", { fleetId: targetFleet.toString(), txHash, status: receipt.status });
+      playerLog(log, t("copilot.hoverSettled", { fleetId: targetFleet.toString() }));
       await queryLensPendingYields();
     } catch (err) {
-      log.textContent = "結算懸停油耗失敗: " + translateContractError(err);
+      debugLog("settle-hover-error", String(err));
+      playerLog(log, t("error.hoverSettleFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1726,7 +1846,7 @@ if (el("btnListDeed")) {
       const priceFuel = parseFuel((el("deedPriceFuel")?.value || el("deedPriceWei")?.value || "1000").trim());
       if (!deedMarketAddr || !deedNftAddr) throw new Error("請先填入 PlanetDeedMarket 與 PlanetDeedNFT 合約地址");
 
-      log.textContent = `正在核准 PlanetDeedNFT #${deedTokenId} 給二級市場...`;
+      playerLog(log, t("copilot.deedApproving", { tokenId: deedTokenId.toString() }));
       const approveData = encodeFunctionData({
         abi: DEED_NFT_ABI,
         functionName: "approve",
@@ -1736,7 +1856,7 @@ if (el("btnListDeed")) {
       const appRec = await waitForReceipt(appTx);
       if (appRec.status !== "0x1") throw new Error("星球開發特許狀授權失敗");
 
-      log.textContent = `正在送出 listDeed (deedTokenId=${deedTokenId}, price=${formatFuelWei(priceFuel)})...`;
+      playerLog(log, t("copilot.deedListingSubmitting", { tokenId: deedTokenId.toString(), price: formatFuelWei(priceFuel) }));
       const listData = encodeFunctionData({
         abi: DEED_MARKET_ABI,
         functionName: "listDeed",
@@ -1779,7 +1899,8 @@ if (el("btnGetDeedListing")) {
         2
       );
     } catch (err) {
-      log.textContent = "查詢星球開發特許狀掛單失敗: " + translateContractError(err);
+      debugLog("get-deed-listing-error", String(err));
+      playerLog(log, t("error.charterGetFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -1804,7 +1925,7 @@ if (el("btnBuyDeed")) {
       const l = decodeFunctionResult({ abi: DEED_MARKET_ABI, functionName: "getListing", data: raw });
       if (!l.active) throw new Error(`掛單 #${listingId} 非有效狀態`);
 
-      log.textContent = `正在核准 ${formatFuelWei(l.priceFuel)} 並執行 buyDeed #${listingId}（內含 2% FUEL 燃燒）...`;
+      playerLog(log, t("copilot.deedBuying", { price: formatFuelWei(l.priceFuel), listingId: listingId.toString() }));
       await ensureFuelAllowance(fuelAddr, activeAccount, deedMarketAddr, l.priceFuel);
       const buyData = encodeFunctionData({
         abi: DEED_MARKET_ABI,
@@ -1866,7 +1987,7 @@ if (el("btnCreateEscrow")) {
       const latest = await getLatestBlock();
       const deadline = latest.timestamp + deadlineOffsetSec;
 
-      log.textContent = `正在核准 ${formatFuelWei(amountFuel)} 並建立結算單（目標星球 #${targetPlanetId}）...`;
+      playerLog(log, t("copilot.escrowCreating", { price: formatFuelWei(amountFuel), planetId: targetPlanetId.toString() }));
       await ensureFuelAllowance(fuelAddr, activeAccount, escrowAddr, amountFuel);
       const data = encodeFunctionData({
         abi: PAYMENT_ESCROW_ABI,
@@ -1910,7 +2031,8 @@ if (el("btnGetEscrow")) {
         2
       );
     } catch (err) {
-      log.textContent = "查詢結算單失敗: " + translateContractError(err);
+      debugLog("get-escrow-error", String(err));
+      playerLog(log, t("error.escrowGetFailed", { reason: translateContractError(err) }));
     }
   };
 }
@@ -2145,9 +2267,11 @@ const MAIN_POOL_U08_ABI = parseAbi([
   "function startMining(uint256 fleetId) external",
   "function claimTriSplitReward() external returns (uint256 fuelOut, uint256 siliconOut, uint256 carbonOut)",
   "function stopMining() external",
+  "function abandonAndResetAccount() external",
 ]);
 const LEDGER_U08_ABI = parseAbi([
   "function getBoundBalance(address user, uint16 assetId) external view returns (uint256)",
+  "function getFleetCargo(uint256 fleetId, uint16 resourceId) external view returns (uint256)",
   "function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external",
 ]);
 const RECIPE_U08_ABI = parseAbi([
@@ -2333,6 +2457,7 @@ if (el("btnSyncEconomy")) {
         el("newbieOrbitWarn").textContent = view.warningsZh.join("；");
       }
       renderTutorialNarrative(newbieOrbitRemainingSeconds);
+      await syncUnloadAndRefineHints().catch(() => {});
       playerLog(log, [
         t("copilot.economySynced", { totalFuel: formatFuel(boundFuel + tradFuel) }),
         formatRollingWindowNotice(formatNextRollingWindowTime()),
@@ -2397,6 +2522,7 @@ if (el("btnClaimMainPool")) {
       const receipt = await waitForReceipt(txHash);
       debugLog("claim-main-pool", { txHash, status: receipt.status });
       syncBridgeHudFromChain().catch(() => {});
+      syncUnloadAndRefineHints().catch(() => {});
       playerLog(log, t("copilot.mainPoolClaimed"));
     } catch (err) {
       debugLog("claim-main-pool-error", String(err));
@@ -2421,6 +2547,94 @@ if (el("btnStopMainPool")) {
   };
 }
 
+async function getUnloadableCargo(fleetId, resourceId) {
+  const ledgerAddr = getContract("ledger");
+  if (!ledgerAddr || !fleetId) return 0n;
+  const raw = await ethCall(
+    ledgerAddr,
+    encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getFleetCargo", args: [fleetId, resourceId] })
+  );
+  return decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getFleetCargo", data: raw });
+}
+
+async function getMaxCraftableBatches(recipeId) {
+  if (!activeAccount) return 1n;
+  const ledgerAddr = getContract("ledger");
+  if (!ledgerAddr) return 1n;
+  const readBound = async (assetId) => {
+    const raw = await ethCall(
+      ledgerAddr,
+      encodeFunctionData({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", args: [activeAccount, assetId] })
+    );
+    return decodeFunctionResult({ abi: LEDGER_U08_ABI, functionName: "getBoundBalance", data: raw });
+  };
+  const [boundFuel, boundSi, boundCr, boundEs] = await Promise.all([
+    readBound(0),
+    readBound(1),
+    readBound(2),
+    readBound(3),
+  ]);
+  if (recipeId === 1 || recipeId === 2 || recipeId === 3) {
+    return boundCr > 0n ? boundCr : 1n;
+  }
+  if (recipeId === 4) {
+    return boundEs > 0n ? boundEs : 1n;
+  }
+  if (recipeId === 5) {
+    const bySi = boundSi / 3n;
+    const byCr = boundCr;
+    const byFuel = boundFuel / (2n * 10n ** 18n);
+    const m = [bySi, byCr, byFuel].reduce((a, b) => (a < b ? a : b));
+    return m > 0n ? m : 1n;
+  }
+  return 1n;
+}
+
+async function syncUnloadAndRefineHints() {
+  if (!activeAccount) return;
+  try {
+    const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+    const resId = Number(el("unloadResourceId")?.value || "1");
+    const avail = await getUnloadableCargo(fleetId, resId);
+    if (el("unloadAvailableHint")) {
+      el("unloadAvailableHint").textContent = `目前貨艙可卸貨「${formatResourceName(resId)}」：${avail.toString()} 單位`;
+    }
+    if (el("unloadAmount") && avail > 0n) {
+      el("unloadAmount").value = avail.toString();
+    }
+  } catch {}
+}
+
+if (el("unloadResourceId")) {
+  el("unloadResourceId").addEventListener("change", () => {
+    syncUnloadAndRefineHints().catch(() => {});
+  });
+}
+
+if (el("btnMaxUnload")) {
+  el("btnMaxUnload").onclick = async () => {
+    try {
+      const fleetId = BigInt(el("econFleetId")?.value?.trim() || "1");
+      const resId = Number(el("unloadResourceId")?.value || "1");
+      const avail = await getUnloadableCargo(fleetId, resId);
+      if (el("unloadAmount")) el("unloadAmount").value = (avail > 0n ? avail : 1n).toString();
+      if (el("unloadAvailableHint")) {
+        el("unloadAvailableHint").textContent = `目前貨艙可卸貨「${formatResourceName(resId)}」：${avail.toString()} 單位`;
+      }
+    } catch {}
+  };
+}
+
+if (el("btnMaxRefine")) {
+  el("btnMaxRefine").onclick = async () => {
+    try {
+      const recipeId = Number(el("recRecipeSelect")?.value || "1");
+      const maxB = await getMaxCraftableBatches(recipeId);
+      if (el("recBatchCount")) el("recBatchCount").value = maxB.toString();
+    } catch {}
+  };
+}
+
 if (el("btnOneClickUnload")) {
   el("btnOneClickUnload").onclick = async () => {
     const log = el("economyLog");
@@ -2435,6 +2649,7 @@ if (el("btnOneClickUnload")) {
       });
       const txHash = await sendTx(getContract("ledger"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
+      if (receipt.status !== "0x1") throw new Error("一鍵卸貨交易未通過，請確認停泊狀態與貨艙餘額。");
       debugLog("unload-cargo", { fleetId: fleetId.toString(), resourceId, amount: amount.toString(), txHash, status: receipt.status });
       syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.cargoUnloaded", { resourceName: formatResourceName(resourceId), amount: amount.toString() }));
@@ -2459,6 +2674,7 @@ if (el("btnExecuteRefine")) {
       });
       const txHash = await sendTx(getContract("recipeEngine"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
+      if (receipt.status !== "0x1") throw new Error("配方精煉交易未通過，請確認停泊狀態與原料餘額。");
       debugLog("craft", { fleetId: fleetId.toString(), recipeId, batch: batch.toString(), txHash, status: receipt.status });
       syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.refineSuccess", { recipeId, batch: batch.toString() }));
@@ -2521,17 +2737,20 @@ const INFRA_VIS_U08_ABI = parseAbi([
 ]);
 const SHIPYARD_U08_ABI = parseAbi([
   "function buildOrUpgradeShipyard(uint256 planetId, uint8 targetTier) external",
-  "function buildShipAtShipyard(uint256 planetId, uint256 fleetId, uint16 hullModelId) external",
-  "function dismantleShip(uint256 fleetId, uint256 unitId) external",
-  "function listShip(uint256 fleetId, uint256 unitId, uint256 priceFuel) external returns (uint256)",
+  "function buildShip(uint256 fleetId, uint16 hullModelId) external returns (uint256 unitId)",
+  "function dismantleShip(uint256 fleetId, uint256 shipIndex) external",
+  "function listShipForSale(uint256 fleetId, uint256 shipIndex, uint256 priceFuel) external returns (uint256)",
   "function buyShip(uint256 listingId, uint256 buyerFleetId) external",
   "function cancelShipListing(uint256 listingId) external",
 ]);
 const FSM_MOTH_U08_ABI = parseAbi([
   "function mothballFleet(uint256 fleetId) external",
   "function unmothballFleet(uint256 fleetId) external",
+  "function abandonFleet(uint256 fleetId) external",
 ]);
 const ORDERBOOK_U08_ABI = parseAbi([
+  "function nextOrderId() external view returns (uint256)",
+  "function orders(uint256 orderId) external view returns (address seller, uint256 planetId, uint16 resourceId, uint256 remainingAmount, uint256 pricePerUnitFuel, uint64 expiryBlock, uint16 snapshotSellerTaxBps, uint256 placedDay, uint256 unitWeight, bool active, bool isBoundOrder)",
   "function fillOrder(uint256 orderId, uint256 fillAmount, uint16 maxBuyerTaxBps) external",
   "function cancelOrder(uint256 orderId) external",
 ]);
@@ -2695,13 +2914,14 @@ if (el("btnShipyardBuildShip")) {
   el("btnShipyardBuildShip").onclick = async () => {
     const log = el("industryLog");
     try {
-      const planetId = BigInt(el("indPlanetId").value.trim());
       const fleetId = BigInt(el("shipBuildFleetId").value.trim());
       const hullModelId = Number(el("shipHullModelSelect").value);
-      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShipAtShipyard", args: [planetId, fleetId, hullModelId] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShip", args: [fleetId, hullModelId] });
+      const txHash = await sendTx(getContract("shipyard"), data, "0x124f80");
       const receipt = await waitForReceipt(txHash);
-      debugLog("shipyard-build", { planetId: planetId.toString(), fleetId: fleetId.toString(), hullModelId, txHash, status: receipt.status });
+      if (receipt.status !== "0x1") throw new Error("船廠造船交易未通過，請確認停泊狀態與建造材料餘額。");
+      debugLog("shipyard-build", { fleetId: fleetId.toString(), hullModelId, txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
       playerLog(log, t("copilot.shipBuilt", { hullModelId, fleetId: fleetId.toString() }));
     } catch (err) {
       debugLog("shipyard-build-error", String(err));
@@ -2762,16 +2982,239 @@ if (el("btnUnmothballFleet")) {
   };
 }
 
+// S-19: High-risk confirmation modal for abandonFleet & abandonAndResetAccount
+let pendingAbandonAction = null;
+
+function openAbandonModal(mode) {
+  const modal = el("abandonConfirmModal");
+  const titleEl = el("abandonModalTitle");
+  const descEl = el("abandonModalDesc");
+  if (!modal) return;
+  pendingAbandonAction = mode;
+  if (mode === "abandonFleet") {
+    const fid = el("abandonFleetId")?.value?.trim() || "1";
+    if (titleEl) titleEl.textContent = `確認放棄艦隊 #${fid}？`;
+    if (descEl) {
+      descEl.textContent =
+        `放棄艦隊 #${fid} 將立即銷毀該艦隊並釋放停泊泊位，未卸貨的艙內物資與船體無法復原。確定要繼續嗎？`;
+    }
+  } else {
+    if (titleEl) titleEl.textContent = "確認重置帳號並重領保底？";
+    if (descEl) {
+      descEl.textContent =
+        "此操作需先清空名下所有存活艦隊，將清除舊開拓者號紀錄並補足整備保底 FUEL（最高補齊至 20 FUEL），讓您重新整備開拓者號。確定要執行嗎？";
+    }
+  }
+  modal.classList.add("open");
+}
+
+function closeAbandonModal() {
+  pendingAbandonAction = null;
+  el("abandonConfirmModal")?.classList.remove("open");
+}
+
+if (el("btnOpenAbandonModal")) el("btnOpenAbandonModal").onclick = () => openAbandonModal("abandonFleet");
+if (el("btnOpenResetModal")) el("btnOpenResetModal").onclick = () => openAbandonModal("resetAccount");
+if (el("btnCancelAbandonAction")) el("btnCancelAbandonAction").onclick = closeAbandonModal;
+if (el("btnConfirmAbandonAction")) {
+  el("btnConfirmAbandonAction").onclick = async () => {
+    const mode = pendingAbandonAction;
+    closeAbandonModal();
+    const log = el("industryLog");
+    if (mode === "abandonFleet") {
+      try {
+        const fleetId = BigInt(el("abandonFleetId")?.value?.trim() || "1");
+        const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "abandonFleet", args: [fleetId] });
+        const txHash = await sendTx(getContract("fsm"), data, "0x927c0");
+        const receipt = await waitForReceipt(txHash);
+        debugLog("abandon-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
+        syncBridgeHudFromChain().catch(() => {});
+        refreshTutorialProgress().catch(() => {});
+        playerLog(log, t("copilot.fleetAbandoned", { fleetId: fleetId.toString() }));
+      } catch (err) {
+        debugLog("abandon-fleet-error", String(err));
+        playerLog(log, t("error.abandonFleetFailed", { reason: translateContractError(err) }));
+      }
+    } else if (mode === "resetAccount") {
+      try {
+        const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "abandonAndResetAccount" });
+        const txHash = await sendTx(getContract("mainPool"), data, "0x927c0");
+        const receipt = await waitForReceipt(txHash);
+        debugLog("account-reset", { txHash, status: receipt.status });
+        syncBridgeHudFromChain().catch(() => {});
+        refreshTutorialProgress().catch(() => {});
+        playerLog(log, t("copilot.accountReset"));
+      } catch (err) {
+        debugLog("account-reset-error", String(err));
+        playerLog(log, t("error.accountResetFailed", { reason: translateContractError(err) }));
+      }
+    }
+  };
+}
+
+// S-19: Live Orderbook + Tax & Net Proceeds Preview + fillOrder approve check
+const cachedMarketOrders = new Map();
+
+function updateOrderTaxPreview() {
+  const box = el("orderTaxPreview");
+  if (!box) return;
+  try {
+    const planetId = BigInt(el("marketPlanetId")?.value?.trim() || "1");
+    const amt = BigInt(el("orderAmount")?.value?.trim() || "0");
+    const unitPriceWei = parseFuel(el("orderPriceFuel")?.value?.trim() || "0");
+    const grossWei = amt * unitPriceWei;
+    const taxBps = planetId === 1n ? 7000n : 200n;
+    const estTaxWei = (grossWei * taxBps + 9999n) / 10000n;
+    const estNetWei = grossWei > estTaxWei ? grossWei - estTaxWei : 0n;
+    const taxLabel = planetId === 1n ? "寂靜港高稅 70%" : "外星基礎燃燒 2%（另加星主稅）";
+    box.textContent =
+      `掛單預估：總額 ${formatFuel(grossWei)}｜${taxLabel}（約 ${formatFuel(estTaxWei)}）｜預估實收 ${formatFuel(estNetWei)}｜上架費 5 FUEL（優先扣配給）`;
+  } catch {
+    box.textContent = "掛單預估：請輸入有效數量與單價以試算稅額與實收金額。";
+  }
+}
+
+function updateFillTaxPreview() {
+  const box = el("fillTaxPreview");
+  if (!box) return;
+  try {
+    const orderId = BigInt(el("orderFillId")?.value?.trim() || "0");
+    const fillAmt = BigInt(el("orderFillAmount")?.value?.trim() || "0");
+    const ord = cachedMarketOrders.get(orderId.toString());
+    if (!ord) {
+      box.textContent = `吃單預估：掛單 #${orderId} 尚未載入，請先點擊「重新整理掛單簿」以試算總價、稅額與實收量。`;
+      return;
+    }
+    const grossWei = fillAmt * ord.pricePerUnitFuel;
+    const taxBps = ord.planetId === 1n ? 7000n : 200n;
+    const estFuelTaxWei = (grossWei * taxBps + 9999n) / 10000n;
+    box.textContent =
+      `吃單預估：需支付 ${formatFuel(grossWei)}（可交易 FUEL）｜其中系統燃燒／稅額約 ${formatFuel(estFuelTaxWei)}｜實收 ${formatResourceName(ord.resourceId)} x ${fillAmt.toString()}`;
+  } catch {
+    box.textContent = "吃單預估：請輸入有效掛單編號與數量。";
+  }
+}
+
+["marketPlanetId", "orderAmount", "orderPriceFuel"].forEach((id) => {
+  el(id)?.addEventListener("input", updateOrderTaxPreview);
+});
+["orderFillId", "orderFillAmount"].forEach((id) => {
+  el(id)?.addEventListener("input", updateFillTaxPreview);
+});
+updateOrderTaxPreview();
+
+async function refreshOrderbookList() {
+  const listEl = el("orderbookList");
+  const log = el("marketLog");
+  try {
+    const marketAddr = getContract("market");
+    if (!marketAddr) throw new Error("尚未載入物資市場合約地址");
+    const nextRaw = await ethCall(
+      marketAddr,
+      encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "nextOrderId" })
+    );
+    const nextId = decodeFunctionResult({ abi: ORDERBOOK_U08_ABI, functionName: "nextOrderId", data: nextRaw });
+    cachedMarketOrders.clear();
+    const activeOrders = [];
+    const maxScan = nextId > 1n ? (nextId - 1n > 30n ? 30n : nextId - 1n) : 0n;
+    const startId = nextId > 1n ? nextId - maxScan : 1n;
+    for (let id = nextId - 1n; id >= startId && id >= 1n; id--) {
+      const oRaw = await ethCall(
+        marketAddr,
+        encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "orders", args: [id] })
+      );
+      const o = decodeFunctionResult({ abi: ORDERBOOK_U08_ABI, functionName: "orders", data: oRaw });
+      const active = Boolean(o[9]);
+      const remaining = o[3];
+      if (active && remaining > 0n) {
+        const entry = {
+          orderId: id,
+          seller: o[0],
+          planetId: o[1],
+          resourceId: Number(o[2]),
+          remainingAmount: remaining,
+          pricePerUnitFuel: o[4],
+          expiryBlock: o[5],
+          isBoundOrder: Boolean(o[10]),
+        };
+        cachedMarketOrders.set(id.toString(), entry);
+        activeOrders.push(entry);
+      }
+    }
+    if (listEl) {
+      listEl.innerHTML = "";
+      if (activeOrders.length === 0) {
+        listEl.innerHTML = '<div class="orderbook-row"><span>目前尚無有效掛單。</span></div>';
+      } else {
+        for (const ord of activeOrders) {
+          const row = document.createElement("div");
+          row.className = "orderbook-row";
+          const infoSpan = document.createElement("span");
+          infoSpan.textContent =
+            `#${ord.orderId}｜星球 #${ord.planetId}｜${formatResourceName(ord.resourceId)} x ${ord.remainingAmount}｜單價 ${formatFuel(ord.pricePerUnitFuel)}`;
+          const pickBtn = document.createElement("button");
+          pickBtn.type = "button";
+          pickBtn.style.cssText = "width:auto;margin:0;padding:3px 8px;font-size:0.72rem;";
+          pickBtn.textContent = "帶入吃單";
+          pickBtn.onclick = () => {
+            if (el("orderFillId")) el("orderFillId").value = ord.orderId.toString();
+            if (el("orderFillAmount")) el("orderFillAmount").value = (ord.remainingAmount >= 5n ? 5n : ord.remainingAmount).toString();
+            updateFillTaxPreview();
+          };
+          row.appendChild(infoSpan);
+          row.appendChild(pickBtn);
+          listEl.appendChild(row);
+        }
+      }
+    }
+    updateFillTaxPreview();
+    if (log) {
+      playerLog(
+        log,
+        activeOrders.length > 0
+          ? t("copilot.orderbookLoaded", { count: activeOrders.length })
+          : t("copilot.orderbookEmpty")
+      );
+    }
+  } catch (err) {
+    debugLog("orderbook-load-error", String(err));
+    if (log) playerLog(log, t("error.orderbookLoadFailed", { reason: translateContractError(err) }));
+  }
+}
+
+if (el("btnRefreshOrderbook")) {
+  el("btnRefreshOrderbook").onclick = refreshOrderbookList;
+}
+
 if (el("btnFillOrder")) {
   el("btnFillOrder").onclick = async () => {
     const log = el("marketLog");
     try {
+      const marketAddr = getContract("market");
+      const fuelAddr = getContract("fuel");
       const orderId = BigInt(el("orderFillId").value.trim());
       const fillAmt = BigInt(el("orderFillAmount").value.trim());
+      if (!activeAccount) {
+        const accs = await rpc("eth_accounts");
+        activeAccount = accs[0];
+      }
+      // S-19: Read order price & ensure FUEL allowance before fillOrder
+      const oRaw = await ethCall(
+        marketAddr,
+        encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "orders", args: [orderId] })
+      );
+      const o = decodeFunctionResult({ abi: ORDERBOOK_U08_ABI, functionName: "orders", data: oRaw });
+      const pricePerUnitFuel = o[4];
+      const totalCostWei = fillAmt * pricePerUnitFuel;
+      if (totalCostWei > 0n) {
+        await ensureFuelAllowance(fuelAddr, activeAccount, marketAddr, totalCostWei);
+      }
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "fillOrder", args: [orderId, fillAmt, 1500] });
-      const txHash = await sendTx(getContract("market"), data, "0x927c0");
+      const txHash = await sendTx(marketAddr, data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("fill-order", { orderId: orderId.toString(), fillAmt: fillAmt.toString(), txHash, status: receipt.status });
+      syncBridgeHudFromChain().catch(() => {});
+      refreshOrderbookList().catch(() => {});
       playerLog(log, t("copilot.orderFilled", { orderId: orderId.toString(), amount: fillAmt.toString() }));
     } catch (err) {
       debugLog("fill-order-error", String(err));
@@ -2804,7 +3247,7 @@ if (el("btnListShip")) {
       const fleetId = BigInt(el("shipListFleetId").value.trim());
       const unitId = BigInt(el("shipListUnitId").value.trim());
       const priceWei = parseFuel(el("shipListPriceFuel").value.trim());
-      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShip", args: [fleetId, unitId, priceWei] });
+      const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShipForSale", args: [fleetId, unitId, priceWei] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
       debugLog("list-ship", { fleetId: fleetId.toString(), unitId: unitId.toString(), price: formatFuel(priceWei), txHash, status: receipt.status });

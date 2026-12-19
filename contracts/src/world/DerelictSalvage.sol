@@ -17,6 +17,10 @@ interface IFleetStateLockGuard {
     function requireActiveAndNotLocked(uint256 fleetId) external view;
 }
 
+interface IPlanetDockingBerthReleaseDS {
+    function releaseDerelictBerth(uint256 fleetId) external;
+}
+
 contract DerelictSalvage is Ownable {
     uint256 public constant SCAN_COST_FUEL = 10e18;
     uint256 public constant BPS_DENOMINATOR = 10_000;
@@ -30,6 +34,7 @@ contract DerelictSalvage is Ownable {
     GameConfig public immutable gameConfig;
 
     ShipHullRegistry public shipHullRegistry;
+    address public planetDocking;
     bool public decayEnabled;
 
     // derelictFleetId => timestamp when marked Derelict (R-06 decay anchor)
@@ -72,6 +77,10 @@ contract DerelictSalvage is Ownable {
 
     function setDecayEnabled(bool enabled) external onlyOwner {
         decayEnabled = enabled;
+    }
+
+    function setPlanetDocking(address _docking) external onlyOwner {
+        planetDocking = _docking;
     }
 
     function setShipHullRegistry(address _shipHullRegistry) external onlyOwner {
@@ -157,6 +166,9 @@ contract DerelictSalvage is Ownable {
         becameDerelictAt[fleetId] = uint64(block.timestamp);
         if (info.dockedPlanetId != 0) {
             fleetState.setDockedPlanet(fleetId, 0);
+        }
+        if (planetDocking != address(0)) {
+            IPlanetDockingBerthReleaseDS(planetDocking).releaseDerelictBerth(fleetId);
         }
 
         emit FleetMarkedDerelict(fleetId, info.sectorId);

@@ -507,6 +507,9 @@ contract MainPlanetPool is Ownable {
         }
 
         accountCreatedBlock[msg.sender] = block.number;
+        if (pioneerShip.mainPlanetPool() == address(this)) {
+            pioneerShip.resetOnboardingAfterAbandon(msg.sender);
+        }
         emit AccountAbandonedAndReset(msg.sender, block.number, forfeited);
     }
 

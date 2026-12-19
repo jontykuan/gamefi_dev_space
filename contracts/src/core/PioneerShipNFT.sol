@@ -31,6 +31,7 @@ contract PioneerShipNFT is ERC721, Ownable {
     ShipHullRegistry public shipHullRegistry;
     CargoLedger public cargoLedger;
     GameConfig public gameConfig;
+    address public mainPlanetPool;
 
     // S-10b: Starter pack price-index switch (default ON), anchored to 20 FUEL mint cost, clamped [50, 300] FUEL
     bool public starterPriceIndexEnabled = true;
@@ -48,10 +49,13 @@ contract PioneerShipNFT is ERC721, Ownable {
     error PioneerAlreadyMinted(address player, uint256 existingTokenId);
     error PioneerNonTransferable();
     error InvalidStarterGrantBounds(uint256 minGrant, uint256 maxGrant);
+    error UnauthorizedOnboardingReset(address caller);
+    error ActiveFleetsStillExist(address player, uint256 activeCount);
 
     event ShipHullRegistryUpdated(address indexed shipHullRegistry);
     event StarterPackClaimed(address indexed player, uint256 fuelAmount);
     event StarterPriceIndexUpdated(bool enabled, uint256 anchorMintCost, uint256 minGrant, uint256 maxGrant);
+    event OnboardingResetAfterAbandon(address indexed player, uint256 burnedTokenId, uint256 boundFuelTopUp);
     event PioneerShipMinted(
         address indexed player,
         uint256 indexed tokenId,
@@ -72,6 +76,10 @@ contract PioneerShipNFT is ERC721, Ownable {
 
     function setCargoLedger(address _cargoLedger) external onlyOwner {
         cargoLedger = CargoLedger(_cargoLedger);
+    }
+
+    function setMainPlanetPool(address _mainPlanetPool) external onlyOwner {
+        mainPlanetPool = _mainPlanetPool;
     }
 
     function setGameConfig(address _gameConfig) external onlyOwner {
@@ -161,6 +169,40 @@ contract PioneerShipNFT is ERC721, Ownable {
         }
 
         emit PioneerShipMinted(msg.sender, tokenId, fleetId, sectorId, coordHash);
+    }
+
+    /// @notice S-19: Resets onboarding state after a player abandons all fleets & calls `abandonAndResetAccount`,
+    ///         allowing wiped-out / returning players to mint a fresh Pioneer Ship without permanent bricking.
+    ///         Anti-sybil: requires 0 active fleets and tops up ONLY the deficit to `effectivePioneerMintCost()` (20 FUEL bound).
+    function resetOnboardingAfterAbandon(address player) external {
+        if (msg.sender != owner() && msg.sender != mainPlanetPool) {
+            revert UnauthorizedOnboardingReset(msg.sender);
+        }
+        uint256 activeCount = fleetState.getActiveFleetCount(player);
+        if (activeCount > 0) {
+            revert ActiveFleetsStillExist(player, activeCount);
+        }
+
+        uint256 oldToken = pioneerTokenOf[player];
+        if (oldToken != 0) {
+            delete pioneerTokenOf[player];
+            delete pioneerFleetOf[player];
+            _burn(oldToken);
+        } else if (pioneerFleetOf[player] != 0) {
+            delete pioneerFleetOf[player];
+        }
+
+        starterClaimed[player] = true;
+        uint256 mintCost = effectivePioneerMintCost();
+        uint256 topUp = 0;
+        if (address(cargoLedger) != address(0)) {
+            uint256 avail = cargoLedger.getBoundBalance(player, 0) + fuel.balanceOf(player);
+            if (avail < mintCost) {
+                topUp = mintCost - avail;
+                cargoLedger.creditBound(player, 0, topUp);
+            }
+        }
+        emit OnboardingResetAfterAbandon(player, oldToken, topUp);
     }
 
     /// @dev Soulbound transfer guard: allows minting (from == address(0)) and blocks peer-to-peer transfers.

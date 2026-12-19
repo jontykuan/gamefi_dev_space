@@ -23,7 +23,9 @@ const RPC_PORT = new URL(RPC_URL).port || "8545";
 // We start Anvil 7200s earlier so after warping +2h for MainPool accrual, exploreChunk lands right on Round 1000!
 const QUICKNET_GENESIS = 1692803367;
 const QUICKNET_PERIOD = 3;
-const START_TIMESTAMP = QUICKNET_GENESIS + 998 * QUICKNET_PERIOD - 7320;
+const WARP_HOURS = 36;
+const WARP_SECONDS = WARP_HOURS * 3600;
+const START_TIMESTAMP = QUICKNET_GENESIS + 998 * QUICKNET_PERIOD - (WARP_SECONDS + 120);
 
 // Authentic drand Quicknet Round 1000 48-byte compressed BLS12-381 G1 signature.
 // Computed directly from the uncompressed EIP-2537 G1 point in FullPlayerJourneyAndLens.t.sol:
@@ -137,6 +139,15 @@ try {
     "function getFleetCargo(uint256 fleetId, uint16 resourceId) view returns (uint256)",
   ]);
   const TOKENS_READ_ABI = parseAbi(["function balanceOf(address account, uint256 id) view returns (uint256)"]);
+  const rosterAddr = await publicClient.readContract({
+    address: addrs.shipyard,
+    abi: parseAbi(["function fleetRoster() view returns (address)"]),
+    functionName: "fleetRoster",
+  });
+  const ROSTER_READ_ABI = parseAbi([
+    "function isShipBoundBuilt(uint256 fleetId, uint256 shipIndex) view returns (bool)",
+    "function getFleetHullModels(uint256 fleetId) view returns (uint16[])",
+  ]);
   const FSM_READ_ABI = parseAbi([
     "function getFleetInfo(uint256 fleetId) view returns ((address owner, uint8 state, uint64 lastActionAt, uint64 moveNonce, uint32 sectorId, bytes32 coordHash, uint256 dockedPlanetId, uint64 immuneUntil))",
   ]);
@@ -308,15 +319,31 @@ try {
   await page.click("#btnStartMainPool");
   await page.waitForFunction(() => (document.querySelector("#economyLog")?.textContent || "").includes("領主池"), null, { timeout: 15000 });
 
-  // Advance Anvil time by exactly 7198s so exploreChunk hits drand Quicknet Round 1000
-  const latestBlockHex = await rpcCall("eth_getBlockByNumber", ["latest", false]);
-  const targetTsForExplore = QUICKNET_GENESIS + 998 * QUICKNET_PERIOD; // 1692806361
-  const currentTs = Number(BigInt(latestBlockHex.timestamp));
-  await rpcCall("evm_setNextBlockTimestamp", [currentTs + 7200]);
-  await rpcCall("evm_mine", []);
-
-  await page.click("#btnClaimMainPool");
-  await page.waitForFunction(() => (document.querySelector("#economyLog")?.textContent || "").includes("領取"), null, { timeout: 15000 });
+  // Claim in two 18h cycles so each claim fits inside Pioneer's 400-weight cargo cap (144*2 + 72*1 = 360 <= 400)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const prevBoundFuel = await publicClient.readContract({
+      address: addrs.ledger,
+      abi: LEDGER_READ_ABI,
+      functionName: "getBoundBalance",
+      args: [ANVIL_ADDR, 0],
+    });
+    const blk = await rpcCall("eth_getBlockByNumber", ["latest", false]);
+    const ts = Number(BigInt(blk.timestamp));
+    await rpcCall("evm_setNextBlockTimestamp", [ts + WARP_SECONDS / 2]);
+    await rpcCall("evm_mine", []);
+    await page.click("#btnClaimMainPool");
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const curBoundFuel = await publicClient.readContract({
+        address: addrs.ledger,
+        abi: LEDGER_READ_ABI,
+        functionName: "getBoundBalance",
+        args: [ANVIL_ADDR, 0],
+      });
+      if (curBoundFuel > prevBoundFuel) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
 
   const boundSiliconAfterClaim = await publicClient.readContract({
     address: addrs.ledger,
@@ -372,6 +399,71 @@ try {
   });
   assert(axisXBound + axisXToken >= 100n, `Expected >= 100 Axis X after craft(1), got bound=${axisXBound}, token=${axisXToken}`);
 
+  // STEP 5b: 精煉 REC-05 海克斯鋼 (30 batches -> 30 HexSteel purely from bound resources)
+  await page.evaluate(() => { const el = document.querySelector("#economyLog"); if (el) el.textContent = "[系統] 等待 REC-05 精煉..."; });
+  await page.selectOption("#recRecipeSelect", "5");
+  await page.fill("#recBatchCount", "30");
+  await page.click("#btnExecuteRefine");
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#economyLog")?.textContent || "";
+    return t.includes("精煉完成") || t.includes("失敗");
+  }, null, { timeout: 15000 });
+  const rec5Log = await page.locator("#economyLog").textContent();
+  assert(rec5Log.includes("精煉完成"), `REC-05 craft failed: ${rec5Log}`);
+  const boundHexSteel = await publicClient.readContract({
+    address: addrs.ledger,
+    abi: LEDGER_READ_ABI,
+    functionName: "getBoundBalance",
+    args: [ANVIL_ADDR, 4],
+  });
+  const tokenHexSteel = await publicClient.readContract({
+    address: tokensAddr,
+    abi: TOKENS_READ_ABI,
+    functionName: "balanceOf",
+    args: [ANVIL_ADDR, 4n],
+  });
+  const totalHexSteel = boundHexSteel + tokenHexSteel;
+  assert(totalHexSteel >= 30n, `Expected >= 30 HexSteel after REC-05 craft(30), got bound=${boundHexSteel}, token=${tokenHexSteel}`);
+
+  // STEP 5c: 純 bound 造第二艦（Assault T1 #101 via Shipyard.buildShip）並驗證標記為配給船不可轉售
+  await page.click('[data-tab="tab-industry"]');
+  await page.selectOption("#shipHullModelSelect", "101");
+  await page.fill("#shipBuildFleetId", "1");
+  await page.click("#btnShipyardBuildShip");
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#industryLog")?.textContent || "";
+    return t.includes("船廠造船完成") || t.includes("失敗");
+  }, null, { timeout: 15000 });
+  const indLogTxt = await page.locator("#industryLog").textContent();
+  assert(indLogTxt.includes("船廠造船完成"), `2nd ship build failed: ${indLogTxt}`);
+
+  const hullModels = await publicClient.readContract({
+    address: rosterAddr,
+    abi: ROSTER_READ_ABI,
+    functionName: "getFleetHullModels",
+    args: [1n],
+  });
+  const shipCount = BigInt(hullModels.length);
+  assert(shipCount === 2n && Number(hullModels[1]) === 101, `Expected 2 ships (2nd=101) in fleet #1, got ${JSON.stringify(hullModels)}`);
+  const secondShipBound = await publicClient.readContract({
+    address: rosterAddr,
+    abi: ROSTER_READ_ABI,
+    functionName: "isShipBoundBuilt",
+    args: [1n, 1n],
+  });
+  assert(secondShipBound === true, "Expected 2nd ship built with bound resources to be marked bound-built");
+
+  // STEP 5d: 驗證棄船高風險確認視窗 & 物資市場稅額預覽與掛單簿刷新
+  await page.click("#btnOpenAbandonModal");
+  const modalOpen = await page.evaluate(() => document.querySelector("#abandonConfirmModal")?.classList.contains("open"));
+  assert(modalOpen === true, "Expected abandon high-risk confirmation modal to open");
+  await page.click("#btnCancelAbandonAction");
+
+  await page.click('[data-tab="tab-markets"]');
+  await page.click("#btnRefreshOrderbook");
+  const taxPreviewTxt = await page.locator("#orderTaxPreview").textContent();
+  assert(taxPreviewTxt.includes("預估實收") && taxPreviewTxt.includes("5 FUEL"), `Missing order tax preview: ${taxPreviewTxt}`);
+
   // STEP 6: 探索 (exploreChunk -> drand dual-endpoint failover -> finalizeExplore with real BLS12-381 verification)
   // Align next block timestamp to 1692806361 so targetRoundAfter(1) == 1000
   const blkPreExplore = await rpcCall("eth_getBlockByNumber", ["latest", false]);
@@ -392,7 +484,7 @@ try {
 
   // Final Narrative & HUD integrity assertions across all visible player logs
   const logsAudit = await page.evaluate(() => {
-    const ids = ["tutorialLog", "economyLog", "exploreLog"];
+    const ids = ["tutorialLog", "economyLog", "industryLog", "marketLog", "exploreLog"];
     const texts = ids.map((id) => ({ id, text: document.querySelector(`#${id}`)?.textContent || "" }));
     const hudText = document.querySelector("#bridgeHudBar")?.textContent || "";
     return { texts, hudText };
@@ -409,7 +501,7 @@ try {
   assert(pageErrors.length === 0, `Uncaught page errors: ${pageErrors.join(" | ")}`);
 
   console.log(
-    `E2E-ANVIL FULLFLOW PASS: StarterPack(100 FUEL) -> MintPioneer(#1) -> Dock(#1) -> MainPoolClaim(sil=${boundSiliconAfterClaim},cry=${boundCrystalAfterClaim}) -> UnloadCargo(erc1155=${silTokenAfterUnload}) -> CraftREC01(axisX=${axisXBound + axisXToken}) -> Explore+Finalize(drand failover ${drandPrimaryHit}->${drandBackupHit}) | 0 404s | 0 leaks.`
+    `E2E-ANVIL S-19 PASS: StarterPack(100 FUEL) -> MintPioneer(#1) -> Dock(#1) -> MainPoolClaim(sil=${boundSiliconAfterClaim},cry=${boundCrystalAfterClaim}) -> UnloadCargo(erc1155=${silTokenAfterUnload}) -> CraftREC01(axisX=${axisXBound + axisXToken}) -> CraftREC05(hex=${totalHexSteel}) -> PureBoundShip2(count=${shipCount},bound=${secondShipBound}) -> Explore+Finalize(drand failover ${drandPrimaryHit}->${drandBackupHit}) | 0 404s | 0 leaks.`
   );
 } finally {
   if (browser) await browser.close().catch(() => {});

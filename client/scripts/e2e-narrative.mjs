@@ -134,10 +134,12 @@ async function main() {
         { type: "address" },
         { type: "uint256" },
         { type: "uint32" },
+        { type: "uint32" },
         { type: "uint64" },
+        { type: "bytes32" },
         { type: "bool" },
       ],
-      [mockAccount, 1n, 1, 1000n, false]
+      [mockAccount, 1n, 1, 1, 1000n, mockHashCoord, false]
     );
     const encFleetActive = encodeAbiParameters(
       [

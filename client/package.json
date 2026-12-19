@@ -26,7 +26,10 @@
     "check:narrative": "node scripts/check-narrative.mjs",
     "test:s16": "esbuild scripts/test-s16.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-s16.mjs && node dist/test-s16.mjs",
     "test:e2e:narrative": "node scripts/e2e-narrative.mjs",
-    "test:e2e:anvil": "esbuild scripts/e2e-anvil-fullflow.mjs --bundle --platform=node --format=esm --packages=external --outfile=dist/e2e-anvil-fullflow.mjs && node dist/e2e-anvil-fullflow.mjs"
+    "test:e2e:anvil": "esbuild scripts/e2e-anvil-fullflow.mjs --bundle --platform=node --format=esm --packages=external --outfile=dist/e2e-anvil-fullflow.mjs && node dist/e2e-anvil-fullflow.mjs",
+    "prestart": "npm run build:web",
+    "start": "npm run serve:web",
+    "package:playtest": "node scripts/package-playtest.mjs"
   },
   "dependencies": {
     "@aztec-foundation/bb.js": "6.1.0",

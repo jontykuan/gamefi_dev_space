@@ -7,12 +7,12 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { DRAND_QUICKNET_API_BASE, waitForDrandProof } from "../src/drand.ts";
+import { DRAND_QUICKNET_ENDPOINTS, waitForDrandProof } from "../src/drand.ts";
 
 const EXPLORATION_ABI = parseAbi([
   "event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound)",
   "event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId)",
-  "function commits(bytes32 chunkId) view returns (address explorer, uint256 fleetId, uint32 zoneId, uint64 targetRound, bool finalized)",
+  "function commits(bytes32 chunkId) view returns (address explorer, uint256 fleetId, uint32 zoneId, uint32 sectorId, uint64 targetRound, bytes32 coordHash, bool finalized)",
   "function finalizeExplore(bytes32 chunkId, bytes beaconProof) returns (bool spawned, uint256 planetId)",
   "function RELAY_REWARD() view returns (uint256)",
 ]);
@@ -21,7 +21,10 @@ const RPC_URL = process.env.RPC_URL || "https://sepolia.base.org";
 const EXPLORATION_ADDRESS = (process.env.EXPLORATION_ADDRESS ||
   "0x8F8058cFae2FA14b16620e3d130445390C1CF1c1") as Address;
 const PRIVATE_KEY = (process.env.KEEPER_PRIVATE_KEY || process.env.PRIVATE_KEY || "") as Hex;
-const DRAND_API_BASE = process.env.DRAND_API_BASE || DRAND_QUICKNET_API_BASE;
+const DRAND_ENDPOINTS = process.env.DRAND_API_BASE
+  ? [process.env.DRAND_API_BASE, ...DRAND_QUICKNET_ENDPOINTS.filter((ep) => ep !== process.env.DRAND_API_BASE)]
+  : DRAND_QUICKNET_ENDPOINTS;
+const KEEPER_DRAND_TIMEOUT_MS = Number(process.env.DRAND_TIMEOUT_MS || "120000");
 const LOOKBACK_BLOCKS = BigInt(process.env.LOOKBACK_BLOCKS || "2000");
 const POLL_MS = Number(process.env.POLL_MS || "3000");
 const ONCE = process.argv.includes("--once");
@@ -69,7 +72,7 @@ async function scanAndFinalizeOnce() {
       functionName: "commits",
       args: [chunkId],
     });
-    const finalized = commit[4];
+    const finalized = commit[6];
     if (finalized) {
       processed.add(chunkId);
       continue;
@@ -78,9 +81,9 @@ async function scanAndFinalizeOnce() {
     console.log(`[keeper] Pending chunk=${chunkId} targetRound=${targetRound}, waiting for drand...`);
     try {
       const { beaconProof } = await waitForDrandProof(targetRound, {
-        apiBase: DRAND_API_BASE,
+        endpoints: DRAND_ENDPOINTS,
         pollIntervalMs: 1000,
-        timeoutMs: 45_000,
+        timeoutMs: KEEPER_DRAND_TIMEOUT_MS,
       });
 
       const hash = await walletClient.writeContract({
@@ -103,7 +106,9 @@ async function scanAndFinalizeOnce() {
   lastScannedBlock = latestBlock + 1n;
 }
 
-console.log(`[keeper] Started for Exploration=${EXPLORATION_ADDRESS} keeper=${account.address} rpc=${RPC_URL}`);
+console.log(
+  `[keeper] Started for Exploration=${EXPLORATION_ADDRESS} keeper=${account.address} rpc=${RPC_URL} timeoutMs=${KEEPER_DRAND_TIMEOUT_MS}`
+);
 if (ONCE) {
   await scanAndFinalizeOnce();
 } else {

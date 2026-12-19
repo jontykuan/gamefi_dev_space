@@ -604,15 +604,19 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         totalFee = feePerHour * durationHours;
         if (totalFee > 0) {
             if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
-            uint256 unboundBal = fuelToken.balanceOf(msg.sender);
-            if (unboundBal < totalFee && address(cargoLedger) != address(0)) {
+            address planetOwner = planets.ownerOf(planetId);
+            uint256 usedUnbound = totalFee;
+            if (address(cargoLedger) != address(0)) {
                 uint256 boundBal = cargoLedger.getBoundBalance(msg.sender, 0);
-                if (boundBal > 0) {
-                    revert BoundFuelForbiddenForDockingFee(msg.sender, totalFee, unboundBal, boundBal);
+                uint256 usedBound = boundBal < totalFee ? boundBal : totalFee;
+                if (usedBound > 0) {
+                    cargoLedger.consumeAssetBoundFirst(msg.sender, 0, usedBound);
+                    usedUnbound = totalFee - usedBound;
                 }
             }
-            address planetOwner = planets.ownerOf(planetId);
-            fuelToken.transferFrom(msg.sender, planetOwner, totalFee);
+            if (usedUnbound > 0) {
+                fuelToken.transferFrom(msg.sender, planetOwner, usedUnbound);
+            }
         }
     }
 

@@ -209,10 +209,14 @@ contract ShipRepair is Ownable {
         if (q.hexSteelCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_HEX_STEEL, q.hexSteelCost);
         if (q.aetheriumCost > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, RES_AETHERIUM, q.aetheriumCost);
 
-        // Outer planet fixed bay fee paid to planet owner in tradable FUEL
+        // S-19: Outer planet bay fee accepts bound FUEL first (burned, never transferred to owner), then unbound transfer
         if (q.bayFeeFuel > 0) {
             address planetOwner = planets.ownerOf(planetId);
-            fuelToken.transferFrom(msg.sender, planetOwner, q.bayFeeFuel);
+            uint256 boundBal = cargoLedger.getBoundBalance(msg.sender, ASSET_FUEL);
+            uint256 usedBound = boundBal < q.bayFeeFuel ? boundBal : q.bayFeeFuel;
+            if (usedBound > 0) cargoLedger.consumeAssetBoundFirst(msg.sender, ASSET_FUEL, usedBound);
+            uint256 usedUnbound = q.bayFeeFuel - usedBound;
+            if (usedUnbound > 0) fuelToken.transferFrom(msg.sender, planetOwner, usedUnbound);
         }
 
         (CombatMath.ShipUnit memory unit,) = fleetRoster.getShipUnitAndHull(fleetId, shipIndex);

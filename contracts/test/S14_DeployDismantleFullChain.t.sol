@@ -150,6 +150,16 @@ contract S14_DeployDismantleFullChainTest is Test {
         deploy.docking().dockAtPlanet(fleetId, outerPlanetId, 0);
 
         // 1. Build Assault (101) at outer Pro Shipyard Lv.1 (8% discount -> 138 FUEL, 55 Sil, 27 Hex, 13 Cry)
+        // S-19: Drain leftover starter bound FUEL so this S-14 test builds a 100% tradable ship
+        uint256 leftoverBound = deploy.ledger().getBoundBalance(player, 0);
+        if (leftoverBound > 0) {
+            vm.stopPrank();
+            address ledAddr = address(deploy.ledger());
+            vm.prank(address(sy));
+            (bool drained,) = ledAddr.call(abi.encodeWithSignature("consumeAssetBoundFirst(address,uint16,uint256)", player, uint16(0), leftoverBound));
+            require(drained);
+            vm.startPrank(player);
+        }
         (uint256 lenAfterBuild,) = sy.buildShip(fleetId, 101);
         assertEq(lenAfterBuild, 2);
         vm.stopPrank();

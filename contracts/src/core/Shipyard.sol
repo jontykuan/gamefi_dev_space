@@ -285,8 +285,8 @@ contract Shipyard is Ownable {
         if (hull.isSoulbound) revert HullNotBuildableInShipyard(hullModelId);
 
         bool shouldSeedExisting = _checkRosterCap(fleetId);
-        _consumeEffectiveBuildCost(msg.sender, planetId, hullModelId);
-        _appendBuiltShips(fleetId, hullModelId, hull, shouldSeedExisting);
+        bool usedAnyBound = _consumeEffectiveBuildCost(msg.sender, planetId, hullModelId);
+        _appendBuiltShips(fleetId, hullModelId, hull, shouldSeedExisting, usedAnyBound);
 
         fleetState.touchAction(fleetId);
 
@@ -377,6 +377,7 @@ contract Shipyard is Ownable {
         if (fleetRoster.isFirstPurchaseBoundShip(fleetId, shipIndex)) {
             revert CannotDismantleBoundShip(fleetId, shipIndex);
         }
+        bool isBoundBuilt = fleetRoster.isShipBoundBuilt(fleetId, shipIndex);
         uint16 hullModelId = fleetRoster.removeShipUnit(fleetId, shipIndex);
         uint256 recoveryBps;
         uint256 pSil;
@@ -384,13 +385,22 @@ contract Shipyard is Ownable {
         uint256 pCry;
         (recoveryBps, playerFuel, ownerTaxFuel, pSil, pHex, pCry) = quoteDismantle(planetId, hullModelId);
 
-        if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
-        if (ownerTaxFuel > 0) {
-            fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
+        if (isBoundBuilt) {
+            // S-19 anti-sybil: bound-built ship dismantle refunds strictly to bound ledger; no unbound minting
+            ownerTaxFuel = 0;
+            if (playerFuel > 0) cargoLedger.creditBound(msg.sender, ASSET_FUEL, playerFuel);
+            if (pSil > 0) cargoLedger.creditBound(msg.sender, RES_SILICON, pSil);
+            if (pHex > 0) cargoLedger.creditBound(msg.sender, RES_HEX_STEEL, pHex);
+            if (pCry > 0) cargoLedger.creditBound(msg.sender, RES_CRYSTAL, pCry);
+        } else {
+            if (playerFuel > 0) fuelToken.mint(msg.sender, playerFuel);
+            if (ownerTaxFuel > 0) {
+                fuelToken.mint(planets.ownerOf(planetId), ownerTaxFuel);
+            }
+            if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
+            if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);
+            if (pCry > 0) resourceTokens.mint(msg.sender, RES_CRYSTAL, pCry);
         }
-        if (pSil > 0) resourceTokens.mint(msg.sender, RES_SILICON, pSil);
-        if (pHex > 0) resourceTokens.mint(msg.sender, RES_HEX_STEEL, pHex);
-        if (pCry > 0) resourceTokens.mint(msg.sender, RES_CRYSTAL, pCry);
 
         fleetState.touchAction(fleetId);
         emit ShipDismantled(fleetId, msg.sender, planetId, hullModelId, recoveryBps, playerFuel, ownerTaxFuel);
@@ -630,6 +640,9 @@ contract Shipyard is Ownable {
             revert CannotListScrappedShip(fleetId, shipIndex);
         }
         uint256 unitId = fleetRoster.getShipUnitId(fleetId, shipIndex);
+        if (fleetRoster.isUnitBoundBuilt(unitId)) {
+            revert FirstPurchaseShipNonTransferable(fleetId, shipIndex);
+        }
         if (fleetRoster.isUnitListed(unitId)) {
             revert ShipAlreadyListed(unitId);
         }
@@ -724,12 +737,13 @@ contract Shipyard is Ownable {
         );
     }
 
-    function _consumeEffectiveBuildCost(address payer, uint256 planetId, uint16 hullModelId) internal {
+    function _consumeEffectiveBuildCost(address payer, uint256 planetId, uint16 hullModelId) internal returns (bool usedAnyBound) {
         (uint256 fuelNeeded, uint256 sil, uint256 hexS, uint256 cry,) = quoteEffectiveBuildCost(planetId, hullModelId);
-        if (fuelNeeded > 0) cargoLedger.consumeAssetBoundFirst(payer, ASSET_FUEL, fuelNeeded);
-        if (sil > 0) cargoLedger.consumeAssetBoundFirst(payer, RES_SILICON, sil);
-        if (hexS > 0) cargoLedger.consumeAssetBoundFirst(payer, RES_HEX_STEEL, hexS);
-        if (cry > 0) cargoLedger.consumeAssetBoundFirst(payer, RES_CRYSTAL, cry);
+        uint256 ub;
+        if (fuelNeeded > 0) { (ub,) = cargoLedger.consumeAssetBoundFirst(payer, ASSET_FUEL, fuelNeeded); if (ub > 0) usedAnyBound = true; }
+        if (sil > 0) { (ub,) = cargoLedger.consumeAssetBoundFirst(payer, RES_SILICON, sil); if (ub > 0) usedAnyBound = true; }
+        if (hexS > 0) { (ub,) = cargoLedger.consumeAssetBoundFirst(payer, RES_HEX_STEEL, hexS); if (ub > 0) usedAnyBound = true; }
+        if (cry > 0) { (ub,) = cargoLedger.consumeAssetBoundFirst(payer, RES_CRYSTAL, cry); if (ub > 0) usedAnyBound = true; }
     }
 
     function _checkRosterCap(uint256 fleetId) internal view returns (bool shouldSeedExisting) {
@@ -754,13 +768,19 @@ contract Shipyard is Ownable {
         uint256 fleetId,
         uint16 hullModelId,
         ShipHullRegistry.ShipHull memory hull,
-        bool shouldSeedExisting
+        bool shouldSeedExisting,
+        bool usedAnyBound
     ) internal {
         if (shouldSeedExisting) {
             uint16 existingHullId = cargoLedger.fleetHullModel(fleetId);
             fleetRoster.appendShipUnit(fleetId, existingHullId, _toShipUnit(shipHullRegistry.getShipHull(existingHullId)));
         }
         fleetRoster.appendShipUnit(fleetId, hullModelId, _toShipUnit(hull));
+        if (usedAnyBound) {
+            uint256 newIdx = fleetRoster.getRosterLength(fleetId) - 1;
+            uint256 newUnitId = fleetRoster.getShipUnitId(fleetId, newIdx);
+            fleetRoster.setUnitBoundBuilt(newUnitId, true);
+        }
     }
 
     function _toShipUnit(ShipHullRegistry.ShipHull memory h) internal pure returns (CombatMath.ShipUnit memory) {

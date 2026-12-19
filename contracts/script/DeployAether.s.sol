@@ -199,6 +199,8 @@ contract DeployAether is Script {
         fsm.setPlanetDocking(address(docking));
         shipModuleManager.setPlanetDocking(address(docking));
         mainPool.setPlanetDocking(address(docking));
+        derelictSalvage.setPlanetDocking(address(docking));
+        pioneerShip.setMainPlanetPool(address(mainPool));
         fuel.setMinter(address(mainPool), true);
         ledger.setAuthorizedModule(address(mainPool), true);
         mainPool.setBoundOutputEnabled(true);

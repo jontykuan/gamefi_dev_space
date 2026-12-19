@@ -63,6 +63,23 @@
     }
     .u08-hud strong { color: #7dd3fc; font-weight: 600; }
     .u08-hud .hud-sep { color: #475569; }
+    .chain-mismatch-banner {
+      display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 18px; background: rgba(220, 38, 38, 0.22); border-bottom: 1px solid #f87171; color: #fecaca; font-size: 0.85rem;
+    }
+    .orderbook-list { margin-top: 8px; max-height: 180px; overflow-y: auto; border: 1px solid #2c3e5e; border-radius: 6px; background: #020617; font-size: 0.78rem; }
+    .orderbook-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #1e293b; }
+    .orderbook-row:last-child { border-bottom: none; }
+    .modal-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 90; background: rgba(2, 6, 23, 0.78);
+      align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      max-width: 460px; width: 100%; background: #101828; border: 2px solid #dc2626;
+      border-radius: 10px; padding: 18px; color: #f8fafc; box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+    }
+    .btn-danger { background: #b91c1c; border-color: #ef4444; color: #fef2f2; }
   </style>
 </head>
 <body>
@@ -83,6 +100,11 @@
       <button id="btnConnectTop" type="button" style="width:auto;margin:0;">連線錢包</button>
     </div>
   </header>
+
+  <div id="chainMismatchBanner" class="chain-mismatch-banner" role="alert">
+    <span id="chainMismatchText">[警告] 錢包網路與目標部署鏈不一致，已阻擋鏈上寫入。</span>
+    <button id="btnSwitchTargetChain" type="button" class="btn-warn" style="width:auto;margin:0;padding:6px 12px;">切換至目標網路</button>
+  </div>
 
   <nav class="u08-tabs" role="tablist" aria-label="艦橋主選單">
     <button type="button" class="u08-tab-btn tab-btn active" data-tab="tab-bridge">新手艦橋</button>
@@ -192,30 +214,38 @@
         </div>
 
         <div class="card" id="cardUnloadRefine">
-          <h3>一鍵卸貨 &amp; REC-01～04 精煉</h3>
+          <h3>一鍵卸貨 &amp; REC-01～05 精煉</h3>
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>艦隊貨艙一鍵卸貨至錢包（停泊星球限定）</span></div>
+            <div class="sub-panel-title">
+              <span>艦隊貨艙一鍵卸貨至錢包（停泊星球限定）</span>
+              <button id="btnMaxUnload" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">一鍵全選</button>
+            </div>
             <div class="row">
               <div><label>卸貨資源</label><select id="unloadResourceId"><option value="1">矽鐵</option><option value="2">振晶</option><option value="3">精華</option><option value="4">海克斯鋼</option></select></div>
-              <div><label>卸貨數量</label><input id="unloadAmount" type="number" value="10" /></div>
+              <div><label>卸貨數量</label><input id="unloadAmount" type="number" min="1" value="1" /></div>
             </div>
+            <div id="unloadAvailableHint" class="tactical-hint">連線並同步經濟狀態後，將自動帶入目前可卸貨數量。</div>
             <button id="btnOneClickUnload" type="button" class="btn-ok">一鍵卸貨至錢包</button>
           </div>
 
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>配方精煉引擎（REC-01～04）</span></div>
+            <div class="sub-panel-title">
+              <span>配方精煉引擎（REC-01～05）</span>
+              <button id="btnMaxRefine" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">一鍵全選</button>
+            </div>
             <label>選擇配方</label>
             <select id="recRecipeSelect">
-              <option value="1">REC-01｜基礎礦石精煉（0 FUEL）</option>
-              <option value="2">REC-02｜高純矽鐵合成（0 FUEL）</option>
-              <option value="3">REC-03｜結構合金加工（0 FUEL）</option>
-              <option value="4">REC-04｜原液轉 FUEL（需中子離心廠，燒 15% 矽鐵）</option>
+              <option value="1">REC-01｜X 軸方向代幣精煉（1 振晶）</option>
+              <option value="2">REC-02｜Y 軸方向代幣精煉（1 振晶）</option>
+              <option value="3">REC-03｜Z 軸方向代幣精煉（1 振晶）</option>
+              <option value="4">REC-04｜精華轉 FUEL（需中子離心廠，燒 15% 矽鐵）</option>
+              <option value="5">REC-05｜海克斯鋼鍛造（3 矽鐵 + 1 振晶 + 2 FUEL）</option>
             </select>
             <div class="row">
-              <div><label>批次／原液投入量</label><input id="recBatchCount" type="number" value="10" /></div>
+              <div><label>精煉批次</label><input id="recBatchCount" type="number" min="1" value="1" /></div>
               <div><button id="btnExecuteRefine" type="button">執行配方精煉</button></div>
             </div>
-            <div id="recQuotePreview" class="tactical-hint">REC-04 需星球建有中子離心廠，否則按鈕將自動反灰提示。</div>
+            <div id="recQuotePreview" class="tactical-hint">優先扣除配給資源；REC-04 需星球建有中子離心廠。</div>
           </div>
         </div>
 
@@ -412,6 +442,18 @@
               </div>
             </div>
           </div>
+
+          <div class="sub-panel" id="panelAbandonFleet">
+            <div class="sub-panel-title"><span>緊急棄船與保底重置（高風險・不可復原）</span></div>
+            <div class="tactical-hint">放棄艦隊將立即釋放停泊泊位並銷毀該艦隊；當名下無任何存活艦隊時，可重置帳號並重領開拓者號整備保底。</div>
+            <div class="row">
+              <div><label>放棄艦隊 ID</label><input id="abandonFleetId" type="number" value="1" /></div>
+            </div>
+            <div class="row">
+              <div><button id="btnOpenAbandonModal" type="button" class="btn-danger">放棄指定艦隊</button></div>
+              <div><button id="btnOpenResetModal" type="button" class="btn-warn">重置帳號並重領保底</button></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -434,14 +476,27 @@
           </div>
           <label>有效區塊數（目前區塊 + offset）</label>
           <input id="orderExpiryOffset" type="number" value="200" />
+          <div id="orderTaxPreview" class="tactical-hint">掛單預估：上架手續費 5 FUEL（優先扣配給），成交後依星球稅率扣稅。</div>
           <button id="btnPlaceOrder" type="button">送出市場掛單</button>
           <div id="reasonPlaceOrder" class="disabled-reason"></div>
+
           <div class="sub-panel">
-            <div class="sub-panel-title"><span>吃單買入 / 撤銷掛單（防塵埃最小成交量 &gt;= 5，稅額 ceil 進位）</span></div>
+            <div class="sub-panel-title">
+              <span>現有物資市場掛單簿</span>
+              <button id="btnRefreshOrderbook" type="button" style="width:auto;margin:0;padding:4px 8px;font-size:0.75rem;">重新整理掛單簿</button>
+            </div>
+            <div id="orderbookList" class="orderbook-list">
+              <div class="orderbook-row"><span>點擊「重新整理掛單簿」載入鏈上有效掛單。</span></div>
+            </div>
+          </div>
+
+          <div class="sub-panel">
+            <div class="sub-panel-title"><span>吃單買入 / 撤銷掛單（最小成交量 &gt;= 5，自動檢查 FUEL 授權）</span></div>
             <div class="row">
-              <div><label>Order ID</label><input id="orderFillId" type="number" value="1" /></div>
+              <div><label>掛單編號</label><input id="orderFillId" type="number" value="1" /></div>
               <div><label>吃單數量（&gt;=5）</label><input id="orderFillAmount" type="number" value="5" /></div>
             </div>
+            <div id="fillTaxPreview" class="tactical-hint">吃單預估：請先載入掛單簿或輸入掛單編號，系統將於成交前試算稅額與實收量。</div>
             <div class="row">
               <div>
                 <button id="btnFillOrder" type="button" class="btn-ok">吃單買入</button>
@@ -650,6 +705,19 @@
       </div>
     </section>
   </main>
+
+  <div id="abandonConfirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="abandonModalTitle">
+    <div class="modal-dialog">
+      <h3 id="abandonModalTitle" style="color:#fca5a5;">高風險操作確認</h3>
+      <p id="abandonModalDesc" class="tactical-hint" style="margin:10px 0 14px;color:#e2e8f0;line-height:1.5;">
+        此操作不可復原，請確認您了解後果後再繼續。
+      </p>
+      <div class="row">
+        <button id="btnCancelAbandonAction" type="button">取消返回</button>
+        <button id="btnConfirmAbandonAction" type="button" class="btn-danger">確認執行</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="./dist/app.js"></script>
 </body>

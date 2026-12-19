@@ -318,34 +318,23 @@ contract SupercondCommAndBoundFuelTest is Test {
         ledger.creditBound(bob, 0, 100e18);
         uint256 fBob = fsm.createFleet(bob, 1, bytes32(uint256(77)));
 
-        // 1. Docking fee paid to planet owner MUST use tradable FUEL -> bound-only reverts BoundFuelForbiddenForDockingFee
+        // 1. S-19: Docking fee accepts bound FUEL FIRST (burned, NEVER transferred to planet owner as tradable FUEL)
         vm.prank(bob);
-        vm.expectRevert(
-            abi.encodeWithSelector(PlanetDocking.BoundFuelForbiddenForDockingFee.selector, bob, 10e18, 0, 100e18)
-        );
         docking.dockAtPlanet(fBob, p1, 2, 5e18);
-
-        // Once Bob has tradable FUEL, docking succeeds and bound FUEL remains untouched (100e18)
-        fuel.mint(bob, 10e18);
-        vm.startPrank(bob);
-        fuel.approve(address(docking), 10e18);
-        docking.dockAtPlanet(fBob, p1, 2, 5e18);
-        vm.stopPrank();
-        assertEq(fuel.balanceOf(alice), 10e18);
-        assertEq(ledger.getBoundBalance(bob, 0), 100e18);
+        assertEq(fuel.balanceOf(alice), 0, "Bound docking fee must NOT transfer to planet owner");
+        assertEq(ledger.getBoundBalance(bob, 0), 90e18, "10 FUEL consumed from Bob's bound balance");
 
         // 2. Pure Burn: Tow rescue consumes bound FUEL FIRST (50e18 from bound, 0 from unbound)
         vm.prank(bob);
         docking.undock(fBob);
         vm.prank(bob);
         ledger.towFleetToDefaultPlanet(fBob);
-        assertEq(ledger.getBoundBalance(bob, 0), 50e18);
+        assertEq(ledger.getBoundBalance(bob, 0), 40e18);
 
         // 3. Pure Burn: Demolish & Maintain in FacilityRegistry consume bound FUEL FIRST, then unbound remainder
         // Give Alice 15 bound FUEL + 20 unbound FUEL (total 35)
         ledger.creditBound(alice, 0, 15e18);
-        // Alice currently has 10e18 unbound from Bob's docking fee; mint 10 more -> 20e18 unbound
-        fuel.mint(alice, 10e18);
+        fuel.mint(alice, 20e18);
         facilities.setMaintainFuelCost(5e18);
 
         vm.startPrank(alice);
