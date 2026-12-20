@@ -127,10 +127,9 @@ contract S28a_PoseidonSpawnAndBoundMoveTest is Test {
         vm.expectRevert(Exploration.InvalidCoordHash.selector);
         exp.exploreChunk(fAlice, bytes32(0));
 
-        // Exact Poseidon2(0,0,0,0) coordHash succeeds uniformly
-        (bytes32 chunkId,) = deploy.exploration().exploreChunk(fAlice, spawnHash);
-        bytes32 expectedDerived = deploy.exploration().deriveExploreCoordHash(spawnHash, fAlice, 0);
-        assertEq(chunkId, deploy.exploration().computeChunkIdFromHash(expectedDerived), "Silent Harbor anti-collision chunkId derivation");
+        // S-31: Silent Harbor spawnCoordHash MUST revert CannotExploreAtSpawn (players must move out first)
+        vm.expectRevert(Exploration.CannotExploreAtSpawn.selector);
+        exp.exploreChunk(fAlice, spawnHash);
         vm.stopPrank();
     }
 }

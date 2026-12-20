@@ -44,6 +44,7 @@ export const CliDaemonExportSchema = z.object({
   exportedAtIso: z.string().min(1),
   chainId: z.number().int().positive(),
   rpcUrls: z.array(z.string().url()).min(1),
+  account: z.string().regex(/^0x[a-fA-F0-9]{40}$/).optional(),
   playerAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
   watchedFleetIds: z.array(z.string().min(1)),
   encryptedCoordSnapshotB64: z.string().min(1),

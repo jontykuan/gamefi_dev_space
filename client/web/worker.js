@@ -49,6 +49,7 @@ self.onmessage = async (e) => {
       self.postMessage({
         type: "proof",
         reqId: msg.reqId,
+        requestId: msg.requestId ?? msg.reqId,
         proofHex: result.proofHex,
         newCoordHash: result.newCoordHash,
         targetSectorId: result.targetSectorId.toString(),
@@ -69,6 +70,7 @@ self.onmessage = async (e) => {
     self.postMessage({
       type: "error",
       reqId: msg.reqId,
+      requestId: msg.requestId ?? msg.reqId,
       stage: msg.type || "unknown",
       message: err instanceof Error ? err.message : String(err),
     });

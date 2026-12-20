@@ -2,6 +2,8 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Exploration} from "../src/world/Exploration.sol";
+import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {DeployAether} from "../script/DeployAether.s.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
 import {IFleetState} from "../src/interfaces/IFleetState.sol";
@@ -137,20 +139,25 @@ contract S19BoundLoopAndRecoveryTest is Test {
 
     /// @notice (d) Exploration.commits returns exact 7-tuple (explorer, fleetId, zoneId, sectorId, targetRound, coordHash, finalized).
     function test_S19d_ExplorationCommitsStructLayoutMatchesFrontendAndKeeper() public {
-        bytes32 salt = bytes32(uint256(12345));
-        int32 x = 300;
-        int32 y = 400;
-        int32 z = 0;
-        bytes32 ch = deploy.coordHasher().hashCoord(x, y, z, salt);
-        uint32 sec = deploy.planets().computeSectorId(x, y, z);
+        bytes32 ch = deploy.coordHasher().hashCoord(300, 400, 0, bytes32(uint256(12345)));
+        uint32 sec = deploy.planets().computeSectorId(300, 400, 0);
 
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
-        ch = deploy.pioneerShip().spawnCoordHash();
-        sec = deploy.pioneerShip().spawnSectorId();
-        (bytes32 chunkId, uint32 zoneId) = deploy.exploration().exploreChunk(fId, ch);
         vm.stopPrank();
+        uint256 fId;
+        {
+            FleetStateMachine fsmRef = deploy.fsm();
+            vm.prank(fsmRef.owner());
+            fId = fsmRef.createFleet(alice, sec, ch);
+        }
+        bytes32 chunkId;
+        uint32 zoneId;
+        {
+            Exploration expRef = deploy.exploration();
+            vm.prank(alice);
+            (chunkId, zoneId) = expRef.exploreChunk(fId, ch);
+        }
 
         (
             address explorer,
@@ -169,7 +176,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
         assertEq(cZoneId, zoneId);
         assertEq(cSectorId, sec);
         assertEq(cTargetRound, 1000);
-        assertEq(cCoordHash, deploy.exploration().deriveExploreCoordHash(ch, fId, 0));
+        assertEq(cCoordHash, ch);
         assertFalse(cFinalized);
     }
 }

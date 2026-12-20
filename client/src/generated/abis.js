@@ -428,35 +428,6 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
-    "name": "deriveExploreCoordHash",
-    "inputs": [
-      {
-        "name": "baseCoordHash",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      },
-      {
-        "name": "fleetId",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "nonce",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      }
-    ],
-    "stateMutability": "pure"
-  },
-  {
-    "type": "function",
     "name": "exploreChunk",
     "inputs": [
       {
@@ -789,6 +760,11 @@ export const EXPLORATION_ABI = [
         "internalType": "bytes32"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "CannotExploreAtSpawn",
+    "inputs": []
   },
   {
     "type": "error",
@@ -8322,6 +8298,17 @@ export const CARGO_LEDGER_ABI = [
         "name": "currentState",
         "type": "uint8",
         "internalType": "enum IFleetState.FleetState"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "FleetIsTowImpounded",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ]
   },

@@ -189,6 +189,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     ///         Requires the fleet to be docked at `planetId` (`dockedPlanetId == planetId`).
     function loadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
+        if (isTowImpoundZone[fleetId]) revert FleetIsTowImpounded(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
         IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
@@ -207,6 +208,7 @@ contract CargoLedger is ICargoLedger, Ownable {
     function unloadCargo(uint256 fleetId, uint256 planetId, uint16 resourceId, uint256 amount) external override {
         if (amount == 0) revert ZeroAmount();
         if (_lootLocked[fleetId]) revert CargoLootLocked(fleetId);
+        if (isTowImpoundZone[fleetId]) revert FleetIsTowImpounded(fleetId);
         IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
@@ -264,6 +266,7 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     uint256 public towImpoundReleaseFee = 25e18;
     error FleetNotInTowImpoundZone(uint256 fleetId);
+    error FleetIsTowImpounded(uint256 fleetId);
     event TowImpoundZoneReleased(uint256 indexed fleetId, address indexed owner, uint256 feePaid);
 
     /// @notice S-28b: Player self-pay redemption entry to exit tow impound zone (bound-first FUEL).
@@ -271,12 +274,12 @@ contract CargoLedger is ICargoLedger, Ownable {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
         if (!isTowImpoundZone[fleetId]) revert FleetNotInTowImpoundZone(fleetId);
+        isTowImpoundZone[fleetId] = false;
         IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         uint256 fee = towImpoundReleaseFee;
         if (fee > 0) {
             _consumeAssetBoundFirst(msg.sender, ASSET_FUEL, fee);
         }
-        isTowImpoundZone[fleetId] = false;
         fleetState.touchAction(fleetId);
         emit TowImpoundZoneReleased(fleetId, msg.sender, fee);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
+import {FleetStateMachine} from "../../src/core/FleetStateMachine.sol";
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {DeployAether} from "../../script/DeployAether.s.sol";
@@ -79,9 +80,13 @@ contract FullPlayerJourneyAndLensTest is Test {
         (, ctx.bobFleet) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
         vm.stopPrank();
 
-        // Stage 4a: Exploration with authentic Drand Quicknet Round 1000 BLS12-381 proof
+        // Stage 4a: S-31 Exploration from deep-space Poseidon2 coordinate with authentic Drand Quicknet Round 1000 proof
+        address fsmOwner = deploy.fsm().owner();
+        FleetStateMachine fsmRef = deploy.fsm();
+        vm.prank(fsmOwner);
+        uint256 aliceExploreFleet = fsmRef.createFleet(alice, ctx.startSector, ctx.startCoordHash);
         vm.startPrank(alice);
-        (bytes32 chunkId,) = deploy.exploration().exploreChunk(ctx.aliceFleet, deploy.pioneerShip().spawnCoordHash());
+        (bytes32 chunkId,) = deploy.exploration().exploreChunk(aliceExploreFleet, ctx.startCoordHash);
         vm.stopPrank();
 
         vm.warp(vm.getBlockTimestamp() + QUICKNET_PERIOD);

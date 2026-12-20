@@ -68,6 +68,7 @@ contract Exploration {
     error AlreadyFinalized(bytes32 chunkId);
     error FleetIsDerelict(uint256 fleetId);
     error InvalidCoordHash();
+    error CannotExploreAtSpawn();
     error UnauthorizedExplorer();
     error InvalidFirstDiscoveryBonusBps(uint256 bps);
     error ExploreCommitExpired(bytes32 chunkId, uint64 deadlineRound, uint64 currentRound);
@@ -130,15 +131,6 @@ contract Exploration {
         return uint32(uint256(keccak256(abi.encodePacked("AETHER_ZONE", sectorId, coordHash))));
     }
 
-    /// @notice S-25a: Deterministic on-chain exploration chunk hash for fleets departing Silent Harbor.
-    function deriveExploreCoordHash(bytes32 baseCoordHash, uint256 fleetId, uint256 nonce)
-        public
-        pure
-        returns (bytes32)
-    {
-        return keccak256(abi.encodePacked(baseCoordHash, fleetId, nonce));
-    }
-
     function exploreChunk(
         uint256 fleetId,
         bytes32 coordHash
@@ -151,12 +143,12 @@ contract Exploration {
             revert InvalidCoordHash();
         }
         bytes32 spawnHash = IFleetStateLockGuard(address(fleetState)).spawnCoordHash();
-        bytes32 effCoordHash = (spawnHash != bytes32(0) && coordHash == spawnHash)
-            ? deriveExploreCoordHash(coordHash, fleetId, fleetExploreNonce[fleetId])
-            : coordHash;
+        if (info.dockedPlanetId == 1 || (spawnHash != bytes32(0) && coordHash == spawnHash)) {
+            revert CannotExploreAtSpawn();
+        }
 
-        chunkId = computeChunkIdFromHash(effCoordHash);
-        zoneId = computeZoneIdFromHash(info.sectorId, effCoordHash);
+        chunkId = computeChunkIdFromHash(coordHash);
+        zoneId = computeZoneIdFromHash(info.sectorId, coordHash);
         uint32 computedSectorId = info.sectorId;
         if (commits[chunkId].explorer != address(0)) revert ChunkAlreadyExplored(chunkId);
 
@@ -183,7 +175,7 @@ contract Exploration {
             targetRound: targetRound,
             deadlineRound: deadlineRound,
             lockedProbBps: lockedProbBps,
-            coordHash: effCoordHash,
+            coordHash: coordHash,
             finalized: false
         });
 

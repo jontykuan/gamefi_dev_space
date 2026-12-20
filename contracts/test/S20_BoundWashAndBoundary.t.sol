@@ -7,6 +7,7 @@ import {ICargoLedger} from "../src/interfaces/ICargoLedger.sol";
 import {CargoLedger} from "../src/core/CargoLedger.sol";
 import {OrderbookMarket} from "../src/world/OrderbookMarket.sol";
 import {Shipyard} from "../src/core/Shipyard.sol";
+import {Exploration} from "../src/world/Exploration.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {PlanetDocking} from "../src/world/PlanetDocking.sol";
 import {DerelictSalvage} from "../src/world/DerelictSalvage.sol";
@@ -34,7 +35,7 @@ contract S20_BoundWashAndBoundaryTest is Test {
         deployer = deploy.ledger().owner();
     }
 
-    function _onboardAndDockAtSilentHarbor(address player, bytes32 saltTag) internal returns (uint256 fleetId) {
+    function _onboardAndDockAtSilentHarbor(address player, bytes32) internal returns (uint256 fleetId) {
         vm.startPrank(player);
         deploy.pioneerShip().claimStarterPack();
         (, fleetId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
@@ -252,11 +253,17 @@ contract S20_BoundWashAndBoundaryTest is Test {
         CargoLedger ledger = deploy.ledger();
         vm.startPrank(alice);
         deploy.pioneerShip().claimStarterPack();
+        vm.stopPrank();
         bytes32 salt = keccak256("t1-salt");
         bytes32 coordHash = deploy.coordHasher().hashCoord(100, 200, 300, salt);
-        (, uint256 fId) = deploy.pioneerShip().mintPioneerShip(0, bytes32(0));
-        (bytes32 chunkId,) = deploy.exploration().exploreChunk(fId, deploy.pioneerShip().spawnCoordHash());
-        vm.stopPrank();
+        uint32 sec = deploy.fsm().computeSectorId(100, 200, 300);
+        address fsmOwner = deploy.fsm().owner();
+        FleetStateMachine fsmRef = deploy.fsm();
+        vm.prank(fsmOwner);
+        uint256 fId = fsmRef.createFleet(alice, sec, coordHash);
+        Exploration expRef = deploy.exploration();
+        vm.prank(alice);
+        (bytes32 chunkId,) = expRef.exploreChunk(fId, coordHash);
 
         uint256 aliceBoundBefore = ledger.getBoundBalance(alice, 0);
         uint256 keeperBoundBefore = ledger.getBoundBalance(keeper, 0);

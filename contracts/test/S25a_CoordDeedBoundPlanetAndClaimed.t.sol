@@ -70,8 +70,9 @@ contract S25a_CoordDeedBoundPlanetAndClaimedTest is Test {
         exploration.exploreChunk(fAlice, bytes32(0));
 
         bytes32 spawnHash = fsm.spawnCoordHash();
-        (bytes32 chunk1,) = exploration.exploreChunk(fAlice, spawnHash);
-        assertEq(chunk1, exploration.computeChunkIdFromHash(exploration.deriveExploreCoordHash(spawnHash, fAlice, 0)));
+        // S-31: Exploring at Silent Harbor / spawnCoordHash MUST revert CannotExploreAtSpawn
+        vm.expectRevert(Exploration.CannotExploreAtSpawn.selector);
+        exploration.exploreChunk(fAlice, spawnHash);
         vm.stopPrank();
     }
 
@@ -173,9 +174,14 @@ contract S25a_CoordDeedBoundPlanetAndClaimedTest is Test {
         assertGt(claimedBeforeSpend, 0);
         assertEq(claimedBeforeSpend, mainPool.accountTotalClaimed(alice));
 
-        // Spend bound FUEL via exploration -> cumulativeClaimed MUST NOT decrease
-        exploration.exploreChunk(fAlice, fsm.spawnCoordHash());
-        assertEq(mainPool.cumulativeClaimed(alice), claimedBeforeSpend);
         vm.stopPrank();
+        // Spend bound FUEL via deep-space exploration -> cumulativeClaimed MUST NOT decrease
+        bytes32 deepHash = keccak256("s25a_5_deep");
+        uint32 deepSec = fsm.computeSectorId(10, 0, 0);
+        vm.prank(deployer);
+        uint256 fAliceDeep = fsm.createFleet(alice, deepSec, deepHash);
+        vm.prank(alice);
+        exploration.exploreChunk(fAliceDeep, deepHash);
+        assertEq(mainPool.cumulativeClaimed(alice), claimedBeforeSpend);
     }
 }

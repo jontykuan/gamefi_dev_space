@@ -277,6 +277,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
         if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
         _requireNotLockedOrImpounded(fleetId);
+        if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isTowImpoundZone(fleetId)) {
+            revert FleetIsTowImpounded(fleetId);
+        }
     }
 
     function setFleetFuelBurnBps(uint256 fleetId, uint16 bps) external onlyModuleOrOwner {
@@ -552,9 +555,6 @@ contract FleetStateMachine is IFleetState, Ownable {
             revert UnauthorizedFleetCaller(msg.sender);
         }
         requireActiveAndNotLocked(fleetId);
-        if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isTowImpoundZone(fleetId)) {
-            revert FleetIsTowImpounded(fleetId);
-        }
         if (!isTransitionAllowed(f.state, FleetState.InTransit)) {
             revert InvalidStateTransition(fleetId, f.state, FleetState.InTransit);
         }
@@ -874,6 +874,9 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
         _requireNotLockedOrImpounded(fleetId);
+        if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isTowImpoundZone(fleetId)) {
+            revert FleetIsTowImpounded(fleetId);
+        }
         FleetState from = f.state;
         if (!isTransitionAllowed(from, FleetState.Derelict)) {
             revert InvalidStateTransition(fleetId, from, FleetState.Derelict);

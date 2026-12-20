@@ -288,6 +288,7 @@ export interface CliDaemonExportPayload {
   exportedAtIso: string;
   chainId: number;
   rpcUrls: string[];
+  account: Hex;
   playerAddress: Hex;
   watchedFleetIds: string[];
   encryptedCoordSnapshotB64: string;
@@ -297,15 +298,18 @@ export interface CliDaemonExportPayload {
 export function buildCliDaemonExport(params: {
   chainId: number;
   rpcUrls: string[];
+  account?: Hex;
   playerAddress: Hex;
   watchedFleetIds: bigint[];
   encryptedCoordSnapshotB64: string;
 }): CliDaemonExportPayload {
+  const acct = params.account || params.playerAddress;
   return {
     schema: "aether-cli-daemon-v1",
     exportedAtIso: new Date().toISOString(),
     chainId: params.chainId,
     rpcUrls: params.rpcUrls,
+    account: acct,
     playerAddress: params.playerAddress,
     watchedFleetIds: params.watchedFleetIds.map((id) => id.toString()),
     encryptedCoordSnapshotB64: params.encryptedCoordSnapshotB64,

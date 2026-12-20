@@ -80,7 +80,7 @@ contract S29a_SectorBindingAndNewbieMoveTest is Test {
         assertEq(fsm.getFleetInfo(fCharlie).dockedPlanetId, 0);
     }
 
-    /// @notice S-29a #3: Multiple newbies exploring from Silent Harbor never collide, and fleetExploreNonce increments.
+    /// @notice S-29a #3 (updated S-31): Exploring at Silent Harbor reverts; departing to distinct Poseidon2 coords never collides and increments fleetExploreNonce.
     function test_S29a_3_MultiNewbieExploreNoCollisionAndNonceIncrements() public {
         uint256 fAlice = _onboard(alice);
         uint256 fBob = _onboard(bob);
@@ -90,27 +90,28 @@ contract S29a_SectorBindingAndNewbieMoveTest is Test {
         assertEq(exp.fleetExploreNonce(fAlice), 0);
         assertEq(exp.fleetExploreNonce(fBob), 0);
 
+        // S-31: At Silent Harbor, exploreChunk reverts CannotExploreAtSpawn
         vm.prank(alice);
-        (bytes32 chunkAlice1,) = exp.exploreChunk(fAlice, spawnHash);
-        assertEq(exp.fleetExploreNonce(fAlice), 1, "Alice nonce must increment to 1");
+        vm.expectRevert(Exploration.CannotExploreAtSpawn.selector);
+        exp.exploreChunk(fAlice, spawnHash);
+
+        // Distinct deep-space Poseidon2 coordinates produce distinct chunkIds and increment fleetExploreNonce
+        bytes32 chAlice1 = deploy.coordHasher().hashCoord(1, 0, 0, bytes32(uint256(1)));
+        bytes32 chBob1 = deploy.coordHasher().hashCoord(2, 0, 0, bytes32(uint256(2)));
+        uint32 sec1 = deploy.fsm().computeSectorId(1, 0, 0);
+        vm.startPrank(deployer);
+        uint256 fAliceDeep = deploy.fsm().createFleet(alice, sec1, chAlice1);
+        uint256 fBobDeep = deploy.fsm().createFleet(bob, sec1, chBob1);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        (bytes32 chunkAlice1,) = exp.exploreChunk(fAliceDeep, chAlice1);
+        assertEq(exp.fleetExploreNonce(fAliceDeep), 1, "Alice nonce must increment to 1");
 
         vm.prank(bob);
-        (bytes32 chunkBob1,) = exp.exploreChunk(fBob, spawnHash);
-        assertEq(exp.fleetExploreNonce(fBob), 1, "Bob nonce must increment to 1");
-        assertTrue(chunkAlice1 != chunkBob1, "Alice and Bob Silent Harbor chunks must not collide");
-
-        // Top up Alice with 55 FUEL for 2nd explore
-        address fuelMinter = address(deploy.fsm());
-        address fuelAddr = address(deploy.fuel());
-        vm.prank(fuelMinter);
-        FuelToken(fuelAddr).mint(alice, 55e18);
-        vm.prank(alice);
-        deploy.fuel().approve(address(exp), type(uint256).max);
-        // Second explore by Alice also produces a unique chunkId and increments nonce to 2
-        vm.prank(alice);
-        (bytes32 chunkAlice2,) = exp.exploreChunk(fAlice, spawnHash);
-        assertEq(exp.fleetExploreNonce(fAlice), 2, "Alice nonce must increment to 2");
-        assertTrue(chunkAlice2 != chunkAlice1, "Repeat explore must not collide");
+        (bytes32 chunkBob1,) = exp.exploreChunk(fBobDeep, chBob1);
+        assertEq(exp.fleetExploreNonce(fBobDeep), 1, "Bob nonce must increment to 1");
+        assertTrue(chunkAlice1 != chunkBob1, "Alice and Bob deep-space chunks must not collide");
     }
 
     /// @notice S-29a #4: Starter pack grants bound FOLD-X/Y/Z and initiateMove consumes bound axes first (zero tradable tokens needed).

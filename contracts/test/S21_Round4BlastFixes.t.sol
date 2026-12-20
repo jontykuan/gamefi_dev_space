@@ -294,8 +294,8 @@ contract S21_Round4BlastFixesTest is Test {
     function test_S21_2_DerelictGuardsAndFinalizePreStateChecks() public {
         uint256 fTransit = _spawnFleet(alice, 1, keccak256("s21_der_tr"));
         uint256 fBattle = _spawnFleet(alice, 1, keccak256("s21_der_bt"));
-        bytes32 derHash = planets.planetCoordHash(1);
-        uint256 fDerelict = _spawnFleet(alice, planets.computeSectorId(0, 0, 0), derHash);
+        bytes32 derHash = keccak256("s21_der_deep");
+        uint256 fDerelict = _spawnFleet(alice, planets.computeSectorId(10, 0, 0), derHash);
 
         vm.startPrank(deployer);
         fsm.transitionState(fTransit, IFleetState.FleetState.InTransit);
@@ -309,7 +309,6 @@ contract S21_Round4BlastFixesTest is Test {
         fuel.approve(address(ledger), type(uint256).max);
         fuel.approve(address(docking), type(uint256).max);
         (bytes32 chunkId,) = exploration.exploreChunk(fDerelict, derHash);
-        docking.dockAtPlanet(fDerelict, 1, 1, type(uint256).max);
         fsm.abandonFleet(fDerelict);
         vm.stopPrank();
 

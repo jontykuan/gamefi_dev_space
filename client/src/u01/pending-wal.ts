@@ -324,18 +324,6 @@ export class EncryptedIndexedDbWal {
     );
   }
 
-  private buildAadV3(
-    account: string,
-    chainId: number,
-    entryId: string,
-    fleetId: string,
-    action: string
-  ): Uint8Array {
-    return new TextEncoder().encode(
-      `aether:wal:v3:${account.toLowerCase()}:${Number(chainId || 0)}:${entryId}:${fleetId}:${action}`
-    );
-  }
-
   private recordDeleteTombstone(id: string): void {
     this.deletedIds.add(id);
     const ts = Date.now();
@@ -469,26 +457,23 @@ export class EncryptedIndexedDbWal {
     recChainId: number,
     key: CryptoKey
   ): Promise<ArrayBuffer> {
-    // U-16b: Legacy v2 format is permanently disabled/isolated (reject any record with aadVersion < 3)
+    // U-19b: Legacy v3 and older formats are permanently disabled (no auto-upgrade to v4; reject & prompt cache clear + re-sign)
     const ver = Number(rec.aadVersion || 0);
-    if (ver < 3) {
-      throw new Error(`已停用並隔離舊版 WAL 格式（aadVersion=${ver}）`);
+    if (ver < 4) {
+      throw new Error(`偵測到已停用的舊版加密座標快取（aadVersion=${ver}），已拒絕載入；請清除本機快取並重新完成錢包簽章。`);
     }
     const iv = b64ToBytes(rec.iv);
     const cipher = b64ToBytes(rec.ciphertext);
-    const aad =
-      ver >= 4
-        ? this.buildAadV4(account, recChainId, {
-            id: rec.id,
-            fleetId: rec.fleetId,
-            action: rec.action,
-            status: rec.status,
-            txHash: rec.txHash,
-            createdAt: rec.createdAt,
-            updatedAt: rec.updatedAt,
-            errorZh: rec.errorZh,
-          })
-        : this.buildAadV3(account, recChainId, rec.id, rec.fleetId, rec.action);
+    const aad = this.buildAadV4(account, recChainId, {
+      id: rec.id,
+      fleetId: rec.fleetId,
+      action: rec.action,
+      status: rec.status,
+      txHash: rec.txHash,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+      errorZh: rec.errorZh,
+    });
     return await globalThis.crypto.subtle.decrypt(
       { name: "AES-GCM", iv: iv as BufferSource, additionalData: aad as BufferSource },
       key,
@@ -518,18 +503,25 @@ export class EncryptedIndexedDbWal {
         return this.getAll();
       }
       const decrypted: WalEntry[] = [];
-      const upgradeFailures: string[] = [];
+      const legacyRejections: string[] = [];
       for (const rec of rawRecords) {
         if (this.isTombstoned(rec.id, account, rec.createdAt)) {
           continue;
         }
+        const recChainId = Number(rec.chainId ?? chainId ?? 0);
+        if (chainId && rec.chainId != null && recChainId !== chainId) {
+          continue;
+        }
+        // U-19b: Strictly reject legacy aadVersion < 4 (including v3); NEVER auto-upgrade or write v4
+        const ver = Number(rec.aadVersion || 0);
+        if (ver < 4) {
+          legacyRejections.push(
+            `偵測到已停用的舊版加密座標快取（紀錄 ${rec.id}，aadVersion=${ver}），已拒絕載入；請清除本機快取並重新完成錢包簽章。`
+          );
+          continue;
+        }
         let entry: WalEntry;
-        let recChainId = 0;
         try {
-          recChainId = Number(rec.chainId ?? chainId ?? 0);
-          if (chainId && rec.chainId != null && recChainId !== chainId) {
-            continue;
-          }
           const plainBuf = await this.decryptRecord(rec, account, recChainId, key);
           const secret = JSON.parse(new TextDecoder().decode(plainBuf));
           entry = {
@@ -554,22 +546,6 @@ export class EncryptedIndexedDbWal {
           // Ignore records that fail AES-GCM auth tag verification
           continue;
         }
-        // U-18b: Immediately upgrade legacy aadVersion===3 records to aadVersion===4 in-place
-        if (Number(rec.aadVersion || 0) === 3) {
-          if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
-            return this.getAll();
-          }
-          try {
-            const upgraded = await this.encryptRecord(entry, { account, chainId: recChainId, key });
-            await idbPutRecord(upgraded);
-          } catch (upgradeErr) {
-            // Isolate failed v3 record (never load un-upgraded v3 into memory) and report error
-            upgradeFailures.push(
-              `WAL 紀錄 ${rec.id} v3→v4 升級失敗：${upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr)}`
-            );
-            continue;
-          }
-        }
         decrypted.push(entry);
       }
       // Final stale-generation check before committing to memory
@@ -592,8 +568,8 @@ export class EncryptedIndexedDbWal {
       }
       const merged = Array.from(mergedById.values()).sort((a, b) => a.createdAt - b.createdAt);
       this.entries = merged;
-      if (upgradeFailures.length > 0) {
-        throw new Error(upgradeFailures.join("；"));
+      if (legacyRejections.length > 0) {
+        throw new Error(legacyRejections.join("；"));
       }
       return this.getAll();
     } finally {
