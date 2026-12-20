@@ -440,6 +440,24 @@ function bindWalletProviderEvents() {
             if (el("networkSelect")) el("networkSelect").value = String(activeDeployment.chainId);
             renderDeploymentsTable();
             matchedValid = true;
+            if (candidate.rpc && typeof fetch === "function") {
+              ensureRpcMatchesDeployment(candidate).catch((err) => {
+                debugLog("chain-switch-onchain-verify-failed", String(err));
+                deploymentsConfigValid = false;
+                deploymentsConfigErrors = [String(err?.message || err)];
+                const errMsg = `【網路阻斷】鏈上合約驗證失敗：${deploymentsConfigErrors.join("；")}`;
+                if (el("deploymentsAddressTable")) el("deploymentsAddressTable").textContent = errMsg;
+                if (el("chainMismatchBanner")) {
+                  el("chainMismatchBanner").style.display = "flex";
+                  if (el("chainMismatchText")) el("chainMismatchText").textContent = errMsg;
+                }
+                document.querySelectorAll("button").forEach((b) => {
+                  if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx"].includes(b.id) && b.id.startsWith("btn")) {
+                    b.disabled = true;
+                  }
+                });
+              });
+            }
           } else {
             activeDeployment = null;
             deploymentsConfigValid = false;
@@ -636,10 +654,12 @@ function setSrsStatus(ready, loading, text, failed = false) {
   srsReady = ready;
   srsLoading = loading;
   if (el("srsStatus")) el("srsStatus").textContent = text;
-  const btn = el("btnProve");
-  if (btn) {
-    btn.disabled = !ready || !activeAccount;
-    btn.title = ready ? "" : "航行證明參數載入完成後即可產生證明";
+  for (const id of ["btnProve", "btnInitiateMove"]) {
+    const btn = el(id);
+    if (btn) {
+      btn.disabled = !ready || !activeAccount;
+      btn.title = ready ? "" : "航行證明參數載入完成後即可產生證明";
+    }
   }
   const retryBtn = el("btnRetrySrs");
   if (retryBtn) {
@@ -785,8 +805,20 @@ export async function initDeploymentsConfig(preferredChainId = null) {
   if (activeDeployment?.rpc && typeof fetch === "function") {
     ensureRpcMatchesDeployment(activeDeployment).catch((err) => {
       debugLog("boot-onchain-deployment-verify-warn", String(err));
-      if (el("deploymentsAddressTable") && !deploymentsConfigValid) {
-        el("deploymentsAddressTable").textContent = `【鏈上合約驗證失敗】${String(err?.message || err)}`;
+      if (!deploymentsConfigValid) {
+        const errMsg = `【鏈上合約驗證失敗】${String(err?.message || err)}`;
+        if (el("deploymentsAddressTable")) {
+          el("deploymentsAddressTable").textContent = errMsg;
+        }
+        if (el("chainMismatchBanner")) {
+          el("chainMismatchBanner").style.display = "flex";
+          if (el("chainMismatchText")) el("chainMismatchText").textContent = errMsg;
+        }
+        document.querySelectorAll("button").forEach((b) => {
+          if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnClearWal", "btnForceUnlockTx"].includes(b.id) && b.id.startsWith("btn")) {
+            b.disabled = true;
+          }
+        });
       }
       updateChainMismatchBanner(activeChainId || activeDeployment?.chainId);
     });
@@ -990,9 +1022,65 @@ const TX_LOCK_DROPPED_MS = 60_000;
 const MAX_PENDING_RELOAD_NOTICES = 5;
 const inFlightActions = new Set();
 const actionButtonRegistry = new Map();
-let activeTxContext = null;
+const activeTxContextsByAction = new Map();
 const txContextByHash = new Map();
 const txTargetByHash = new Map();
+
+function updateForceUnlockButtonVisibility() {
+  const btn = el("btnForceUnlockTx");
+  if (!btn || typeof window === "undefined") return;
+  let hasLock = inFlightActions.size > 0;
+  if (!hasLock) {
+    const acc = txLockScopeAccount(activeAccount);
+    const cid = Number(activeChainId || activeDeployment?.chainId || 0);
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      const meta = parseTxLockStorageKey(k || "");
+      if (!meta) continue;
+      if (meta.account && activeAccount && meta.account !== acc) continue;
+      if (meta.chainId && cid && meta.chainId !== cid) continue;
+      if (readTxLock(meta.actionKey, acc, cid)) {
+        hasLock = true;
+        break;
+      }
+    }
+  }
+  btn.style.display = hasLock ? "inline-flex" : "none";
+}
+
+function forceUnlockAllPendingTxLocks() {
+  stopTxLockPoller();
+  const acc = txLockScopeAccount(activeAccount);
+  const cid = Number(activeChainId || activeDeployment?.chainId || 0);
+  let cleared = 0;
+  if (typeof window !== "undefined") {
+    const keys = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) {
+      const meta = parseTxLockStorageKey(k);
+      if (!meta) continue;
+      if (meta.account && activeAccount && meta.account !== acc) continue;
+      if (meta.chainId && cid && meta.chainId !== cid) continue;
+      clearTxLock(meta.actionKey, "failed", meta.account || acc, meta.chainId || cid);
+      syncButtonLockFromCrossTab(meta.actionKey, false);
+      cleared++;
+    }
+  }
+  for (const actionKey of Array.from(inFlightActions)) {
+    inFlightActions.delete(actionKey);
+    activeTxContextsByAction.delete(actionKey);
+    syncButtonLockFromCrossTab(actionKey, false);
+    cleared++;
+  }
+  for (const [, btn] of actionButtonRegistry.entries()) {
+    if (btn) btn.disabled = false;
+  }
+  updateForceUnlockButtonVisibility();
+  playerLog("connLog", cleared > 0 ? `已手動解除 ${cleared} 筆卡住的交易鎖定，所有操作按鈕已恢復可用。` : "目前沒有待解除的交易鎖定。");
+}
 const txLockChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("aether_u11_tx_locks") : null;
 
 let txLockPollTimer = null;
@@ -1071,6 +1159,7 @@ function writeTxLock(record) {
     if (scoped.status === "pending" && scoped.txHash) {
       startTxLockPoller();
     }
+    updateForceUnlockButtonVisibility();
   } catch {}
 }
 
@@ -1081,6 +1170,7 @@ function clearTxLock(actionKey, finalStatus = "confirmed", account = activeAccou
     window.localStorage.removeItem(txLockStorageKey(actionKey, acc, cid));
     window.localStorage.removeItem(`${TX_LOCK_PREFIX}${acc}:${actionKey}`);
     txLockChannel?.postMessage({ type: "unlock", actionKey, account: acc, chainId: cid, status: finalStatus });
+    updateForceUnlockButtonVisibility();
   } catch {}
 }
 
@@ -1171,8 +1261,8 @@ async function fetchAccountNonce(account) {
   if (!account) return null;
   try {
     const hex = window.ethereum
-      ? await window.ethereum.request({ method: "eth_getTransactionCount", params: [account, "latest"] })
-      : await rpc("eth_getTransactionCount", [account, "latest"]);
+      ? await window.ethereum.request({ method: "eth_getTransactionCount", params: [account, "pending"] })
+      : await rpc("eth_getTransactionCount", [account, "pending"]);
     return parseInt(hex, 16);
   } catch {
     return null;
@@ -1289,11 +1379,24 @@ async function tryResolvePendingTxLock(lock) {
     // Dropped tx detection: not in mempool and no receipt past grace window -> safely unlock
     if (txInMempool === false) {
       const droppedGraceMs = Number((typeof window !== "undefined" && window.__AETHER_TEST_DROPPED_TX_MS__) || TX_LOCK_DROPPED_MS);
-      const missingSince = Number(lock.missingSince || lock.timestamp || 0);
-      if (missingSince > 0 && Date.now() - missingSince >= droppedGraceMs) {
+      const now = Date.now();
+      const missingSince = Number(lock.missingSince || 0);
+      if (!missingSince) {
+        const recordedSince = Number(lock.timestamp || now);
+        if (now - recordedSince >= droppedGraceMs) {
+          clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId);
+          return { resolved: true, outcome: "dropped" };
+        }
+        writeTxLock({ ...lock, missingSince: now });
+      } else if (now - missingSince >= droppedGraceMs) {
         clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId);
         return { resolved: true, outcome: "dropped" };
       }
+    }
+    // Hard stale fallback so permanently dropped/untracked tx never locks UI forever
+    if (Date.now() - Number(lock.timestamp || 0) >= TX_LOCK_STALE_MS) {
+      clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId);
+      return { resolved: true, outcome: "dropped" };
     }
     return { resolved: false, outcome: "pending" };
   }
@@ -1304,7 +1407,7 @@ async function tryResolvePendingTxLock(lock) {
   return { resolved: false, outcome: "pending" };
 }
 
-async function sendTx(to, data, gasLimit = "0x186a00") {
+async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   if (!deploymentsConfigValid) {
     throw new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
   }
@@ -1332,15 +1435,25 @@ async function sendTx(to, data, gasLimit = "0x186a00") {
   if (txHash && to) {
     txTargetByHash.set(String(txHash).toLowerCase(), String(to).toLowerCase());
   }
-  const boundCtx = activeTxContext;
+  let boundCtx = explicitTxCtx;
+  if (!boundCtx && activeTxContextsByAction.size === 1) {
+    boundCtx = activeTxContextsByAction.values().next().value;
+  }
   if (boundCtx) {
+    const txBound = {
+      ...boundCtx,
+      txHash,
+      nonce: nonceBeforeSend,
+      account: activeAccount,
+      chainId: targetChainId,
+    };
     boundCtx.txHash = txHash;
     boundCtx.nonce = nonceBeforeSend;
     boundCtx.account = activeAccount;
     boundCtx.chainId = targetChainId;
     txContextByHash.set(txHash, boundCtx);
     writeTxLock({
-      actionKey: boundCtx.actionKey,
+      actionKey: txBound.actionKey,
       txHash,
       nonce: nonceBeforeSend,
       account: activeAccount,
@@ -1418,7 +1531,7 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
     }
     await new Promise((r) => setTimeout(r, Math.min(400, Math.max(25, effectiveTimeout / 4))));
   }
-  const targetCtx = txContextByHash.get(txHash) || activeTxContext;
+  const targetCtx = txContextByHash.get(txHash);
   if (targetCtx) {
     targetCtx.timedOut = true;
     targetCtx.txHash = txHash;
@@ -1444,8 +1557,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
   }
   inFlightActions.add(actionKey);
   const ctx = { actionKey, txHash: null, nonce: null, account: activeAccount, chainId: activeChainId, timedOut: false };
-  const prevCtx = activeTxContext;
-  activeTxContext = ctx;
+  activeTxContextsByAction.set(actionKey, ctx);
   writeTxLock({
     actionKey,
     txHash: null,
@@ -1459,7 +1571,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
   if (btnEl) btnEl.disabled = true;
   let succeeded = false;
   try {
-    const result = await fn();
+    const result = await fn(ctx);
     succeeded = !ctx.timedOut;
     return result;
   } catch (err) {
@@ -1467,7 +1579,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
     throw err;
   } finally {
     if (ctx.txHash) txContextByHash.delete(ctx.txHash);
-    if (activeTxContext === ctx) activeTxContext = prevCtx;
+    if (activeTxContextsByAction.get(actionKey) === ctx) activeTxContextsByAction.delete(actionKey);
     inFlightActions.delete(actionKey);
     if (ctx.timedOut && ctx.txHash) {
       writeTxLock({
@@ -1499,42 +1611,59 @@ async function executeTx(actionKey, btnEl, fn) {
     debugLog("tx-reentrancy-blocked", { actionKey });
     return null;
   }
-  const useWebLocks = typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function";
-  const webLockName = `aether:tx:${txLockScopeChainId(activeChainId)}:${txLockScopeAccount(activeAccount)}:${actionKey}`;
-  if (useWebLocks) {
-    return await navigator.locks.request(webLockName, { ifAvailable: true }, async (lock) => {
-      if (!lock) {
-        debugLog("tx-cross-tab-web-lock-busy", { actionKey, webLockName });
-        if (btnEl) btnEl.disabled = true;
-        return null;
-      }
-      const existingLock = readTxLock(actionKey);
-      if (existingLock) {
-        const res = await tryResolvePendingTxLock(existingLock);
-        if (!res.resolved) {
-          debugLog("tx-cross-tab-locked", { actionKey, existingLock });
-          if (btnEl) btnEl.disabled = true;
-          startTxLockPoller();
-          const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : "";
-          playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
+  // U-17a: Acquire synchronous in-flight guard immediately before any await to seal double-click reentrancy
+  inFlightActions.add(actionKey);
+  const preDisabled = btnEl ? btnEl.disabled : false;
+  if (btnEl) btnEl.disabled = true;
+  let handedOffToCore = false;
+  let keepDisabledOnExit = false;
+  try {
+    const useWebLocks = typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function";
+    const webLockName = `aether:tx:${txLockScopeChainId(activeChainId)}:${txLockScopeAccount(activeAccount)}:${actionKey}`;
+    if (useWebLocks) {
+      return await navigator.locks.request(webLockName, { ifAvailable: true }, async (lock) => {
+        if (!lock) {
+          debugLog("tx-cross-tab-web-lock-busy", { actionKey, webLockName });
+          keepDisabledOnExit = true;
           return null;
         }
+        const existingLock = readTxLock(actionKey);
+        if (existingLock) {
+          const res = await tryResolvePendingTxLock(existingLock);
+          if (!res.resolved) {
+            debugLog("tx-cross-tab-locked", { actionKey, existingLock });
+            keepDisabledOnExit = true;
+            startTxLockPoller();
+            const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : "";
+            playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
+            return null;
+          }
+        }
+        handedOffToCore = true;
+        return await runExecuteTxCore(actionKey, btnEl, fn);
+      });
+    }
+    const existingLock = readTxLock(actionKey);
+    if (existingLock) {
+      const res = await tryResolvePendingTxLock(existingLock);
+      if (!res.resolved) {
+        debugLog("tx-cross-tab-locked", { actionKey, existingLock });
+        keepDisabledOnExit = true;
+        startTxLockPoller();
+        const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : "";
+        playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
+        return null;
       }
-      return await runExecuteTxCore(actionKey, btnEl, fn);
-    });
-  }
-  const existingLock = readTxLock(actionKey);
-  if (existingLock) {
-    const res = await tryResolvePendingTxLock(existingLock);
-    if (!res.resolved) {
-      debugLog("tx-cross-tab-locked", { actionKey, existingLock });
-      if (btnEl) btnEl.disabled = true;
-      const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : "";
-      playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
-      return null;
+    }
+    handedOffToCore = true;
+    return await runExecuteTxCore(actionKey, btnEl, fn);
+  } finally {
+    if (!handedOffToCore) {
+      inFlightActions.delete(actionKey);
+      if (btnEl && !keepDisabledOnExit) btnEl.disabled = preDisabled;
+      updateForceUnlockButtonVisibility();
     }
   }
-  return await runExecuteTxCore(actionKey, btnEl, fn);
 }
 
 function parseStrictSignedInt(raw, fieldLabel) {
@@ -1638,13 +1767,56 @@ async function ensureFuelAllowance(fuelAddr, owner, spender, neededWei) {
   return txHash;
 }
 
+function computeSectorIdLocal(x, y, z) {
+  const OFFSET_2_31 = 2147483648n;
+  const SECTOR_WIDTH = 20000n;
+  const sx = (BigInt(x) + OFFSET_2_31) / SECTOR_WIDTH;
+  const sy = (BigInt(y) + OFFSET_2_31) / SECTOR_WIDTH;
+  const sz = (BigInt(z) + OFFSET_2_31) / SECTOR_WIDTH;
+  return 1n + ((sx * 73856093n + sy * 19349663n + sz * 83492791n) % 999999999n);
+}
+
+function rejectAllPendingProofs(err) {
+  for (const [reqId, entry] of Array.from(pendingProofs.entries())) {
+    if (entry.timer) clearTimeout(entry.timer);
+    pendingProofs.delete(reqId);
+    entry.reject(err);
+  }
+}
+
 function proveInWorker(payload) {
   return new Promise((resolve, reject) => {
     const reqId = ++proofReqCounter;
-    pendingProofs.set(reqId, { resolve, reject });
-    worker.postMessage({ type: "prove", reqId, payload });
+    const timeoutMs = Number((typeof window !== "undefined" && window.__AETHER_PROVE_TIMEOUT_MS__) || 60000);
+    const timer = setTimeout(() => {
+      if (pendingProofs.has(reqId)) {
+        pendingProofs.delete(reqId);
+        reject(new Error(`航行證明運算逾時（超過 ${Math.round(timeoutMs / 1000)} 秒），已釋放操作鎖定，請重試。`));
+      }
+    }, timeoutMs);
+    pendingProofs.set(reqId, { resolve, reject, timer });
+    try {
+      worker.postMessage({ type: "prove", reqId, payload });
+    } catch (postErr) {
+      clearTimeout(timer);
+      pendingProofs.delete(reqId);
+      reject(postErr);
+    }
   });
 }
+
+worker.onerror = (errEv) => {
+  const msg = errEv?.message || "航行證明工作執行緒異常中止";
+  debugLog("zk-worker-onerror", { message: msg });
+  if (srsInitTimer) { clearTimeout(srsInitTimer); srsInitTimer = null; }
+  setSrsStatus(false, false, `證明模組發生錯誤（${msg}），請點「重試載入證明參數」。`, true);
+  rejectAllPendingProofs(new Error(`航行證明執行緒錯誤：${msg}`));
+};
+
+worker.onmessageerror = () => {
+  debugLog("zk-worker-onmessageerror", {});
+  rejectAllPendingProofs(new Error("航行證明執行緒訊息序列化失敗，請重試。"));
+};
 
 worker.onmessage = (e) => {
   const msg = e.data || {};
@@ -1654,25 +1826,28 @@ worker.onmessage = (e) => {
     return;
   }
   if (msg.type === "proof") {
-    const firstKey = pendingProofs.keys().next().value;
-    if (firstKey !== undefined) {
-      const { resolve } = pendingProofs.get(firstKey);
-      pendingProofs.delete(firstKey);
-      resolve(msg);
+    const targetKey = msg.reqId !== undefined && pendingProofs.has(msg.reqId) ? msg.reqId : pendingProofs.keys().next().value;
+    if (targetKey !== undefined) {
+      const entry = pendingProofs.get(targetKey);
+      if (entry.timer) clearTimeout(entry.timer);
+      pendingProofs.delete(targetKey);
+      entry.resolve(msg);
     }
     return;
   }
   if (msg.type === "error") {
     if (msg.stage === "init") {
       if (srsInitTimer) { clearTimeout(srsInitTimer); srsInitTimer = null; }
-      setSrsStatus(false, false, "證明參數載入失敗（網路不穩或來源逾時），請點「重試載入證明參數」再試一次。", true);
+      setSrsStatus(false, false, `證明參數載入失敗（${msg.message || "網路不穩或來源逾時"}），請點「重試載入證明參數」再試一次。`, true);
+      rejectAllPendingProofs(new Error(`證明參數初始化失敗：${msg.message || "未知錯誤"}`));
       return;
     }
-    const firstKey = pendingProofs.keys().next().value;
-    if (firstKey !== undefined) {
-      const { reject } = pendingProofs.get(firstKey);
-      pendingProofs.delete(firstKey);
-      reject(new Error(msg.message));
+    const targetKey = msg.reqId !== undefined && pendingProofs.has(msg.reqId) ? msg.reqId : pendingProofs.keys().next().value;
+    if (targetKey !== undefined) {
+      const entry = pendingProofs.get(targetKey);
+      if (entry.timer) clearTimeout(entry.timer);
+      pendingProofs.delete(targetKey);
+      entry.reject(new Error(msg.message || "航行證明產生失敗"));
     }
   }
 };
@@ -1681,6 +1856,10 @@ let srsInitTimer = null;
 
 if (el("btnRetrySrs")) {
   el("btnRetrySrs").onclick = () => startSrsPreload();
+}
+if (el("btnForceUnlockTx")) {
+  el("btnForceUnlockTx").onclick = () => forceUnlockAllPendingTxLocks();
+  updateForceUnlockButtonVisibility();
 }
 
 function startSrsPreload() {
@@ -1804,6 +1983,7 @@ el("btnConnect").onclick = async () => {
     reconcilePendingTxLocksOnLoad().catch(() => {});
     refreshTutorialProgress().catch(() => {});
     syncBridgeHudFromChain().catch(() => {});
+    syncShipyardGuardFromChain().catch(() => {});
     refreshAllActionGuards();
     startSrsPreload();
   } catch (err) {
@@ -1847,12 +2027,154 @@ el("btnSyncFleet").onclick = async () => {
   }
 };
 
-el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async () => {
+if (el("btnInitiateMove")) {
+  el("btnInitiateMove").onclick = () => executeTx("initiateMove", el("btnInitiateMove"), async (ctx) => {
+    const log = el("proveLog");
+    if (!srsReady) {
+      playerLog(log, t("error.srsNotReady"));
+      return;
+    }
+    let moveWalEntry = null;
+    try {
+      const fsmAddr = getContract("fsm");
+      const fleetId = parseStrictPositiveInt(el("fleetId")?.value, "艦隊編號");
+      const newX = BigInt(parseStrictSignedInt(el("nx")?.value, "目標 X"));
+      const newY = BigInt(parseStrictSignedInt(el("ny")?.value, "目標 Y"));
+      const newZ = BigInt(parseStrictSignedInt(el("nz")?.value, "目標 Z"));
+
+      playerLog(log, "正在同步艦隊鏈上座標與狀態...");
+      const [fRaw, spawnRaw] = await Promise.all([
+        ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fleetId] })),
+        ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "spawnCoordHash" })),
+      ]);
+      const fleetInfo = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: fRaw });
+      const spawnHash = decodeFunctionResult({ abi: FSM_ABI, functionName: "spawnCoordHash", data: spawnRaw });
+      const isAtSpawn =
+        fleetInfo?.coordHash &&
+        spawnHash &&
+        String(fleetInfo.coordHash).toLowerCase() === String(spawnHash).toLowerCase();
+
+      let oldX;
+      let oldY;
+      let oldZ;
+      let oldSalt;
+      if (isAtSpawn) {
+        oldX = 0n;
+        oldY = 0n;
+        oldZ = 0n;
+        oldSalt = "0";
+        if (el("ox")) el("ox").value = "0";
+        if (el("oy")) el("oy").value = "0";
+        if (el("oz")) el("oz").value = "0";
+        if (el("osalt")) el("osalt").value = "0";
+      } else {
+        oldX = BigInt(parseStrictSignedInt(el("ox")?.value, "目前 X"));
+        oldY = BigInt(parseStrictSignedInt(el("oy")?.value, "目前 Y"));
+        oldZ = BigInt(parseStrictSignedInt(el("oz")?.value, "目前 Z"));
+        oldSalt = String(el("osalt")?.value || "").trim();
+        if (!oldSalt) throw new Error("找不到目前座標鹽值，請先還原或同步艦隊金鑰。");
+      }
+
+      const targetSectorId = computeSectorIdLocal(newX, newY, newZ);
+      const oldNonce = BigInt(fleetInfo.moveNonce ?? 0n);
+      const chainIdForSalt = requireActiveChainId();
+
+      playerLog(log, "正在派生新座標安全鹽值並寫入本機加密日誌...");
+      const walDerived = await eip712SaltSession.deriveAndRecordWal({
+        signer: createWalletEip712Signer(),
+        chainId: chainIdForSalt,
+        verifyingContract: fsmAddr,
+        account: activeAccount,
+        wal: coordWal,
+        fleetId,
+        nonce: oldNonce + 1n,
+        action: "move",
+        from: { x: oldX.toString(), y: oldY.toString(), z: oldZ.toString() },
+        to: { x: newX.toString(), y: newY.toString(), z: newZ.toString() },
+        computeCoordHash: async (cx, cy, cz, sh) => {
+          const hRaw = await ethCall(
+            getContract("hasher"),
+            encodeFunctionData({ abi: HASHER_ABI, functionName: "hashCoord", args: [cx, cy, cz, sh] })
+          );
+          return decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hRaw });
+        },
+      });
+      const newSalt = walDerived.saltDecimal;
+      moveWalEntry = walDerived.walEntry;
+      if (el("nsalt")) el("nsalt").value = newSalt;
+      renderWalLog();
+
+      playerLog(log, `正在產生深空航行零知識證明（目標星區 #${targetSectorId.toString()}）...`);
+      const proofRes = await proveInWorker({
+        expectedOldCoordHash: fleetInfo.coordHash,
+        sectorId: targetSectorId.toString(),
+        oldNonce: oldNonce.toString(),
+        oldX: oldX.toString(),
+        oldY: oldY.toString(),
+        oldZ: oldZ.toString(),
+        oldSalt,
+        newX: newX.toString(),
+        newY: newY.toString(),
+        newZ: newZ.toString(),
+        newSalt,
+      });
+
+      playerLog(log, "證明已產生，正在送出深空出航交易...");
+      const calldata = encodeFunctionData({
+        abi: FSM_ABI,
+        functionName: "initiateMove",
+        args: [
+          fleetId,
+          Number(targetSectorId),
+          proofRes.newCoordHash,
+          BigInt(proofRes.dx),
+          BigInt(proofRes.dy),
+          BigInt(proofRes.dz),
+          proofRes.proofHex,
+        ],
+      });
+      const txHash = await sendTx(fsmAddr, calldata, "0x2dc6c0", ctx);
+      const receipt = await waitForReceipt(txHash);
+      if (receipt.status !== "0x1") {
+        throw new Error("深空移動交易未通過，請檢查燃料、三軸代幣與停泊狀態。");
+      }
+      saveLocalFleetSecret(chainIdForSalt, fsmAddr, fleetId.toString(), {
+        x: newX.toString(),
+        y: newY.toString(),
+        z: newZ.toString(),
+        salt: newSalt,
+      });
+      if (moveWalEntry) {
+        await coordWal.markConfirmedAsync(moveWalEntry.id).catch(() => {});
+        renderWalLog();
+      }
+      debugLog("initiate-move-success", {
+        fleetId: fleetId.toString(),
+        targetSectorId: targetSectorId.toString(),
+        txHash,
+        proveMs: proofRes.proveMs,
+      });
+      playerLog(log, `艦隊 #${fleetId.toString()} 已成功啟航前往星區 #${targetSectorId.toString()}（證明耗時 ${proofRes.proveMs} ms）。`);
+      syncBridgeHudFromChain().catch(() => {});
+      refreshTutorialProgress().catch(() => {});
+    } catch (err) {
+      if (moveWalEntry) {
+        await coordWal.markRevertedAsync(moveWalEntry.id, translateContractError(err)).catch(() => {});
+        renderWalLog();
+      }
+      debugLog("initiate-move-error", String(err));
+      playerLog(log, `深空移動失敗：${translateContractError(err)}`);
+    }
+  });
+}
+
+el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async (ctx) => {
   const log = el("proveLog");
   if (!srsReady) {
     playerLog(log, t("error.srsNotReady"));
     return;
   }
+  let moveWalEntry = null;
 
   try {
     const radarAddr = getContract("radar");
@@ -1901,7 +2223,7 @@ el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async () =
     }
 
     const lastActionAt = BigInt(fleetInfo.lastActionAt);
-    const sectorId = BigInt(fleetInfo.sectorId);
+    const sectorId = computeSectorIdLocal(newX, newY, newZ);
     const oldNonce = BigInt(fleetInfo.moveNonce);
 
     async function proveAndSend(attempt) {
@@ -2034,8 +2356,9 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       activeAccount = accs[0];
     }
 
-    // U-13a / S-25a: Check if fleet is at Silent Harbor spawnCoordHash -> on-chain deterministic chunk (ZERO_HASH)
+    // U-17a / S-29a: Silent Harbor fleets MUST submit on-chain info.coordHash (ZERO_HASH exemption removed in S-28a/S-29a)
     let isAtSilentHarbor = false;
+    let onChainCoordHash = null;
     try {
       const fsmAddr = getContract("fsm");
       const [fRaw, spawnRaw] = await Promise.all([
@@ -2044,12 +2367,15 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       ]);
       const fInfo = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: fRaw });
       const spawnHash = decodeFunctionResult({ abi: FSM_ABI, functionName: "spawnCoordHash", data: spawnRaw });
+      if (fInfo?.coordHash) {
+        onChainCoordHash = fInfo.coordHash;
+      }
       if (fInfo?.coordHash && spawnHash && fInfo.coordHash.toLowerCase() === spawnHash.toLowerCase()) {
         isAtSilentHarbor = true;
       }
     } catch {}
 
-    let exploreCoordHash = ZERO_HASH;
+    let exploreCoordHash = isAtSilentHarbor && onChainCoordHash ? onChainCoordHash : ZERO_HASH;
     if (!isAtSilentHarbor) {
       const x = Number(parseStrictSignedInt(el("ex")?.value, "座標 X"));
       const y = Number(parseStrictSignedInt(el("ey")?.value, "座標 Y"));
@@ -2472,7 +2798,7 @@ async function refreshTutorialProgress(options = {}) {
       const fStr = pioneerFleetId.toString();
       for (const fid of [
         "fleetId", "exploreFleetId", "econFleetId", "mothballFleetId",
-        "recoverFleetId", "outerHarvestFleetId", "unloadFleetId", "shipListFleetId",
+        "recoverFleetId", "outerHarvestFleetId", "unloadFleetId", "shipListFleetId", "shipBuildFleetId",
       ]) {
         const inp = el(fid);
         if (inp && (!inp.value.trim() || inp.value.trim() === "1" || fid === "fleetId" || fid === "exploreFleetId" || fid === "econFleetId")) {
@@ -2496,18 +2822,20 @@ async function refreshTutorialProgress(options = {}) {
           onChainExploreNonce = BigInt(decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "fleetExploreNonce", data: enRaw }) ?? 0n);
         }
       } catch {}
-      const step4Key = activeChainId ? `aether:tut:step4:${activeChainId}:${activeAccount.toLowerCase()}` : "";
-      const wasStep4Sticky = Boolean(step4Key && localStorage.getItem(step4Key) === "1");
-      step4Done = fleetStateNum === 1 || fleetMoveNonce >= 1n || wasStep4Sticky;
-      if (step4Done && step4Key) {
-        try { localStorage.setItem(step4Key, "1"); } catch {}
-      }
-      // U-16c: Drive Step 3 from on-chain exploreNonce / moveNonce / step4 state so fresh profiles NEVER regress to 2/4
-      if (onChainExploreNonce > 0n || fleetMoveNonce >= 1n || step4Done) {
+      // U-17a: Step 3 strictly requires on-chain fleetExploreNonce > 0 (never auto-completed by Step 4 stealth)
+      if (onChainExploreNonce > 0n) {
         step3Done = true;
         if (exploredKey) {
           try { localStorage.setItem(exploredKey, "1"); } catch {}
         }
+      }
+      const step4Key = activeChainId ? `aether:tut:step4:${activeChainId}:${activeAccount.toLowerCase()}` : "";
+      const wasStep4Sticky = Boolean(step4Key && localStorage.getItem(step4Key) === "1");
+      const rawStep4Done = fleetStateNum === 1 || fleetMoveNonce >= 1n || wasStep4Sticky;
+      // U-17a: Prevent Step 4 stealth from advancing tutorial to 4/4 before Step 3 is completed
+      step4Done = step3Done && rawStep4Done;
+      if (step4Done && step4Key) {
+        try { localStorage.setItem(step4Key, "1"); } catch {}
       }
       syncMothballGuardFromChain().catch(() => {});
       updateBridgeHud({ fleetId: `#${pioneerFleetId}`, dockStatus: describeDockStatusFromFleetInfo(info) });
@@ -4086,6 +4414,113 @@ let cachedMothballState = {
   isLockedOrInTransit: false,
 };
 
+let cachedShipyardState = {
+  shipyardTier: 0,
+  isDockedAtShipyard: false,
+  fleetShipCount: 1,
+  materialsSufficient: false,
+  missingMaterialDesc: "",
+};
+
+export async function syncShipyardGuardFromChain() {
+  if (!activeAccount || !deploymentsConfigValid) return;
+  try {
+    const fsmAddr = getContract("fsm");
+    const shipyardAddr = getContract("shipyard");
+    const ledgerAddr = getContract("ledger");
+    const fuelAddr = getContract("fuel");
+    const fidStr = el("shipBuildFleetId")?.value?.trim() || el("fleetId")?.value?.trim() || "1";
+    const fid = safeParseNonNegBigInt(fidStr, 1n);
+    const hullModelId = Number(el("shipHullModelSelect")?.value || "101");
+    if (fid <= 0n) return;
+
+    const [infoRaw, mainPlanetRaw] = await Promise.all([
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fid] })),
+      ethCall(shipyardAddr, encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "mainPlanetId" })).catch(() => null),
+    ]);
+    const info = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: infoRaw });
+    const mainPlanetId = mainPlanetRaw
+      ? BigInt(decodeFunctionResult({ abi: SHIPYARD_U08_ABI, functionName: "mainPlanetId", data: mainPlanetRaw }) ?? 1n)
+      : 1n;
+    const dockedPlanetId = BigInt(info?.dockedPlanetId ?? 0n);
+    const isDocked = dockedPlanetId > 0n;
+    const isAtMainPlanet = isDocked && dockedPlanetId === mainPlanetId;
+
+    let effectiveTier = isAtMainPlanet ? 1 : 0;
+    if (isDocked && !isAtMainPlanet) {
+      try {
+        const activeRaw = await ethCall(
+          shipyardAddr,
+          encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "isProShipyardActive", args: [dockedPlanetId] })
+        );
+        const isActive = Boolean(decodeFunctionResult({ abi: SHIPYARD_U08_ABI, functionName: "isProShipyardActive", data: activeRaw }));
+        if (isActive) effectiveTier = 1;
+      } catch {}
+    }
+
+    let materialsSufficient = false;
+    let missingDesc = "";
+    if (isDocked) {
+      try {
+        const quoteRaw = await ethCall(
+          shipyardAddr,
+          encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "quoteEffectiveBuildCost", args: [dockedPlanetId, hullModelId] })
+        );
+        const q = decodeFunctionResult({ abi: SHIPYARD_U08_ABI, functionName: "quoteEffectiveBuildCost", data: quoteRaw });
+        const fuelNeeded = BigInt(q[0] ?? 0n);
+        const silNeeded = BigInt(q[1] ?? 0n);
+        const hexNeeded = BigInt(q[2] ?? 0n);
+        const cryNeeded = BigInt(q[3] ?? 0n);
+
+        const [fuelTradRaw, bFuel, bSil, bCry, bHex] = await Promise.all([
+          ethCall(fuelAddr, encodeFunctionData({ abi: FUEL_ABI, functionName: "balanceOf", args: [activeAccount] })).catch(() => null),
+          readBoundBal(ledgerAddr, activeAccount, 0).catch(() => 0n),
+          readBoundBal(ledgerAddr, activeAccount, 1).catch(() => 0n),
+          readBoundBal(ledgerAddr, activeAccount, 2).catch(() => 0n),
+          readBoundBal(ledgerAddr, activeAccount, 4).catch(() => 0n),
+        ]);
+        const fuelTrad = fuelTradRaw ? BigInt(decodeFunctionResult({ abi: FUEL_ABI, functionName: "balanceOf", data: fuelTradRaw }) ?? 0n) : 0n;
+        const totalFuel = fuelTrad + BigInt(bFuel ?? 0n);
+        let totalSil = BigInt(bSil ?? 0n);
+        let totalCry = BigInt(bCry ?? 0n);
+        let totalHex = BigInt(bHex ?? 0n);
+        const tokensAddr = activeDeployment?.contracts?.tokens;
+        if (tokensAddr) {
+          const ERC1155_BAL_ABI = [{ type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "account", type: "address" }, { name: "id", type: "uint256" }], outputs: [{ name: "", type: "uint256" }] }];
+          const [tSilRaw, tCryRaw, tHexRaw] = await Promise.all([
+            ethCall(tokensAddr, encodeFunctionData({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", args: [activeAccount, 1n] })).catch(() => null),
+            ethCall(tokensAddr, encodeFunctionData({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", args: [activeAccount, 2n] })).catch(() => null),
+            ethCall(tokensAddr, encodeFunctionData({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", args: [activeAccount, 4n] })).catch(() => null),
+          ]);
+          if (tSilRaw) totalSil += BigInt(decodeFunctionResult({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", data: tSilRaw }) ?? 0n);
+          if (tCryRaw) totalCry += BigInt(decodeFunctionResult({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", data: tCryRaw }) ?? 0n);
+          if (tHexRaw) totalHex += BigInt(decodeFunctionResult({ abi: ERC1155_BAL_ABI, functionName: "balanceOf", data: tHexRaw }) ?? 0n);
+        }
+        const missing = [];
+        if (totalFuel < fuelNeeded) missing.push("FUEL");
+        if (totalSil < silNeeded) missing.push("矽鐵");
+        if (totalHex < hexNeeded) missing.push("海克斯鋼");
+        if (totalCry < cryNeeded) missing.push("振晶");
+        materialsSufficient = missing.length === 0;
+        missingDesc = missing.join("／");
+      } catch {
+        materialsSufficient = false;
+      }
+    }
+
+    cachedShipyardState = {
+      shipyardTier: effectiveTier,
+      isDockedAtShipyard: isDocked && effectiveTier > 0,
+      fleetShipCount: 1,
+      materialsSufficient,
+      missingMaterialDesc: missingDesc,
+    };
+    refreshAllActionGuards();
+  } catch (err) {
+    debugLog("sync-shipyard-guard-warn", String(err));
+  }
+}
+
 let mothballCountdownTimer = null;
 function scheduleMothballCountdownTick() {
   if (mothballCountdownTimer) {
@@ -4157,7 +4592,7 @@ function applyGuardToDom(btnId, reasonId, res) {
 }
 
 const DISCONNECTED_ALLOWED_BTNS = new Set([
-  "btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnRetrySrs", "btnClearWal", "btnRefreshTutorial",
+  "btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnRetrySrs", "btnForceUnlockTx", "btnClearWal", "btnRefreshTutorial",
   "btnExportSaltBackup", "btnImportSaltBackup", "btnCalcMove",
 ]);
 
@@ -4195,10 +4630,11 @@ export function refreshAllActionGuards(overrides = {}) {
   }));
   applyGuardToDom("btnShipyardBuildShip", "reasonBuildShip", guardShipyardBuildShip({
     isConnected,
-    shipyardTier: overrides.currentShipyardTier ?? 0,
-    isDockedAtShipyard: overrides.isDockedAtShipyard ?? false,
-    fleetShipCount: overrides.fleetShipCount ?? 1,
-    materialsSufficient: overrides.materialsSufficient ?? false,
+    shipyardTier: overrides.currentShipyardTier ?? cachedShipyardState.shipyardTier,
+    isDockedAtShipyard: overrides.isDockedAtShipyard ?? cachedShipyardState.isDockedAtShipyard,
+    fleetShipCount: overrides.fleetShipCount ?? cachedShipyardState.fleetShipCount,
+    materialsSufficient: overrides.materialsSufficient ?? cachedShipyardState.materialsSufficient,
+    missingMaterialDesc: overrides.missingMaterialDesc ?? cachedShipyardState.missingMaterialDesc,
   }));
   applyGuardToDom("btnDismantleShip", "reasonDismantleShip", guardDismantleShip({
     isConnected,
@@ -4257,7 +4693,7 @@ export function refreshAllActionGuards(overrides = {}) {
   try { pmPriceWei = parseFuel(el("pmPriceFuel")?.value || "0"); } catch {}
   applyGuardToDom("btnListPlanet", "reasonListPlanet", guardPlanetMarketList({
     isConnected,
-    planetId: BigInt(el("pmPlanetId")?.value || "2"),
+    planetId: safeParseNonNegBigInt(el("pmPlanetId")?.value, 0n),
     isPlanetOwner: overrides.isPlanetOwner ?? false,
     isPlanetCoordsPublic: overrides.isPlanetPublic ?? false,
     priceFuelWei: pmPriceWei,
@@ -4317,7 +4753,7 @@ if (el("btnShipyardBuildShip")) {
   el("btnShipyardBuildShip").onclick = () => executeTx("shipyardBuildShip", el("btnShipyardBuildShip"), async () => {
     const log = el("industryLog");
     try {
-      const fleetId = parseStrictPositiveInt(el("shipBuildFleetId")?.value, "艦隊編號");
+      const fleetId = parseStrictPositiveInt(el("shipBuildFleetId")?.value || el("fleetId")?.value, "艦隊編號");
       const hullModelId = Number(parseStrictPositiveInt(el("shipHullModelSelect")?.value, "艦體型號"));
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShip", args: [fleetId, hullModelId] });
       const txHash = await sendTx(getContract("shipyard"), data, "0x124f80");
@@ -4917,6 +5353,9 @@ if (el("btnPrunePlanetListing")) {
 ["indTargetPublic", "shipyardTargetTier", "orderAmount", "orderFillAmount", "shipListPriceFuel", "pmPlanetId", "pmPriceFuel", "pmMinShipyardLevel"].forEach((id) => {
   if (el(id)) el(id).addEventListener("input", () => refreshAllActionGuards());
   if (el(id)) el(id).addEventListener("change", () => refreshAllActionGuards());
+});
+["shipBuildFleetId", "shipHullModelSelect", "indPlanetId"].forEach((id) => {
+  if (el(id)) el(id).addEventListener("change", () => syncShipyardGuardFromChain().catch(() => {}));
 });
 
 refreshAllActionGuards();

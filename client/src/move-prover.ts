@@ -2,9 +2,25 @@ import { BackendType, Barretenberg, UltraHonkBackend } from "@aztec-foundation/b
 import { Noir } from "@noir-lang/noir_js";
 
 export const OFFSET_2_31 = 2147483648n;
+export const SECTOR_WIDTH = 20000n;
+export const SECTOR_PRIME_X = 73856093n;
+export const SECTOR_PRIME_Y = 19349663n;
+export const SECTOR_PRIME_Z = 83492791n;
+export const SECTOR_ID_MOD = 999999999n;
 export const SECTOR_HALF_SPAN = 10000n;
 export const SECTOR_MIN = OFFSET_2_31 - SECTOR_HALF_SPAN; // 2147473648n
 export const SECTOR_MAX = OFFSET_2_31 + SECTOR_HALF_SPAN; // 2147493648n
+
+/**
+ * S-29a canonical sectorId formula matching FleetStateMachine.computeSectorId and Noir move_circuit.
+ * Silent Harbor (0, 0, 0) -> 829804551n.
+ */
+export function computeSectorId(x: number | bigint, y: number | bigint, z: number | bigint): bigint {
+  const sx = (BigInt(x) + OFFSET_2_31) / SECTOR_WIDTH;
+  const sy = (BigInt(y) + OFFSET_2_31) / SECTOR_WIDTH;
+  const sz = (BigInt(z) + OFFSET_2_31) / SECTOR_WIDTH;
+  return 1n + ((sx * SECTOR_PRIME_X + sy * SECTOR_PRIME_Y + sz * SECTOR_PRIME_Z) % SECTOR_ID_MOD);
+}
 
 export interface ProverHandle {
   api: Barretenberg;
@@ -15,7 +31,7 @@ export interface ProverHandle {
 
 export interface MoveProofInput {
   expectedOldCoordHash: `0x${string}`;
-  sectorId: bigint;
+  sectorId?: bigint;
   oldNonce: bigint;
   oldX: number | bigint;
   oldY: number | bigint;
@@ -30,6 +46,7 @@ export interface MoveProofInput {
 export interface MoveProofResult {
   proofHex: `0x${string}`;
   newCoordHash: `0x${string}`;
+  targetSectorId: bigint;
   dx: bigint;
   dy: bigint;
   dz: bigint;
@@ -137,12 +154,18 @@ export async function generateMoveProof(
   const dz = absDiff(newZOff, oldZOff);
   const distSq = dx * dx + dy * dy + dz * dz;
 
+  const derivedSectorId = computeSectorId(input.newX, input.newY, input.newZ);
+  if (input.sectorId !== undefined && BigInt(input.sectorId) !== derivedSectorId) {
+    throw new Error(
+      `Target sectorId (${input.sectorId.toString()}) does not match S-29a derived sectorId (${derivedSectorId.toString()}) for (${input.newX}, ${input.newY}, ${input.newZ}).`
+    );
+  }
   const newNonce = input.oldNonce + 1n;
   const tWit0 = performance.now();
   const { witness } = await handle.noir.execute({
     old_coord_hash: oldCoordHash,
     new_coord_hash: newCoordHash,
-    target_sector_id: input.sectorId.toString(),
+    target_sector_id: derivedSectorId.toString(),
     sector_min: SECTOR_MIN.toString(),
     sector_max: SECTOR_MAX.toString(),
     dx: dx.toString(),
@@ -172,6 +195,7 @@ export async function generateMoveProof(
   return {
     proofHex: bytesToHex(proof),
     newCoordHash,
+    targetSectorId: derivedSectorId,
     dx,
     dy,
     dz,

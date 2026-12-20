@@ -32,6 +32,7 @@ interface IFleetRosterFuelReader {
 
 interface ILootLockReader {
     function isLootLocked(uint256 fleetId) external view returns (bool);
+    function isTowImpoundZone(uint256 fleetId) external view returns (bool);
     function authorizedModules(address module) external view returns (bool);
     function getBoundBalance(address user, uint16 assetId) external view returns (uint256);
     function debitBound(address user, uint16 assetId, uint256 amount) external;
@@ -223,7 +224,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint64 sx = uint64(int64(x) + int64(OFFSET_2_31)) / width;
         uint64 sy = uint64(int64(y) + int64(OFFSET_2_31)) / width;
         uint64 sz = uint64(int64(z) + int64(OFFSET_2_31)) / width;
-        return uint32(uint256(keccak256(abi.encodePacked(sx, sy, sz))));
+        return uint32(1 + ((sx * 73_856_093 + sy * 19_349_663 + sz * 83_492_791) % 999_999_999));
     }
 
     function _requireNotLockedOrImpounded(uint256 fleetId) internal view {
@@ -284,6 +285,11 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint32 effSectorId = spawnCoordHash != bytes32(0) ? spawnSectorId : sectorId;
         bytes32 effCoordHash = spawnCoordHash != bytes32(0) ? spawnCoordHash : coordHash;
         fleetId = _createFleet(msg.sender, effSectorId, effCoordHash);
+        // S-29a: Record accountFirstSeenAt on createFleetForSelf to block non-mint immortal virtual berth exploit
+        if (mainPlanetPool != address(0)) {
+            (bool okFirst,) = mainPlanetPool.call(abi.encodeWithSignature("recordAccountFirstSeen(address)", msg.sender));
+            okFirst;
+        }
     }
 
     function createFleet(address fleetOwner, uint32 sectorId, bytes32 coordHash)
@@ -522,6 +528,9 @@ contract FleetStateMachine is IFleetState, Ownable {
             revert UnauthorizedFleetCaller(msg.sender);
         }
         requireActiveAndNotLocked(fleetId);
+        if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isTowImpoundZone(fleetId)) {
+            revert FleetIsTowImpounded(fleetId);
+        }
         if (!isTransitionAllowed(f.state, FleetState.InTransit)) {
             revert InvalidStateTransition(fleetId, f.state, FleetState.InTransit);
         }
@@ -661,8 +670,14 @@ contract FleetStateMachine is IFleetState, Ownable {
                 fuelToken.burnFrom(payer, requiredFuel);
             }
         }
-        if (address(directionTokens) != address(0) && (axisX > 0 || axisY > 0 || axisZ > 0)) {
-            directionTokens.burnAxes(payer, axisX, axisY, axisZ);
+        if (axisX > 0 || axisY > 0 || axisZ > 0) {
+            if (cargoLedger != address(0)) {
+                if (axisX > 0) ILootLockReader(cargoLedger).consumeAssetBoundFirst(payer, 10_001, axisX);
+                if (axisY > 0) ILootLockReader(cargoLedger).consumeAssetBoundFirst(payer, 10_002, axisY);
+                if (axisZ > 0) ILootLockReader(cargoLedger).consumeAssetBoundFirst(payer, 10_003, axisZ);
+            } else if (address(directionTokens) != address(0)) {
+                directionTokens.burnAxes(payer, axisX, axisY, axisZ);
+            }
         }
     }
 

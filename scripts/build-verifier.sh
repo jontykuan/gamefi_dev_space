@@ -52,8 +52,8 @@ if [ -f "$CIRCUIT_DIR/Prover.toml" ]; then
   (cd "$CIRCUIT_DIR" && nargo execute witness)
   bb prove -t evm -b "$CIRCUIT_DIR/target/move_circuit.json" -w "$CIRCUIT_DIR/target/witness.gz" -k "$CIRCUIT_DIR/target/vk/vk" -o "$TMP_DIR/proof"
   bb verify -t evm -k "$CIRCUIT_DIR/target/vk/vk" -p "$TMP_DIR/proof/proof" -i "$TMP_DIR/proof/public_inputs"
-  printf "0x%s" "$(xxd -p -c 1000000 "$TMP_DIR/proof/proof")" > "$FIXTURE_DIR/move_proof.hex"
-  printf "0x%s" "$(xxd -p -c 1000000 "$TMP_DIR/proof/public_inputs")" > "$FIXTURE_DIR/move_public_inputs.hex"
+  python3 -c 'import sys; sys.stdout.write("0x" + open(sys.argv[1], "rb").read().hex())' "$TMP_DIR/proof/proof" > "$FIXTURE_DIR/move_proof.hex"
+  python3 -c 'import sys; sys.stdout.write("0x" + open(sys.argv[1], "rb").read().hex())' "$TMP_DIR/proof/public_inputs" > "$FIXTURE_DIR/move_public_inputs.hex"
 fi
 
 echo "DONE: Verifier and fixtures updated."

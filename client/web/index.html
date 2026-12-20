@@ -124,7 +124,10 @@
           <div class="tactical-hint">所有合約地址已由 <code>deployments.json</code> 自動載入；點擊右側按鈕即可連線錢包、預載 ZK SRS 並同步艦隊進度。</div>
           <pre id="connLog" style="margin-top:8px;">[系統] 尚未連線，請點擊「連線錢包」開始。</pre>
           <pre id="srsStatus">[系統] 航行證明參數待命（連線錢包後自動預載）。</pre>
-          <button id="btnRetrySrs" class="btn-secondary" style="display:none;margin-top:6px;">重試載入證明參數</button>
+          <div class="inline" style="gap:8px;margin-top:6px;">
+            <button id="btnRetrySrs" class="btn-secondary" style="display:none;margin:0;width:auto;">重試載入證明參數</button>
+            <button id="btnForceUnlockTx" type="button" class="btn-secondary" style="display:none;margin:0;width:auto;">手動解除交易鎖</button>
+          </div>
         </div>
         <button id="btnConnect" type="button" class="hero-cta">連線錢包</button>
       </div>
@@ -323,8 +326,11 @@
           </details>
           <div class="warn">移動與回應雷達訊號會自動透過確定性金鑰簽名保護座標並安全保存紀錄。</div>
 
-          <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法產生真實 ZK proof">回應雷達訊號（產證送出）</button>
-          <pre id="proveLog">[系統] 雷達回應模組待命。</pre>
+          <div class="inline" style="gap:8px;margin-top:8px;">
+            <button id="btnInitiateMove" type="button" class="btn-ok" disabled title="SRS 預載未完成前無法發起深空移動">發起深空移動（產證出航）</button>
+            <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法回應雷達訊號">回應雷達訊號（產證送出）</button>
+          </div>
+          <pre id="proveLog">[系統] 航行與雷達模組待命。</pre>
         </div>
 
         <div class="card" id="cardExplore">

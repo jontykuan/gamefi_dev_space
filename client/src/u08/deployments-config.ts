@@ -49,9 +49,19 @@ export const REQUIRED_DEPLOYMENT_CONTRACT_KEYS: readonly (keyof DeploymentContra
   "infra",
   "market",
   "planets",
+  "lens",
+  "deedMarket",
+  "deedNft",
+  "escrow",
   "docking",
   "mainPool",
   "ledger",
+  "recipeEngine",
+  "shipyard",
+  "facilityRegistry",
+  "shipRepair",
+  "planetMarket",
+  "combat",
 ] as const;
 
 export interface NetworkDeployment {
@@ -111,6 +121,9 @@ export function validateDeploymentConfig(
         parsed.hostname === "localhost" ||
         parsed.hostname === "::1" ||
         parsed.hostname === "[::1]";
+      if (parsed.username || parsed.password) {
+        errors.push(`禁止在 RPC URL 中包含帳密憑證：${parsed.origin}`);
+      }
       if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocalhost)) {
         errors.push(`非本機 RPC 必須使用 HTTPS：${rpcUrl}`);
       }
@@ -125,10 +138,19 @@ export function validateDeploymentConfig(
       errors.push(`必要合約地址無效或為零地址：${key} = ${String(val ?? "(missing)")}`);
     }
   }
-  // U-13b: Reject ANY empty string, zero address, or malformed address in contracts map
+  // U-13b / U-17b: Reject ANY empty string, zero address, malformed address, or duplicate address across keys
+  const seenAddrToKey = new Map<string, string>();
   for (const [key, val] of Object.entries(contracts)) {
     if (val === "" || (typeof val === "string" && val.trim() === "") || !isValidNonZeroAddress(val)) {
       errors.push(`合約地址為空、格式無效或為零地址：${key} = ${String(val)}`);
+      continue;
+    }
+    const normAddr = String(val).trim().toLowerCase();
+    const prevKey = seenAddrToKey.get(normAddr);
+    if (prevKey) {
+      errors.push(`偵測到重複合約地址：${key} 與 ${prevKey} 共用 ${normAddr}`);
+    } else {
+      seenAddrToKey.set(normAddr, key);
     }
   }
   if (errors.length > 0) {
@@ -261,10 +283,19 @@ export async function verifyDeploymentOnChain(
   };
   try {
     const contractsMap = dep.contracts as Record<string, string>;
+    const missingRequired = REQUIRED_DEPLOYMENT_CONTRACT_KEYS.filter((k) => !isValidNonZeroAddress(contractsMap[k]));
+    if (missingRequired.length > 0) {
+      return {
+        ok: false,
+        error: `deployments.json 缺少必要合約地址（${missingRequired.length}/22）：${missingRequired.join(", ")}`,
+      };
+    }
     const allEntries = Object.entries(contractsMap);
     const checkedContracts: string[] = [];
     for (const [k, addr] of allEntries) {
-      if (!addr) continue;
+      if (!addr) {
+        return { ok: false, error: `必要合約地址為空：${k}` };
+      }
       if (!isValidNonZeroAddress(addr)) {
         return { ok: false, error: `必要合約地址無效：${k}` };
       }

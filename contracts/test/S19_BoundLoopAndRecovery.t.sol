@@ -169,7 +169,7 @@ contract S19BoundLoopAndRecoveryTest is Test {
         assertEq(cZoneId, zoneId);
         assertEq(cSectorId, sec);
         assertEq(cTargetRound, 1000);
-        assertEq(cCoordHash, ch);
+        assertEq(cCoordHash, deploy.exploration().deriveExploreCoordHash(ch, fId, 0));
         assertFalse(cFinalized);
     }
 }

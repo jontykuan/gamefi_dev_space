@@ -69,7 +69,7 @@ contract S20_BoundWashAndBoundaryTest is Test {
         (uint256 axisOut, bool outBound) = deploy.recipeEngine().craft(1, fId, 1, false);
         assertEq(axisOut, 100);
         assertTrue(outBound, "craft from bound Crystal produces bound Axis X");
-        assertEq(ledger.getBoundBalance(alice, deploy.recipeEngine().AXIS_X()), 100);
+        assertEq(ledger.getBoundBalance(alice, deploy.recipeEngine().AXIS_X()), deploy.pioneerShip().STARTER_AXIS_GRANT() + 100);
         assertEq(deploy.tokens().balanceOf(alice, deploy.recipeEngine().AXIS_X()), 0);
         vm.stopPrank();
     }

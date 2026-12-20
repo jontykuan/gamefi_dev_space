@@ -77,13 +77,35 @@ for (const tx of txs) {
   }
 }
 
+if (txs.length > 0 && receipts.length === 0) {
+  console.error("Broadcast contains transactions but zero receipts; refusing to sync unverified deployment.");
+  process.exit(1);
+}
+const receiptByHash = new Map();
 for (const r of receipts) {
+  const statusStr = String(r.status ?? "").toLowerCase();
+  if (statusStr !== "0x1" && statusStr !== "1" && r.status !== 1 && r.status !== true) {
+    console.error(`Deployment receipt failed or missing status 0x1 (txHash=${r.transactionHash || "unknown"}, status=${String(r.status)})`);
+    process.exit(1);
+  }
+  if (r.transactionHash) {
+    receiptByHash.set(String(r.transactionHash).toLowerCase(), r);
+  }
   if (r.blockNumber) {
     const bn = BigInt(r.blockNumber);
     if (minBlock === null || bn < minBlock) minBlock = bn;
   }
   if (r.gasUsed) {
     totalGas += BigInt(r.gasUsed);
+  }
+}
+for (const tx of txs) {
+  if (tx.transactionType === "CREATE" && tx.hash) {
+    const rec = receiptByHash.get(String(tx.hash).toLowerCase());
+    if (!rec) {
+      console.error(`Missing receipt for CREATE transaction ${tx.contractName || "unknown"} (${tx.hash})`);
+      process.exit(1);
+    }
   }
 }
 
@@ -102,12 +124,20 @@ if (missing.length > 0) {
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+const seenDeployedAddr = new Map();
 for (const [k, addr] of Object.entries(deployed)) {
   const norm = String(addr || "").trim();
   if (!norm || !EVM_ADDR_RE.test(norm) || norm.toLowerCase() === ZERO_ADDR || norm.toLowerCase().includes("12345678")) {
     console.error(`Invalid, empty, zero, or placeholder address detected for ${k}: ${addr}`);
     process.exit(1);
   }
+  const lower = norm.toLowerCase();
+  const existingKey = seenDeployedAddr.get(lower);
+  if (existingKey) {
+    console.error(`Duplicate contract address detected across keys: ${k} and ${existingKey} both point to ${lower}`);
+    process.exit(1);
+  }
+  seenDeployedAddr.set(lower, k);
 }
 
 const existing = JSON.parse(fs.readFileSync(deploymentsPath, "utf8"));
@@ -122,6 +152,10 @@ if (!resolvedRpc) {
 }
 try {
   const parsedRpc = new URL(resolvedRpc);
+  if (parsedRpc.username || parsedRpc.password) {
+    console.error(`Credentialed RPC URLs (username/password) are forbidden: ${parsedRpc.origin}`);
+    process.exit(1);
+  }
   const isLocal = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsedRpc.hostname);
   if (parsedRpc.protocol !== "https:" && !(parsedRpc.protocol === "http:" && isLocal)) {
     console.error(`Invalid RPC protocol for non-local URL: ${resolvedRpc}`);

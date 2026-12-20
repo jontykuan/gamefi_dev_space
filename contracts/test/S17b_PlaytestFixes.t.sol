@@ -129,7 +129,7 @@ contract S17bPlaytestFixesTest is Test {
         (uint256 crafted, bool outputBound) = recipeEngine.craft(1, fId, 1, false);
         assertEq(crafted, 100);
         assertTrue(outputBound);
-        assertEq(ledger.getBoundBalance(alice, recipeEngine.AXIS_X()), 100);
+        assertEq(ledger.getBoundBalance(alice, recipeEngine.AXIS_X()), pioneer.STARTER_AXIS_GRANT() + 100);
         vm.stopPrank();
     }
 

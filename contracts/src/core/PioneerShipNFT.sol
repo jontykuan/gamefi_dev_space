@@ -21,6 +21,7 @@ contract PioneerShipNFT is ERC721, Ownable {
     /// @notice Proposed starter grant (pending owner confirmation):
     ///         20 FUEL (Pioneer mint) + 55 FUEL (first exploreChunk) + 25 FUEL (SignalLost recovery / ping buffer).
     uint256 public constant STARTER_FUEL_GRANT = 100e18;
+    uint256 public constant STARTER_AXIS_GRANT = 10e18;
 
     /// @notice Proposed Pioneer Ship mint cost (pending owner confirmation).
     uint256 public constant PIONEER_MINT_COST = 20e18;
@@ -150,6 +151,9 @@ contract PioneerShipNFT is ERC721, Ownable {
         uint256 grant = currentStarterFuelGrant();
         if (address(cargoLedger) != address(0)) {
             cargoLedger.creditBound(msg.sender, 0, grant);
+            cargoLedger.creditBound(msg.sender, 10_001, STARTER_AXIS_GRANT);
+            cargoLedger.creditBound(msg.sender, 10_002, STARTER_AXIS_GRANT);
+            cargoLedger.creditBound(msg.sender, 10_003, STARTER_AXIS_GRANT);
         } else {
             fuel.mint(msg.sender, grant);
         }

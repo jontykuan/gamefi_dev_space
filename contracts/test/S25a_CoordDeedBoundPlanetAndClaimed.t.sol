@@ -71,7 +71,7 @@ contract S25a_CoordDeedBoundPlanetAndClaimedTest is Test {
 
         bytes32 spawnHash = fsm.spawnCoordHash();
         (bytes32 chunk1,) = exploration.exploreChunk(fAlice, spawnHash);
-        assertEq(chunk1, exploration.computeChunkIdFromHash(spawnHash));
+        assertEq(chunk1, exploration.computeChunkIdFromHash(exploration.deriveExploreCoordHash(spawnHash, fAlice, 0)));
         vm.stopPrank();
     }
 

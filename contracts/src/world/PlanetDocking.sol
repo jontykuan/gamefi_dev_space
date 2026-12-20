@@ -481,6 +481,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (additionalHours == 0 || additionalHours > MAX_DOCK_DURATION_HOURS) revert InvalidDockingDuration();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
+        IFleetStateLockGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetNotDocked(fleetId);
         if (planetId == 1 && _berthIndexPlusOne[fleetId] == 0) revert FleetNotDocked(fleetId);
@@ -788,7 +789,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     /// @notice S-28b: Permissionlessly detaches a graduated fleet still holding a Silent Harbor virtual berth.
     function detachGraduatedVirtualBerth(uint256 fleetId) external returns (bool detached) {
         detached = PlanetDockingBerthLib.detachGraduatedVirtualBerth(
-            _ext, _deps(), _dockingStatus[fleetId], _berthIndexPlusOne, mainPlanetPool, fleetId
+            _ext,
+            _deps(),
+            _dockingStatus[fleetId],
+            _rollingWindows[fleetId],
+            _berthIndexPlusOne,
+            mainPlanetPool,
+            PlanetDockingHarvestLib.RollingCfg(rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour),
+            fleetId
         );
         if (detached) emit FleetUndocked(1, fleetId);
     }

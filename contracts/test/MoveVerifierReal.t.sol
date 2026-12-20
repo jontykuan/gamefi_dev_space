@@ -119,17 +119,17 @@ contract MoveVerifierRealTest is Test {
         // Create Bob's fleet with Poseidon2 commitment matching Prover.toml
         bytes32 oldHash = hasher.hashCoord(10, -5, 0, bytes32(uint256(12345)));
         bytes32 newHash = hasher.hashCoord(13, -1, 0, bytes32(uint256(67890)));
-        uint256 bobFleet = fsm.createFleet(bob, 1, oldHash);
+        uint256 bobFleet = fsm.createFleet(bob, fsm.computeSectorId(10, -5, 0), oldHash);
         fsm.transitionState(bobFleet, IFleetState.FleetState.Stealth);
         vm.prank(bob);
-        radar.registerStealth(1, bobFleet);
+        radar.registerStealth(fsm.computeSectorId(10, -5, 0), bobFleet);
 
         // Advance exactly 2 seconds to match Prover.toml `elapsed_sec = 2`
         vm.warp(block.timestamp + 2);
 
         vm.startPrank(alice);
         fuel.approve(address(radar), 100e18);
-        (uint256 pingId,) = radar.initiatePing(1, beacon.currentRound(), "");
+        (uint256 pingId,) = radar.initiatePing(fsm.computeSectorId(10, -5, 0), beacon.currentRound(), "");
         vm.stopPrank();
 
         (bytes memory proof,) = _loadFixture();

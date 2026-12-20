@@ -195,6 +195,12 @@ export async function importEncryptedSaltVault(
       throw new Error("備份檔內含無效帳號格式（非有效 EVM 位址），已拒絕還原。");
     }
     const keyAccount = extractAccountFromFleetKey(k);
+    if (!keyAccount || !ETH_ADDR_RE.test(keyAccount)) {
+      throw new Error(`備份檔內含非有效位址之艦隊金鑰鍵名（${k}），已拒絕還原。`);
+    }
+    if (innerRecAccount && innerRecAccount.toLowerCase() !== keyAccount) {
+      throw new Error("備份檔內層帳號與鍵名位址不一致，已拒絕還原。");
+    }
     if (normExpected) {
       const resolvedInnerAccount = innerRecAccount ? innerRecAccount.toLowerCase() : keyAccount;
       if (!resolvedInnerAccount || !ETH_ADDR_RE.test(resolvedInnerAccount) || resolvedInnerAccount !== normExpected) {
@@ -256,7 +262,10 @@ export function restoreAetherSecretsToStorage(
 ): number {
   let count = 0;
   for (const [k, rec] of Object.entries(entries)) {
-    if (!k.startsWith(AETHER_FLEET_KEY_PREFIX)) continue;
+    const keyAccount = extractAccountFromFleetKey(k);
+    if (!keyAccount || !ETH_ADDR_RE.test(keyAccount)) {
+      throw new Error(`還原金鑰含非有效位址之鍵名（${k}），已中止寫入。`);
+    }
     storage.setItem(
       k,
       JSON.stringify({

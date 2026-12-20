@@ -220,7 +220,7 @@ contract MainPlanetPool is Ownable {
         uint256 _minRateBps
     ) external onlyOwner {
         if (
-            _newbieDuration == 0 || _newbieDuration > 90 days || _newbieFuelCap > 100_000e18
+            _newbieDuration == 0 || _newbieDuration > 90 days || _newbieFuelCap == 0 || _newbieFuelCap > 100_000e18
                 || _maxAgeSeconds < 1 days || _maxAgeSeconds > 365 days
                 || _minRateBps > BPS_DENOMINATOR
         ) {

@@ -17,7 +17,11 @@ self.onmessage = async (e) => {
           const threads = self.crossOriginIsolated ? undefined : 1;
           proverHandle = await initProver(circuitJson, { threads });
           return proverHandle;
-        })();
+        })().catch((err) => {
+          initPromise = null;
+          proverHandle = null;
+          throw err;
+        });
       }
       const handle = await initPromise;
       self.postMessage({ type: "ready", initMs: handle.initMs });
@@ -31,7 +35,7 @@ self.onmessage = async (e) => {
       const p = msg.payload;
       const result = await generateMoveProof(proverHandle, {
         expectedOldCoordHash: p.expectedOldCoordHash,
-        sectorId: BigInt(p.sectorId),
+        ...(p.sectorId !== undefined && p.sectorId !== "" ? { sectorId: BigInt(p.sectorId) } : {}),
         oldNonce: BigInt(p.oldNonce),
         oldX: BigInt(p.oldX),
         oldY: BigInt(p.oldY),
@@ -44,8 +48,10 @@ self.onmessage = async (e) => {
       });
       self.postMessage({
         type: "proof",
+        reqId: msg.reqId,
         proofHex: result.proofHex,
         newCoordHash: result.newCoordHash,
+        targetSectorId: result.targetSectorId.toString(),
         dx: result.dx.toString(),
         dy: result.dy.toString(),
         dz: result.dz.toString(),
@@ -62,6 +68,7 @@ self.onmessage = async (e) => {
   } catch (err) {
     self.postMessage({
       type: "error",
+      reqId: msg.reqId,
       stage: msg.type || "unknown",
       message: err instanceof Error ? err.message : String(err),
     });

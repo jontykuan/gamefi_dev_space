@@ -101,7 +101,7 @@ contract PlanetNFT is ERC721, Ownable {
         uint64 sx = uint64(int64(x) + int64(OFFSET_2_31)) / SECTOR_WIDTH;
         uint64 sy = uint64(int64(y) + int64(OFFSET_2_31)) / SECTOR_WIDTH;
         uint64 sz = uint64(int64(z) + int64(OFFSET_2_31)) / SECTOR_WIDTH;
-        return uint32(uint256(keccak256(abi.encodePacked(sx, sy, sz))));
+        return uint32(1 + ((sx * 73_856_093 + sy * 19_349_663 + sz * 83_492_791) % 999_999_999));
     }
 
     /// @notice Deterministic 256x256x256 zone ID matching Exploration.computeZoneId.

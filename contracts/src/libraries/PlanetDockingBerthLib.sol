@@ -14,6 +14,8 @@ library PlanetDockingBerthLib {
     uint256 internal constant RECALL_FUEL_MULTIPLIER_BPS = 15_000;
     uint256 internal constant RECALL_TIME_MULTIPLIER_BPS = 12_500;
     uint16 internal constant TOKEN_X = 10_001;
+    uint256 internal constant MAX_PREPAID_SEGMENTS = 32;
+    error PrepaidSegmentCapExceeded(uint256 fleetId, uint256 maxSegments);
     uint16 internal constant TOKEN_Y = 10_002;
     uint16 internal constant TOKEN_Z = 10_003;
 
@@ -216,8 +218,10 @@ library PlanetDockingBerthLib {
         PlanetDockingHarvestLib.ExtStorage storage s,
         PlanetDockingHarvestLib.Deps memory d,
         IPlanetDockingTypes.DockingStatus storage st,
+        IPlanetDockingTypes.RollingDockWindow storage rw,
         mapping(uint256 => uint256) storage berthIndexPlusOne,
         address mainPlanetPool,
+        PlanetDockingHarvestLib.RollingCfg memory rcfg,
         uint256 fleetId
     ) external returns (bool detached) {
         if (!st.isDocked || st.planetId != 1 || berthIndexPlusOne[fleetId] != 0) return false;
@@ -225,6 +229,8 @@ library PlanetDockingBerthLib {
         if (_isNewbieOrbit(mainPlanetPool, info.owner)) return false;
 
         IFleetStateLockGuard(address(d.fleetState)).requireNotLockedOrImpounded(fleetId);
+        // S-29b: Force-settle pending rolling docking fees (capped at available balance) before detaching
+        _settleRollingDock(rw, st, d, fleetId, info.owner, true, true, rcfg);
         PlanetDockingHarvestLib.clearHarvestSession(s, d, fleetId);
         IFleetStateLockGuard(address(d.fleetState)).forceClearMothball(fleetId);
         if (info.dockedPlanetId != 0) d.fleetState.setDockedPlanet(fleetId, 0);
@@ -469,17 +475,21 @@ library PlanetDockingBerthLib {
             if (usedUnbound > 0) {
                 d.fuelToken.transferFrom(msg.sender, address(this), usedUnbound);
             }
-            IPlanetDockingTypes.PrepaidEscrow storage esc = prepaidEscrows[fleetId];
-            if (esc.paidStartAt == 0) {
-                esc.paidStartAt = segStartAt;
+            {
+                IPlanetDockingTypes.PrepaidEscrow storage esc = prepaidEscrows[fleetId];
+                if (esc.paidStartAt == 0) {
+                    esc.paidStartAt = segStartAt;
+                }
+                esc.remainingFuel += usedUnbound;
+                esc.remainingBound += usedBound;
+                esc.paidUntilAt = paidUntil;
+                esc.payer = msg.sender;
+                esc.planetOwner = planetOwner;
+                esc.isBoundPlanet = address(d.planets) != address(0) && d.planets.isBoundPlanet(planetId);
             }
-            esc.remainingFuel += usedUnbound;
-            esc.remainingBound += usedBound;
-            esc.paidUntilAt = paidUntil;
-            esc.payer = msg.sender;
-            esc.planetOwner = planetOwner;
-            esc.isBoundPlanet = address(d.planets) != address(0) && d.planets.isBoundPlanet(planetId);
-            s.prepaidSegments[fleetId].push(
+            _pushOrMergePrepaidSegment(
+                s,
+                fleetId,
                 PlanetDockingHarvestLib.PrepaidSegment({
                     startAt: segStartAt,
                     endAt: paidUntil,
@@ -488,6 +498,35 @@ library PlanetDockingBerthLib {
                 })
             );
         }
+    }
+
+
+    function _pushOrMergePrepaidSegment(
+        PlanetDockingHarvestLib.ExtStorage storage s,
+        uint256 fleetId,
+        PlanetDockingHarvestLib.PrepaidSegment memory nextSeg
+    ) internal {
+        PlanetDockingHarvestLib.PrepaidSegment[] storage segs = s.prepaidSegments[fleetId];
+        uint256 segLen = segs.length;
+        if (segLen > 0) {
+            PlanetDockingHarvestLib.PrepaidSegment storage lastSeg = segs[segLen - 1];
+            uint256 lastDur = uint256(lastSeg.endAt) - uint256(lastSeg.startAt);
+            uint256 newDur = uint256(nextSeg.endAt) - uint256(nextSeg.startAt);
+            if (
+                lastSeg.endAt == nextSeg.startAt && lastDur > 0 && newDur > 0
+                    && lastSeg.remainingFuel * newDur == nextSeg.remainingFuel * lastDur
+                    && lastSeg.remainingBound * newDur == nextSeg.remainingBound * lastDur
+            ) {
+                lastSeg.endAt = nextSeg.endAt;
+                lastSeg.remainingFuel += nextSeg.remainingFuel;
+                lastSeg.remainingBound += nextSeg.remainingBound;
+                return;
+            }
+        }
+        if (segLen >= MAX_PREPAID_SEGMENTS) {
+            revert PrepaidSegmentCapExceeded(fleetId, MAX_PREPAID_SEGMENTS);
+        }
+        segs.push(nextSeg);
     }
 
     function settlePrepaidEscrow(

@@ -150,7 +150,10 @@ contract Exploration {
         if (coordHash == bytes32(0) || coordHash != info.coordHash) {
             revert InvalidCoordHash();
         }
-        bytes32 effCoordHash = coordHash;
+        bytes32 spawnHash = IFleetStateLockGuard(address(fleetState)).spawnCoordHash();
+        bytes32 effCoordHash = (spawnHash != bytes32(0) && coordHash == spawnHash)
+            ? deriveExploreCoordHash(coordHash, fleetId, fleetExploreNonce[fleetId])
+            : coordHash;
 
         chunkId = computeChunkIdFromHash(effCoordHash);
         zoneId = computeZoneIdFromHash(info.sectorId, effCoordHash);
@@ -184,6 +187,7 @@ contract Exploration {
             finalized: false
         });
 
+        fleetExploreNonce[fleetId] += 1;
         emit ChunkExploreStarted(chunkId, zoneId, msg.sender, fleetId, targetRound);
     }
 

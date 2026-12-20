@@ -24068,6 +24068,19 @@ export const PIONEER_SHIP_NFT_ABI = [
   },
   {
     "type": "function",
+    "name": "STARTER_AXIS_GRANT",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "STARTER_FUEL_GRANT",
     "inputs": [],
     "outputs": [

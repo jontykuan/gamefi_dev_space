@@ -92,11 +92,14 @@ contract S28a_PoseidonSpawnAndBoundMoveTest is Test {
         fsm.completeMove(fAlice);
         assertEq(fsm.getFleetInfo(fAlice).coordHash, dest1, "Fleet arrived at dest1");
 
-        // Tow back to Silent Harbor -> coordHash resets to Poseidon2(0,0,0,0), next move STILL requires ZK proof
+        // Tow back to Silent Harbor -> coordHash resets to Poseidon2(0,0,0,0), redeem impound, next move STILL requires ZK proof
         address ledgerAddr = address(deploy.ledger());
         vm.prank(alice);
         (bool okTow,) = ledgerAddr.call(abi.encodeWithSignature("towFleetToDefaultPlanet(uint256)", fAlice));
         require(okTow, "tow failed");
+        vm.prank(alice);
+        (bool okRedeem,) = ledgerAddr.call(abi.encodeWithSignature("redeemTowImpoundZone(uint256)", fAlice));
+        require(okRedeem, "redeem tow impound failed");
         assertEq(fsm.getFleetInfo(fAlice).coordHash, fsm.spawnCoordHash(), "Towed back to Silent Harbor coordHash");
 
         bytes32 dest2 = deploy.coordHasher().hashCoord(2, 0, 0, bytes32(uint256(99)));
@@ -126,7 +129,8 @@ contract S28a_PoseidonSpawnAndBoundMoveTest is Test {
 
         // Exact Poseidon2(0,0,0,0) coordHash succeeds uniformly
         (bytes32 chunkId,) = deploy.exploration().exploreChunk(fAlice, spawnHash);
-        assertEq(chunkId, deploy.exploration().computeChunkIdFromHash(spawnHash), "Uniform chunkId derivation");
+        bytes32 expectedDerived = deploy.exploration().deriveExploreCoordHash(spawnHash, fAlice, 0);
+        assertEq(chunkId, deploy.exploration().computeChunkIdFromHash(expectedDerived), "Silent Harbor anti-collision chunkId derivation");
         vm.stopPrank();
     }
 }
