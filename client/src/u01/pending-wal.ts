@@ -227,6 +227,7 @@ export class EncryptedIndexedDbWal {
   private deletedIds = new Set<string>();
   private clearedAtByAccount = new Map<string, number>();
   private generationId = 0;
+  private sessionGeneration = 0;
   private activeReloadGen: number | null = null;
   private reloadInFlight = false;
   private pendingDuringReload: WalEntry[] = [];
@@ -368,37 +369,67 @@ export class EncryptedIndexedDbWal {
     return false;
   }
 
+  getSessionGeneration(): number {
+    return this.sessionGeneration;
+  }
+
+  getActiveAccount(): string {
+    return this.activeAccount;
+  }
+
   clearMemory(): void {
     this.generationId++;
+    this.sessionGeneration++;
     this.reloadInFlight = false;
     this.pendingDuringReload = [];
     this.entries = [];
     this.activeAccount = "";
     this.activeChainId = 0;
     this.activeKey = null;
-    this.deletedIds.clear();
+    // U-20a: Keep deletedIds intact across switches so tombstoned records never resurrect as zombies
   }
 
   setSessionKey(account: string, key: CryptoKey, chainId = 0): void {
     const norm = account.toLowerCase();
     const nextChain = Number(chainId || 0);
-    if ((this.activeAccount && this.activeAccount !== norm) || (this.activeChainId && nextChain && this.activeChainId !== nextChain)) {
+    const changed =
+      this.activeAccount !== norm ||
+      (this.activeChainId && nextChain && this.activeChainId !== nextChain) ||
+      this.activeKey !== key;
+    if (changed) {
       this.generationId++;
+      this.sessionGeneration++;
       this.reloadInFlight = false;
       this.pendingDuringReload = [];
+      // U-20a: Always clear in-memory entries on any account/session transition (even from "") to prevent anonymous adoption
       this.entries = [];
-      this.deletedIds.clear();
     }
     this.activeAccount = norm;
     this.activeChainId = nextChain;
     this.activeKey = key;
   }
 
-  private captureSessionSnapshot(): { account: string; chainId: number; key: CryptoKey } {
+  private captureSessionSnapshot(expected?: { account?: string; sessionGeneration?: number }): {
+    account: string;
+    chainId: number;
+    key: CryptoKey;
+    sessionGeneration: number;
+  } {
     if (!this.activeAccount || !this.activeKey) {
       throw new Error("WAL 加密金鑰尚未解鎖，請先完成錢包 EIP-712 簽章。");
     }
-    return { account: this.activeAccount, chainId: this.activeChainId, key: this.activeKey };
+    if (expected?.account && expected.account.toLowerCase() !== this.activeAccount) {
+      throw new Error(`WAL 帳號已切換（預期 ${expected.account.toLowerCase()}，目前 ${this.activeAccount}），已放棄過期寫入。`);
+    }
+    if (typeof expected?.sessionGeneration === "number" && expected.sessionGeneration !== this.sessionGeneration) {
+      throw new Error(`WAL 工作階段已變更（預期 gen=${expected.sessionGeneration}，目前 gen=${this.sessionGeneration}），已放棄過期寫入。`);
+    }
+    return {
+      account: this.activeAccount,
+      chainId: this.activeChainId,
+      key: this.activeKey,
+      sessionGeneration: this.sessionGeneration,
+    };
   }
 
   private async encryptRecord(
@@ -610,12 +641,13 @@ export class EncryptedIndexedDbWal {
   }
 
   private isSameActiveSession(
-    sessionSnap: { account: string; chainId: number; key: CryptoKey },
+    sessionSnap: { account: string; chainId: number; key: CryptoKey; sessionGeneration?: number },
     expectedGen?: number
   ): boolean {
     if (this.activeAccount !== sessionSnap.account) return false;
     if (this.activeChainId !== sessionSnap.chainId) return false;
     if (this.activeKey !== sessionSnap.key) return false;
+    if (typeof sessionSnap.sessionGeneration === "number" && this.sessionGeneration !== sessionSnap.sessionGeneration) return false;
     if (expectedGen !== undefined && this.generationId !== expectedGen) return false;
     return true;
   }
@@ -722,6 +754,7 @@ export class EncryptedIndexedDbWal {
   async clearAllAsync(targetAccount?: string): Promise<number> {
     const acc = (targetAccount || this.activeAccount || "").toLowerCase();
     this.generationId++;
+    this.sessionGeneration++;
     this.reloadInFlight = false;
     this.pendingDuringReload = [];
     for (const e of this.entries) this.recordDeleteTombstone(e.id);
@@ -754,6 +787,7 @@ export class EncryptedIndexedDbWal {
   clearAll(targetAccount?: string): number {
     const acc = (targetAccount || this.activeAccount || "").toLowerCase();
     this.generationId++;
+    this.sessionGeneration++;
     this.reloadInFlight = false;
     this.pendingDuringReload = [];
     for (const e of this.entries) this.recordDeleteTombstone(e.id);
@@ -773,10 +807,9 @@ export class EncryptedIndexedDbWal {
    * (so page reloads / EIP-712 recovery retain the confirmed deep-space coordinate), while pruning
    * superseded older confirmed entries for the same fleet.
    */
-  async markConfirmedAsync(id: string): Promise<WalEntry> {
+  async markConfirmedAsync(id: string, expectedSession?: { account?: string; sessionGeneration?: number }): Promise<WalEntry> {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
-    const hasSession = Boolean(this.activeKey && this.activeAccount);
-    const sessionSnap = hasSession ? this.captureSessionSnapshot() : null;
     if (this.isTombstoned(entry.id, sessionSnap?.account || this.activeAccount, entry.createdAt)) {
       throw new Error(`WAL entry already deleted/tombstoned: ${id}`);
     }
@@ -850,10 +883,19 @@ export class EncryptedIndexedDbWal {
     return snapshot;
   }
 
-  // Synchronous compatibility wrappers (fire-and-forget encrypted persist when key is unlocked)
-  appendPending(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">): WalEntry {
+  // Synchronous compatibility wrappers (U-20a: strictly bound to unlocked sessionGeneration + account; forbids anonymous entries)
+  appendPending(
+    input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): WalEntry {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const myGen = this.generationId;
-    const now = Date.now();
+    const store = readTombstoneStore();
+    const clearedFloor = Math.max(
+      this.clearedAtByAccount.get(sessionSnap.account) || 0,
+      store.clearedAt[sessionSnap.account] || 0
+    );
+    const now = Math.max(Date.now(), clearedFloor + 1);
     const entry: WalEntry = {
       ...input,
       id: `wal_${input.fleetId}_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -865,8 +907,7 @@ export class EncryptedIndexedDbWal {
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...entry });
     }
-    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
-      const sessionSnap = this.captureSessionSnapshot();
+    if (typeof indexedDB !== "undefined") {
       const snap = { ...entry };
       this.enqueueIdb(async () => {
         if (!this.isSameActiveSession(sessionSnap, myGen) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
@@ -881,30 +922,44 @@ export class EncryptedIndexedDbWal {
     return { ...entry };
   }
 
-  markSubmitted(id: string, txHash: string): WalEntry {
+  markSubmitted(
+    id: string,
+    txHash: string,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): WalEntry {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
+    if (this.isTombstoned(entry.id, sessionSnap.account, entry.createdAt)) {
+      throw new Error(`WAL entry already deleted/tombstoned: ${id}`);
+    }
     entry.status = "submitted";
     entry.txHash = txHash;
     entry.updatedAt = Date.now();
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...entry });
     }
-    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
-      const sessionSnap = this.captureSessionSnapshot();
+    if (typeof indexedDB !== "undefined") {
       const snap = { ...entry };
       this.enqueueIdb(async () => {
-        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
+        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         const enc = await this.encryptRecord(snap, sessionSnap);
-        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
+        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         await idbPutRecord(enc);
+        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+          try { await idbDeleteRecord(snap.id); } catch {}
+        }
       }).catch(() => {});
     }
     return { ...entry };
   }
 
-  markConfirmed(id: string): WalEntry {
+  markConfirmed(
+    id: string,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): WalEntry {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
-    if (this.isTombstoned(entry.id, this.activeAccount, entry.createdAt)) {
+    if (this.isTombstoned(entry.id, sessionSnap.account, entry.createdAt)) {
       throw new Error(`WAL entry already deleted/tombstoned: ${id}`);
     }
     entry.status = "confirmed";
@@ -914,13 +969,16 @@ export class EncryptedIndexedDbWal {
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...snapshot });
     }
-    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
-      const sessionSnap = this.captureSessionSnapshot();
+    if (typeof indexedDB !== "undefined") {
       this.enqueueIdb(async () => {
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
         const enc = await this.encryptRecord(snapshot, sessionSnap);
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
         await idbPutRecord(enc);
+        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
+          try { await idbDeleteRecord(snapshot.id); } catch {}
+          return;
+        }
         for (const oldId of prunedIds) {
           try { await idbDeleteRecord(oldId); } catch {}
         }
@@ -929,7 +987,12 @@ export class EncryptedIndexedDbWal {
     return snapshot;
   }
 
-  markReverted(id: string, errorZh: string): WalEntry {
+  markReverted(
+    id: string,
+    errorZh: string,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): WalEntry {
+    this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
     entry.status = "reverted";
     entry.errorZh = errorZh;

@@ -107,7 +107,7 @@ contract DockingAndHarvestTest is Test {
         // 1. Bob docks and starts staking harvest -> goes into fleet cargo
         vm.startPrank(bob);
         LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
-        docking.dockAtPlanet(f1, planetId, 200, type(uint256).max);
+        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 

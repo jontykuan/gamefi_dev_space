@@ -135,6 +135,7 @@ library PlanetDockingHarvestLib {
     );
     event DockedHarvestStopped(uint256 indexed planetId, uint256 indexed fleetId);
     event EvictedHarvestRetained(uint256 indexed planetId, uint256 indexed fleetId, uint16 resourceId, uint256 retainedAmount);
+    event HarvestVeinClamped(uint256 indexed planetId, uint256 indexed fleetId, uint16 resourceId, uint256 claimedAmount, uint256 retainedExcess);
     event RemoteRecallInitiated(
         uint256 indexed fleetId,
         uint256 indexed originPlanetId,
@@ -382,7 +383,16 @@ library PlanetDockingHarvestLib {
         (, resourceId,,) = d.planets.planetData(hs.planetId);
         if (address(d.facilityRegistry) != address(0)) {
             uint256 rem = d.facilityRegistry.getVeinRemaining(hs.planetId, resourceId);
-            if (amount > rem) amount = rem;
+            if (amount > rem) {
+                uint256 excess = amount - rem;
+                if (!clampCargo) {
+                    s.fleetPendingSaved[fleetId] += excess;
+                } else {
+                    _storeEvictedPending(s, fleetId, hs.planetId, resourceId, excess, 0, false);
+                }
+                emit HarvestVeinClamped(hs.planetId, fleetId, resourceId, rem, excess);
+                amount = rem;
+            }
         }
         hs.lastClaimAt = uint64(block.timestamp);
         if (amount == 0) return (0, resourceId);
@@ -500,6 +510,7 @@ library PlanetDockingHarvestLib {
     error EmptyFleet(uint256 fleetId);
     error MainPlanetHarvestDisabled();
     error RemoteRecallCoordMismatch(uint256 originPlanetId, uint256 destPlanetId);
+    error InsufficientVeinReserveForIOU(uint256 planetId, uint16 resourceId, uint256 requested, uint256 available);
 
     struct EvictConfig {
         uint256 maxIdleAge;
@@ -554,6 +565,7 @@ library PlanetDockingHarvestLib {
 
         if (address(d.facilityRegistry) != address(0)) {
             uint256 remVein = d.facilityRegistry.getVeinRemaining(planetId, rid);
+            if (remVein == 0) revert InsufficientVeinReserveForIOU(planetId, rid, avail, 0);
             uint256 claimGross = avail <= remVein ? avail : remVein;
             if (!e.isBoundPlanet) {
                 uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);

@@ -95,6 +95,7 @@ contract MainPlanetPool is Ownable {
 
     mapping(uint256 => PoolEpochSnapshot) public epochSnapshots;
     error InvalidPoolParamBounds();
+    error InvalidMainPlanetId(uint256 planetId);
     mapping(address => uint64) public accountFirstSeenAt;
     mapping(address => uint256) public accountTotalClaimed;
 
@@ -126,7 +127,7 @@ contract MainPlanetPool is Ownable {
     error EmptyFleet(uint256 fleetId);
 
     event MainPoolMiningStarted(address indexed player, uint256 indexed fleetId, uint256 createdBlock);
-    event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId);
+    event MainPoolMiningStopped(address indexed player, uint256 indexed fleetId, uint256 forfeitedPendingReward);
     event MainPoolRewardClaimed(
         address indexed player, uint256 indexed fleetId, uint256 reward, uint256 remainingPoolReserve
     );
@@ -191,6 +192,7 @@ contract MainPlanetPool is Ownable {
     }
 
     function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
+        if (_mainPlanetId != 1) revert InvalidMainPlanetId(_mainPlanetId);
         mainPlanetId = _mainPlanetId;
     }
 
@@ -200,14 +202,30 @@ contract MainPlanetPool is Ownable {
     }
 
     function setNewbieOrbitEnabled(bool enabled) external onlyOwner {
+        _syncPool();
         newbieOrbitEnabled = enabled;
+        paramEpoch += 1;
+        epochSnapshots[paramEpoch] = PoolEpochSnapshot({
+            startedAt: uint64(block.timestamp),
+            regenBasePerMinerPerHour: regenBasePerActiveMinerPerHour,
+            maxAccountAgeSeconds: maxAccountAgeSeconds,
+            minEligibilityRateBps: minEligibilityRateBps
+        });
         emit NewbieOrbitParamsUpdated(
             newbieOrbitEnabled, hardAgeCutoffEnabled, newbieOrbitDuration, newbieOrbitFuelCap, maxAccountAgeSeconds, minEligibilityRateBps
         );
     }
 
     function setHardAgeCutoffEnabled(bool enabled) external onlyOwner {
+        _syncPool();
         hardAgeCutoffEnabled = enabled;
+        paramEpoch += 1;
+        epochSnapshots[paramEpoch] = PoolEpochSnapshot({
+            startedAt: uint64(block.timestamp),
+            regenBasePerMinerPerHour: regenBasePerActiveMinerPerHour,
+            maxAccountAgeSeconds: maxAccountAgeSeconds,
+            minEligibilityRateBps: minEligibilityRateBps
+        });
         emit NewbieOrbitParamsUpdated(
             newbieOrbitEnabled, hardAgeCutoffEnabled, newbieOrbitDuration, newbieOrbitFuelCap, maxAccountAgeSeconds, minEligibilityRateBps
         );
@@ -220,7 +238,7 @@ contract MainPlanetPool is Ownable {
         uint256 _minRateBps
     ) external onlyOwner {
         if (
-            _newbieDuration == 0 || _newbieDuration > 90 days || _newbieFuelCap == 0 || _newbieFuelCap > 100_000e18
+            _newbieDuration < 1 days || _newbieDuration > 90 days || _newbieFuelCap < 100e18 || _newbieFuelCap > 100_000e18
                 || _maxAgeSeconds < 1 days || _maxAgeSeconds > 365 days
                 || _minRateBps > BPS_DENOMINATOR
         ) {
@@ -594,12 +612,13 @@ contract MainPlanetPool is Ownable {
         IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(s.fleetId);
         _syncPool();
         uint256 fid = s.fleetId;
+        uint256 forfeited = pendingMainPoolReward(msg.sender);
         delete miners[msg.sender];
         delete accruedBound[msg.sender];
         delete accruedTradable[msg.sender];
         delete sessionLockedNewbieEndAt[msg.sender];
         if (activeMinerCount > 0) activeMinerCount -= 1;
-        emit MainPoolMiningStopped(msg.sender, fid);
+        emit MainPoolMiningStopped(msg.sender, fid, forfeited);
     }
 
     /// @notice Abandon-reset (PRD v5.7.2): resets `accountCreatedBlock` to recover base rate ONLY when

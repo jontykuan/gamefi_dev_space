@@ -171,7 +171,10 @@
         <div class="step-box" id="tutStep3Box">
           <div class="step-head"><span data-i18n="tutorial.step3.title">Step 3｜離港短距移動並完成第一次星域探索（消耗 55 FUEL）</span><span id="tutBadge3" class="badge">待解鎖</span></div>
           <div id="tutStep3System" class="tactical-hint"></div>
-          <button id="btnTutGoExplore" type="button" disabled data-i18n="tutorial.step3.btn">帶入離港座標 (1,0,0) 或前往深空探索</button>
+          <div class="inline" style="gap:8px;flex-wrap:wrap;">
+            <button id="btnTutGoExplore" type="button" disabled data-i18n="tutorial.step3.btn">帶入離港座標 (1,0,0) 或前往深空探索</button>
+            <button id="btnTutReturnHarbor" type="button" class="btn-ok" disabled>一鍵返航寂靜港 (0, 0, 0)</button>
+          </div>
         </div>
 
         <div class="step-box" id="tutStep4Box">
@@ -206,6 +209,7 @@
               配給餘額：-- FUEL｜可交易餘額：-- FUEL（優先扣配給燃料）
             </div>
           </div>
+          <div id="dockCostPreview" class="tactical-hint" style="margin-top:6px;">停泊費預覽：點擊「停泊寂靜港」前將即時查詢新手軌道資格與扣款明細。</div>
           <div class="row" style="margin-top:8px;">
             <button id="btnDockMainPlanet" type="button" class="btn-ok">停泊寂靜港</button>
             <button id="btnStartMainPool" type="button">開始主池採礦</button>
@@ -311,12 +315,13 @@
             <input id="oz" type="number" placeholder="目前 Z" />
           </div>
 
-          <label>新私有座標 (X, Y, Z)</label>
+          <label>新私有座標 (X, Y, Z)（世界邊界 -10000 ～ 10000）</label>
           <div class="row">
-            <input id="nx" type="number" placeholder="新 X" />
-            <input id="ny" type="number" placeholder="新 Y" />
-            <input id="nz" type="number" placeholder="新 Z" />
+            <input id="nx" type="number" min="-10000" max="10000" placeholder="新 X (-10000~10000)" />
+            <input id="ny" type="number" min="-10000" max="10000" placeholder="新 Y (-10000~10000)" />
+            <input id="nz" type="number" min="-10000" max="10000" placeholder="新 Z (-10000~10000)" />
           </div>
+          <div id="moveCoordWarn" class="warn" style="display:none;margin-top:6px;"></div>
           <details id="radarSaltAdvanced" class="advanced-box">
             <summary>進階：金鑰鹽值（自動派生，一般無須手動輸入）</summary>
             <label>目前座標鹽值</label>
@@ -327,6 +332,7 @@
           <div class="warn">移動與回應雷達訊號會自動透過確定性金鑰簽名保護座標並安全保存紀錄。</div>
 
           <div class="inline" style="gap:8px;margin-top:8px;">
+            <button id="btnReturnSilentHarbor" type="button" style="width:auto;">一鍵帶入返航寂靜港 (0,0,0)</button>
             <button id="btnInitiateMove" type="button" class="btn-ok" disabled title="SRS 預載未完成前無法發起深空移動">發起深空移動（產證出航）</button>
             <button id="btnCompleteMove" type="button" class="btn-ok" disabled title="艦隊抵達目標星區後可點擊完成航行">完成航行（抵達結算）</button>
             <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法回應雷達訊號">回應雷達訊號（產證送出）</button>
@@ -349,6 +355,7 @@
           </details>
           <div class="inline" style="gap:8px;margin-top:6px;">
             <button id="btnExplore" type="button">探索並等待隨機數結算</button>
+            <button id="btnClaimExpiredExploreRefund" type="button" class="btn-ok" style="display:none;">領取過期探索退款（25 配給 FUEL）</button>
             <button id="btnClearExpiredExplore" type="button" class="btn-warn" style="display:none;">清除過期探索紀錄</button>
           </div>
           <div id="reasonExplore" class="disabled-reason"></div>

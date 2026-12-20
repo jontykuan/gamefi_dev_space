@@ -23,10 +23,7 @@ const MY_FLEET_ID = BigInt(process.env.MY_FLEET_ID ?? "1");
 const STATE_FILE = path.resolve(process.env.STATE_FILE ?? ".aether-fleet-state.json");
 const CIRCUIT_PATH = path.resolve(process.env.CIRCUIT_PATH ?? "web/artifacts/move_circuit.json");
 
-if (!RADAR_ADDRESS || !FSM_ADDRESS || !RESPONDER_PRIV_KEY) {
-  console.error("Missing required env vars: RADAR_ADDRESS, FSM_ADDRESS, and RESPONDER_PRIV_KEY");
-  process.exit(1);
-}
+const isMainEntry = typeof process !== "undefined" && process.argv[1] && process.argv[1].endsWith("cli-daemon.ts");
 
 const radarAbi = parseAbi([
   "event RadarPingInitiated(uint256 indexed pingId, uint32 indexed sectorId, uint256 indexed targetFleetId, uint64 deadline)",
@@ -44,22 +41,35 @@ interface FleetCoordState {
   salt: string;
 }
 
-async function loadFleetCoordState(): Promise<FleetCoordState> {
-  if (!fs.existsSync(STATE_FILE)) {
+export async function loadFleetCoordStateFromFile(
+  stateFilePath: string,
+  fleetId: bigint,
+  expectedAccount?: string,
+  passphrase?: string
+): Promise<FleetCoordState> {
+  if (!fs.existsSync(stateFilePath)) {
     throw new Error(
-      `Missing local fleet coordinate/salt state file at ${STATE_FILE}. ` +
+      `Missing local fleet coordinate/salt state file at ${stateFilePath}. ` +
       "Cannot reconstruct oldCoordHash without private (x, y, z, salt)."
     );
   }
-  const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as unknown;
+  const raw = JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as unknown;
   const parsed = CliStateFileSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new Error(`Invalid fleet state snapshot format in ${STATE_FILE}: ${parsed.error.message}`);
+    throw new Error(`Invalid fleet state snapshot format in ${stateFilePath}: ${parsed.error.message}`);
   }
   const data = parsed.data;
-  const fleetKey = MY_FLEET_ID.toString();
+  const fleetKey = fleetId.toString();
+  const normExpected = expectedAccount ? expectedAccount.toLowerCase() : "";
+
   if ("schema" in data && data.schema === "aether-cli-daemon-v1") {
-    const pass = process.env.STATE_PASSPHRASE || "";
+    const snapAcc = String((data as { account?: string; playerAddress?: string }).account || data.playerAddress || "").toLowerCase();
+    if (normExpected && snapAcc && snapAcc !== normExpected) {
+      throw new Error(
+        `CLI snapshot account mismatch: snapshot belongs to ${snapAcc}, but daemon is configured for ${normExpected}. Refusing import.`
+      );
+    }
+    const pass = passphrase ?? process.env.STATE_PASSPHRASE ?? "";
     if (!pass) {
       throw new Error("Encrypted CLI snapshot (aether-cli-daemon-v1) requires STATE_PASSPHRASE env var.");
     }
@@ -68,10 +78,17 @@ async function loadFleetCoordState(): Promise<FleetCoordState> {
       pass,
       data.playerAddress
     );
+    // U-20a: Filter decrypted entries to matching account if account metadata is present
+    const filteredEntries = Object.entries(decrypted).filter(([, rec]) => {
+      const recAcc = typeof (rec as { account?: string })?.account === "string" ? (rec as { account: string }).account.toLowerCase() : "";
+      return !normExpected || !recAcc || recAcc === normExpected;
+    });
+    if (filteredEntries.length === 0) {
+      throw new Error(`No coordinate entries in CLI snapshot match configured account ${normExpected}.`);
+    }
     const matched =
-      decrypted[fleetKey] ||
-      Object.entries(decrypted).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] ||
-      Object.values(decrypted)[0];
+      filteredEntries.find(([k]) => k === fleetKey || k.endsWith(`:${fleetKey}`))?.[1] ||
+      filteredEntries[0][1];
     const validated = FleetCoordSnapshotSchema.parse(matched);
     return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
   }
@@ -85,6 +102,10 @@ async function loadFleetCoordState(): Promise<FleetCoordState> {
     Object.values(mapObj)[0];
   const validated = FleetCoordSnapshotSchema.parse(matched);
   return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
+}
+
+async function loadFleetCoordState(expectedAccount?: string): Promise<FleetCoordState> {
+  return loadFleetCoordStateFromFile(STATE_FILE, MY_FLEET_ID, expectedAccount);
 }
 
 function saveFleetCoordState(nextState: FleetCoordState) {
@@ -120,7 +141,7 @@ async function main() {
         }
         if (parsed.data.targetFleetId !== MY_FLEET_ID) continue;
 
-        const curState = await loadFleetCoordState();
+        const curState = await loadFleetCoordState(account.address);
         const fleetInfo = await publicClient.readContract({
           address: FSM_ADDRESS!,
           abi: fsmAbi,
@@ -180,7 +201,13 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (isMainEntry) {
+  if (!RADAR_ADDRESS || !FSM_ADDRESS || !RESPONDER_PRIV_KEY) {
+    console.error("Missing required env vars: RADAR_ADDRESS, FSM_ADDRESS, and RESPONDER_PRIV_KEY");
+    process.exit(1);
+  }
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

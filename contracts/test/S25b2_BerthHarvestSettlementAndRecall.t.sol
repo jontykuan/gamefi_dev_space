@@ -15,6 +15,10 @@ import {DirectionTokens} from "../src/core/DirectionTokens.sol";
 import {CombatMath} from "../src/libraries/CombatMath.sol";
 import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 
+contract MockAcceptVerifierS25b2 {
+    function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) { return true; }
+}
+
 contract S25b2_BerthHarvestSettlementAndRecallTest is Test {
     DeployAether deploy;
     FleetStateMachine fsm;
@@ -51,7 +55,7 @@ contract S25b2_BerthHarvestSettlementAndRecallTest is Test {
         roster.setAuthorizedModule(address(this), true);
         planets.setMinter(address(this), true);
         // Disable ZK move verifier for unit testing initiateMove berth release
-        fsm.setMoveVerifier(address(0));
+        fsm.setMoveVerifier(address(new MockAcceptVerifierS25b2()));
         vm.stopPrank();
 
         fuel.mint(alice, 100_000e18);
@@ -110,7 +114,7 @@ contract S25b2_BerthHarvestSettlementAndRecallTest is Test {
         assertEq(docking.getDockedFleets(pid).length, 1);
 
         vm.prank(alice);
-        fsm.initiateMove(fid, 1, keccak256("dest_move"), 10, 0, 0, "");
+        fsm.initiateMove(fid, 1, keccak256("dest_move"), 10, 0, 0, hex"01");
 
         assertGt(cargo.getFleetCargo(fid, 1), 0, "pending harvest must be credited on initiateMove");
         assertEq(docking.getDockedFleets(pid).length, 0, "outer berth must be released on initiateMove");

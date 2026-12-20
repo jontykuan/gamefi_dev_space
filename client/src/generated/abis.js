@@ -87,6 +87,19 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
+    "name": "EXPIRED_REFUND_BOUND",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "EXPLORE_BURN",
     "inputs": [],
     "outputs": [
@@ -204,7 +217,45 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "function",
+    "name": "claimExpiredExploreRefund",
+    "inputs": [
+      {
+        "name": "chunkId",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "refunded",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "commitPaidWithBound",
+    "inputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "commitRefunded",
     "inputs": [
       {
         "name": "",
@@ -708,6 +759,31 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "event",
+    "name": "ExploreCommitExpiredRefunded",
+    "inputs": [
+      {
+        "name": "chunkId",
+        "type": "bytes32",
+        "indexed": true,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "explorer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "refundedBound",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "FirstDiscoveryBonusBpsUpdated",
     "inputs": [
       {
@@ -768,6 +844,11 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "error",
+    "name": "CargoLedgerNotConfigured",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "ChunkAlreadyExplored",
     "inputs": [
       {
@@ -790,7 +871,39 @@ export const EXPLORATION_ABI = [
   },
   {
     "type": "error",
+    "name": "ExploreCommitAlreadyRefunded",
+    "inputs": [
+      {
+        "name": "chunkId",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "ExploreCommitExpired",
+    "inputs": [
+      {
+        "name": "chunkId",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "deadlineRound",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "currentRound",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "ExploreCommitNotExpired",
     "inputs": [
       {
         "name": "chunkId",
@@ -16938,6 +17051,12 @@ export const MAIN_PLANET_POOL_ABI = [
         "type": "uint256",
         "indexed": true,
         "internalType": "uint256"
+      },
+      {
+        "name": "forfeitedPendingReward",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
       }
     ],
     "anonymous": false
@@ -17166,6 +17285,17 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "error",
+    "name": "InvalidMainPlanetId",
+    "inputs": [
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "InvalidPoolParamBounds",
     "inputs": []
   },
@@ -17362,6 +17492,19 @@ export const FLEET_STATE_MACHINE_ABI = [
   {
     "type": "function",
     "name": "MAX_HOVER_FUEL_PER_HOUR",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MAX_SCALE_MAINTENANCE_BPS",
     "inputs": [],
     "outputs": [
       {

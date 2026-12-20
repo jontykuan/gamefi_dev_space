@@ -176,6 +176,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setMoveVerifier(address _moveVerifier) external onlyOwner {
+        require(_moveVerifier != address(0), "zero verifier");
         moveVerifier = IMoveVerifier(_moveVerifier);
         emit MoveVerifierUpdated(_moveVerifier);
     }
@@ -209,8 +210,10 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit HoverFuelPerHourUpdated(newRate);
     }
 
+    uint256 public constant MAX_SCALE_MAINTENANCE_BPS = 30_000;
+
     function setFleetScaleMaintenanceBps(uint256 midBps, uint256 highBps) external onlyOwner {
-        require(midBps >= BPS_DENOMINATOR && highBps >= midBps, "invalid scale bps");
+        require(midBps >= BPS_DENOMINATOR && highBps >= midBps && highBps <= MAX_SCALE_MAINTENANCE_BPS, "invalid scale bps");
         fleetScaleMidBps = midBps;
         fleetScaleHighBps = highBps;
     }

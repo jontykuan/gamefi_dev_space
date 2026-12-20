@@ -645,7 +645,7 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     /// @notice S-11e: Owner configures storage decay switch (default OFF) & daily decay rate in bps (<= 10_000).
     function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
-        require(bpsPerDay <= 10_000, "invalid decay bps");
+        require(bpsPerDay < 10_000, "invalid decay bps");
         if (enabled && !storageDecayEnabled) {
             storageDecayEnabledAt = uint64(block.timestamp);
         }

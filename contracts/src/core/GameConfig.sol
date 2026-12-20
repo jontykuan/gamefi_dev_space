@@ -311,9 +311,7 @@ contract GameConfig is Ownable {
 
     /// @notice S-27c/S-28d: Non-retroactive half-life blocks for an accrual starting at `fromTs` (pruning-safe).
     function effectiveHalfLifeBlocks(uint64 fromTs) external view returns (uint256) {
-        uint256 atStart = _epochValueAt(3, _halfLifeBlocksEpochs, fromTs, _config.halfLifeBlocks);
-        uint256 cur = _config.halfLifeBlocks;
-        return atStart > cur ? atStart : cur;
+        return _epochValueAt(3, _halfLifeBlocksEpochs, fromTs, _config.halfLifeBlocks);
     }
 
     /// @notice S-27c/S-28d: Piecewise integral of `mainPoolRegenBps * seconds` over `[fromTs, toTs]` (pruning-safe).

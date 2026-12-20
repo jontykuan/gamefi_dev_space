@@ -221,7 +221,7 @@ export function computeTutorialStepStates(p: TutorialProgressInput): TutorialSte
       step1: s1 ? "done" : "active",
       step2: s2 ? "done" : s1 ? "active" : "locked",
       step3: s3 ? "done" : s2 ? "active" : "locked",
-      step4: s4 ? "done" : s2 ? "active" : "locked",
+      step4: s4 ? "done" : s3 ? "active" : "locked",
     },
   };
 }

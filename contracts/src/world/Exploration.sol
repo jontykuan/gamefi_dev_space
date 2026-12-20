@@ -24,6 +24,7 @@ contract Exploration {
     uint256 public constant EXPLORE_COST = 55e18;
     uint256 public constant RELAY_REWARD = 10e18;
     uint256 public constant EXPLORE_BURN = 45e18;
+    uint256 public constant EXPIRED_REFUND_BOUND = 25e18;
 
     IRandomnessBeacon public immutable beacon;
     IFleetState public immutable fleetState;
@@ -62,6 +63,7 @@ contract Exploration {
     // S-25a: Per-fleet monotonic nonce for deterministic Silent Harbor exploration chunks
     mapping(uint256 => uint256) public fleetExploreNonce;
     mapping(uint256 => bool) public firstDiscoveryBonusPaid;
+    mapping(bytes32 => bool) public commitRefunded;
 
     error ChunkAlreadyExplored(bytes32 chunkId);
     error CommitNotFound(bytes32 chunkId);
@@ -72,11 +74,15 @@ contract Exploration {
     error UnauthorizedExplorer();
     error InvalidFirstDiscoveryBonusBps(uint256 bps);
     error ExploreCommitExpired(bytes32 chunkId, uint64 deadlineRound, uint64 currentRound);
+    error ExploreCommitNotExpired(bytes32 chunkId, uint64 deadlineRound, uint64 currentRound);
+    error ExploreCommitAlreadyRefunded(bytes32 chunkId);
+    error CargoLedgerNotConfigured();
 
     event ChunkExploreStarted(bytes32 indexed chunkId, uint32 indexed zoneId, address indexed explorer, uint256 fleetId, uint64 targetRound);
     event ChunkExploreFinalized(bytes32 indexed chunkId, address indexed explorer, bool spawned, uint256 planetId);
     event FirstDiscoveryBonusBpsUpdated(uint256 newBps);
     event FirstDiscoveryBonusPaid(bytes32 indexed chunkId, uint256 indexed planetId, address indexed explorer, uint256 bonusAmount);
+    event ExploreCommitExpiredRefunded(bytes32 indexed chunkId, address indexed explorer, uint256 refundedBound);
 
     constructor(address _beacon, address _fleetState, address _fuel, address _planets, address _coordHasher) {
         beacon = IRandomnessBeacon(_beacon);
@@ -248,5 +254,25 @@ contract Exploration {
         }
 
         emit ChunkExploreFinalized(chunkId, c.explorer, spawned, planetId);
+    }
+
+    /// @notice S-32a1: Refunds 25 bound FUEL (retaining 30 FUEL sunk penalty) once an unfinalized explore commit expires.
+    ///         Follows strict CEI: marks `commitRefunded[chunkId] = true` before crediting boundBalance.
+    function claimExpiredExploreRefund(bytes32 chunkId) external returns (uint256 refunded) {
+        ExploreCommit storage c = commits[chunkId];
+        if (c.explorer == address(0)) revert CommitNotFound(chunkId);
+        if (c.explorer != msg.sender) revert UnauthorizedExplorer();
+        if (c.finalized) revert AlreadyFinalized(chunkId);
+        if (commitRefunded[chunkId]) revert ExploreCommitAlreadyRefunded(chunkId);
+        uint64 curRound = beacon.currentRound();
+        if (curRound <= c.deadlineRound) {
+            revert ExploreCommitNotExpired(chunkId, c.deadlineRound, curRound);
+        }
+        if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+
+        commitRefunded[chunkId] = true;
+        refunded = EXPIRED_REFUND_BOUND;
+        cargoLedger.creditBound(c.explorer, 0, refunded);
+        emit ExploreCommitExpiredRefunded(chunkId, c.explorer, refunded);
     }
 }

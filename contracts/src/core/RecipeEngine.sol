@@ -122,6 +122,7 @@ contract RecipeEngine is Ownable {
     }
 
     function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
+        require(_mainPlanetId != 0, "invalid mainPlanetId");
         mainPlanetId = _mainPlanetId;
     }
 
