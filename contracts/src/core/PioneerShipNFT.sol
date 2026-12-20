@@ -50,6 +50,7 @@ contract PioneerShipNFT is ERC721, Ownable {
     error PioneerAlreadyMinted(address player, uint256 existingTokenId);
     error PioneerNonTransferable();
     error InvalidSpawnCoord(uint32 sectorId, bytes32 coordHash);
+    error FirstSeenHookFailed();
 
     uint32 public spawnSectorId;
     bytes32 public spawnCoordHash;
@@ -198,7 +199,7 @@ contract PioneerShipNFT is ERC721, Ownable {
 
         if (mainPlanetPool != address(0)) {
             (bool okFirst,) = mainPlanetPool.call(abi.encodeWithSignature("recordAccountFirstSeen(address)", msg.sender));
-            okFirst;
+            if (!okFirst) revert FirstSeenHookFailed();
         }
 
         emit PioneerShipMinted(msg.sender, tokenId, fleetId, effSectorId, effCoordHash);

@@ -78,8 +78,12 @@ contract FleetStateMachine is IFleetState, Ownable {
     bytes32 public spawnCoordHash;
     /// @notice S-09a: configurable move fuel per distance unit (default 0.1 FUEL = 1e17).
     uint256 public moveFuelPerUnit = FUEL_COST_PER_UNIT;
-    /// @notice S-09a: configurable hover fuel per hour (default 1 FUEL = 1e18).
+    /// @notice S-09a/S-30b: configurable hover fuel per hour (default 1 FUEL = 1e18, hard cap 100 FUEL/hr).
+    uint256 public constant MAX_HOVER_FUEL_PER_HOUR = 100e18;
     uint256 public hoverFuelPerHour = DEFAULT_HOVER_FUEL_PER_HOUR;
+    uint256 public cumHoverRateSec;
+    uint64 public lastHoverRateUpdateAt;
+    mapping(uint256 => uint256) public fleetHoverCumSnap;
     uint256 public fleetScaleMidBps = 15_000; // 4-7 ships: 1.5x
     uint256 public fleetScaleHighBps = 25_000; // 8-10 ships: 2.5x
     address public fleetRoster;
@@ -125,8 +129,11 @@ contract FleetStateMachine is IFleetState, Ownable {
     event HoverFuelSettled(uint256 indexed fleetId, address indexed owner, uint256 burned, uint256 shortfall);
     event HoverFuelDebtRepaid(uint256 indexed fleetId, address indexed payer, uint256 amount);
     error NoHoverFuelDebt(uint256 fleetId);
+    error HoverFuelRateTooHigh(uint256 rate, uint256 maxRate);
 
-    constructor() Ownable(msg.sender) {}
+    constructor() Ownable(msg.sender) {
+        lastHoverRateUpdateAt = uint64(block.timestamp);
+    }
 
     modifier onlyModuleOrOwner() {
         if (msg.sender != owner() && !authorizedModules[msg.sender]) {
@@ -183,7 +190,21 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit MoveFuelPerUnitUpdated(newCost);
     }
 
+    function currentCumHoverRateSec() public view returns (uint256) {
+        uint64 lastUpd = lastHoverRateUpdateAt;
+        if (block.timestamp <= lastUpd) return cumHoverRateSec;
+        return cumHoverRateSec + hoverFuelPerHour * (block.timestamp - uint256(lastUpd));
+    }
+
+    function _syncHoverSnap(uint256 fleetId) internal {
+        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        fleetHoverCumSnap[fleetId] = currentCumHoverRateSec();
+    }
+
     function setHoverFuelPerHour(uint256 newRate) external onlyOwner {
+        if (newRate > MAX_HOVER_FUEL_PER_HOUR) revert HoverFuelRateTooHigh(newRate, MAX_HOVER_FUEL_PER_HOUR);
+        cumHoverRateSec = currentCumHoverRateSec();
+        lastHoverRateUpdateAt = uint64(block.timestamp);
         hoverFuelPerHour = newRate;
         emit HoverFuelPerHourUpdated(newRate);
     }
@@ -266,6 +287,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     ///         owned by `msg.sender` with no per-address fleet cap.
     /// @notice S-24: Locks createFleetForSelf spawn point to Silent Harbor (#1) on-chain.
     error InvalidSpawnLocation();
+    error FirstSeenHookFailed();
 
     function setSpawnLocation(uint32 _sectorId, bytes32 _coordHash) external onlyOwner {
         if (_sectorId == 0 || _coordHash == bytes32(0)) revert InvalidSpawnLocation();
@@ -285,10 +307,10 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint32 effSectorId = spawnCoordHash != bytes32(0) ? spawnSectorId : sectorId;
         bytes32 effCoordHash = spawnCoordHash != bytes32(0) ? spawnCoordHash : coordHash;
         fleetId = _createFleet(msg.sender, effSectorId, effCoordHash);
-        // S-29a: Record accountFirstSeenAt on createFleetForSelf to block non-mint immortal virtual berth exploit
+        // S-29a/S-30a: Record accountFirstSeenAt on createFleetForSelf; revert on failure (blocks gas-starvation)
         if (mainPlanetPool != address(0)) {
             (bool okFirst,) = mainPlanetPool.call(abi.encodeWithSignature("recordAccountFirstSeen(address)", msg.sender));
-            okFirst;
+            if (!okFirst) revert FirstSeenHookFailed();
         }
     }
 
@@ -312,7 +334,7 @@ contract FleetStateMachine is IFleetState, Ownable {
             dockedPlanetId: 0,
             immuneUntil: 0
         });
-        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        _syncHoverSnap(fleetId);
         _ownerFleets[fleetOwner].push(fleetId);
         emit FleetCreated(fleetId, fleetOwner, sectorId, coordHash);
     }
@@ -393,10 +415,12 @@ contract FleetStateMachine is IFleetState, Ownable {
             return 0;
         }
         uint64 lastTs = lastHoverSettleAt[fleetId];
-        if (lastTs == 0 || block.timestamp <= lastTs || hoverFuelPerHour == 0) return 0;
-        uint256 elapsed = block.timestamp - uint256(lastTs);
+        if (lastTs == 0 || block.timestamp <= lastTs) return 0;
+        uint256 curCum = currentCumHoverRateSec();
+        uint256 snap = fleetHoverCumSnap[fleetId];
+        if (curCum <= snap) return 0;
         uint256 bps = getFleetFuelBurnBps(fleetId);
-        uint256 baseHover = Math.mulDiv(hoverFuelPerHour * elapsed, bps, 1 hours * BPS_DENOMINATOR);
+        uint256 baseHover = Math.mulDiv(curCum - snap, bps, 1 hours * BPS_DENOMINATOR);
         return Math.mulDiv(baseHover, getFleetScaleMaintenanceBps(fleetId), BPS_DENOMINATOR);
     }
 
@@ -422,7 +446,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (isFleetMothballed[fleetId]) {
             isFleetMothballed[fleetId] = false;
             mothballedAt[fleetId] = 0;
-            lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+            _syncHoverSnap(fleetId);
             emit FleetUnmothballed(fleetId, uint64(block.timestamp));
         }
     }
@@ -438,7 +462,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
         isFleetMothballed[fleetId] = false;
         mothballedAt[fleetId] = 0;
-        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        _syncHoverSnap(fleetId);
         emit FleetUnmothballed(fleetId, uint64(block.timestamp));
     }
 
@@ -451,7 +475,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     function _settleHoverFuel(uint256 fleetId) internal returns (uint256 burned, uint256 shortfall) {
         FleetInfo storage f = _fleets[fleetId];
         uint256 owed = pendingHoverFuel(fleetId);
-        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        _syncHoverSnap(fleetId);
         if (owed == 0) return (0, 0);
         if (address(fuelToken) == address(0)) {
             emit HoverFuelSettled(fleetId, f.owner, 0, owed);
@@ -504,7 +528,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
         hoverFuelDebt[fleetId] = 0;
         isHoverImpounded[fleetId] = false;
-        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        _syncHoverSnap(fleetId);
         fuelToken.burnFrom(msg.sender, debt);
         emit HoverFuelDebtRepaid(fleetId, msg.sender, debt);
     }
@@ -619,7 +643,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         f.coordHash = t.targetCoordHash;
         f.moveNonce += 1;
         f.lastActionAt = uint64(block.timestamp);
-        lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+        _syncHoverSnap(fleetId);
         f.state = FleetState.IdleExposed;
 
         if (fleetRoster != address(0) && t.distSq > 0) {
@@ -814,7 +838,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (prevPlanet == 0 && planetId != 0) {
             _settleHoverFuel(fleetId);
         } else if (prevPlanet != 0 && planetId == 0) {
-            lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+            _syncHoverSnap(fleetId);
         }
         f.dockedPlanetId = planetId;
         emit FleetDockedPlanetChanged(fleetId, planetId);

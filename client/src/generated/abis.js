@@ -7386,6 +7386,19 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "storageDecayEnabledAt",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "touchStorageDecayTimestamp",
     "inputs": [
       {
@@ -17361,6 +17374,19 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
+    "name": "MAX_HOVER_FUEL_PER_HOUR",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "OFFSET_2_31",
     "inputs": [],
     "outputs": [
@@ -17553,6 +17579,32 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
+    "name": "cumHoverRateSec",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "currentCumHoverRateSec",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "directionTokens",
     "inputs": [],
     "outputs": [
@@ -17715,6 +17767,25 @@ export const FLEET_STATE_MACHINE_ABI = [
         "name": "",
         "type": "uint16",
         "internalType": "uint16"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "fleetHoverCumSnap",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -18209,6 +18280,19 @@ export const FLEET_STATE_MACHINE_ABI = [
       }
     ],
     "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "lastHoverRateUpdateAt",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -19334,6 +19418,11 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "error",
+    "name": "FirstSeenHookFailed",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "FleetIsLootLocked",
     "inputs": [
       {
@@ -19434,6 +19523,22 @@ export const FLEET_STATE_MACHINE_ABI = [
     "type": "error",
     "name": "FuelTokenNotConfigured",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "HoverFuelRateTooHigh",
+    "inputs": [
+      {
+        "name": "rate",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "maxRate",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",
@@ -25164,6 +25269,11 @@ export const PIONEER_SHIP_NFT_ABI = [
         "internalType": "uint256"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "FirstSeenHookFailed",
+    "inputs": []
   },
   {
     "type": "error",

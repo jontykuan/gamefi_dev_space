@@ -52,11 +52,17 @@ contract GameConfig is Ownable {
     RateEpoch[] private _mainPoolCapRegenEpochs;
     uint256 public constant MAX_EPOCHS = 64;
 
-    // S-28d: Folded base accumulators so pruning oldest epochs never confiscates historical pending
+    // S-28d/S-30b: Exact pruned-epoch prefix-sum archive so pruning oldest epochs preserves exact piecewise integrals
+    struct PrunedEpoch {
+        uint64 effectiveAt;
+        uint256 value;
+        uint256 cumIntegral;
+    }
     mapping(uint8 => uint64) private _prunedStart;
     mapping(uint8 => uint64) private _prunedUntil;
     mapping(uint8 => uint256) private _prunedIntegral;
     mapping(uint8 => uint256) private _prunedMaxVal;
+    mapping(uint8 => PrunedEpoch[]) private _prunedHistory;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -346,6 +352,11 @@ contract GameConfig is Ownable {
                 _prunedStart[which] = dropped.effectiveAt;
             }
             if (nextEff > dropped.effectiveAt) {
+                _prunedHistory[which].push(PrunedEpoch({
+                    effectiveAt: dropped.effectiveAt,
+                    value: dropped.value,
+                    cumIntegral: _prunedIntegral[which]
+                }));
                 _prunedIntegral[which] += uint256(nextEff - dropped.effectiveAt) * dropped.value;
             }
             _prunedUntil[which] = nextEff;
@@ -379,6 +390,25 @@ contract GameConfig is Ownable {
         return val;
     }
 
+    function _evalPrunedCum(uint8 which, uint64 t) internal view returns (uint256) {
+        if (t >= _prunedUntil[which]) return _prunedIntegral[which];
+        PrunedEpoch[] storage hist = _prunedHistory[which];
+        uint256 hLen = hist.length;
+        if (hLen == 0 || t <= hist[0].effectiveAt) return 0;
+        uint256 lo = 0;
+        uint256 hi = hLen;
+        while (lo + 1 < hi) {
+            uint256 mid = (lo + hi) >> 1;
+            if (hist[mid].effectiveAt <= t) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        PrunedEpoch storage e = hist[lo];
+        return e.cumIntegral + uint256(t - e.effectiveAt) * e.value;
+    }
+
     function _integrateEpochs(uint8 which, RateEpoch[] storage epochs, uint64 fromTs, uint64 toTs, uint256 fallbackVal)
         internal
         view
@@ -388,18 +418,15 @@ contract GameConfig is Ownable {
         uint256 len = epochs.length;
         if (len == 0) return uint256(toTs - fromTs) * fallbackVal;
 
-        uint64 cursor = fromTs;
+        // S-30b: Clamp start to deployStart so pre-deploy intervals strictly yield 0
+        uint64 deployStart = _prunedStart[which] != 0 ? _prunedStart[which] : epochs[0].effectiveAt;
+        if (toTs <= deployStart) return 0;
+        uint64 cursor = fromTs < deployStart ? deployStart : fromTs;
+
         uint64 pUntil = _prunedUntil[which];
         if (pUntil > 0 && cursor < pUntil) {
-            uint64 pStart = _prunedStart[which];
             uint64 segEnd = toTs < pUntil ? toTs : pUntil;
-            uint256 pSpan = pUntil > pStart ? uint256(pUntil - pStart) : 1;
-            if (cursor <= pStart && segEnd == pUntil) {
-                total += _prunedIntegral[which];
-            } else {
-                uint256 avgRate = _prunedIntegral[which] / pSpan;
-                total += uint256(segEnd - cursor) * avgRate;
-            }
+            total += _evalPrunedCum(which, segEnd) - _evalPrunedCum(which, cursor);
             cursor = segEnd;
             if (cursor >= toTs) return total;
         }

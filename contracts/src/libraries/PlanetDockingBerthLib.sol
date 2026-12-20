@@ -24,6 +24,7 @@ library PlanetDockingBerthLib {
     error CargoLedgerNotConfigured();
     error AccountMainBerthCapReached(address owner, uint256 cap);
     error InvalidMainBerthAccountCap(uint256 cap);
+    error FleetIsTowImpounded(uint256 fleetId);
 
     event RemoteRecallInitiated(
         uint256 indexed fleetId,
@@ -401,6 +402,16 @@ library PlanetDockingBerthLib {
         }
     }
 
+    function _requireNotTowImpoundZone(address cargoLedger, uint256 fleetId) internal view {
+        if (cargoLedger != address(0)) {
+            (bool ok, bytes memory ret) =
+                cargoLedger.staticcall(abi.encodeWithSignature("isTowImpoundZone(uint256)", fleetId));
+            if (ok && ret.length >= 32 && abi.decode(ret, (bool))) {
+                revert FleetIsTowImpounded(fleetId);
+            }
+        }
+    }
+
     function prepareUndock(PlanetDockingHarvestLib.Deps memory d, uint256 fleetId)
         external
         view
@@ -409,6 +420,7 @@ library PlanetDockingBerthLib {
         IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert PlanetDockingHarvestLib.UnauthorizedFleetOwner();
         IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
+        _requireNotTowImpoundZone(address(d.cargoLedger), fleetId);
         return info.dockedPlanetId;
     }
 
@@ -510,23 +522,64 @@ library PlanetDockingBerthLib {
         uint256 segLen = segs.length;
         if (segLen > 0) {
             PlanetDockingHarvestLib.PrepaidSegment storage lastSeg = segs[segLen - 1];
-            uint256 lastDur = uint256(lastSeg.endAt) - uint256(lastSeg.startAt);
-            uint256 newDur = uint256(nextSeg.endAt) - uint256(nextSeg.startAt);
-            if (
-                lastSeg.endAt == nextSeg.startAt && lastDur > 0 && newDur > 0
-                    && lastSeg.remainingFuel * newDur == nextSeg.remainingFuel * lastDur
-                    && lastSeg.remainingBound * newDur == nextSeg.remainingBound * lastDur
-            ) {
-                lastSeg.endAt = nextSeg.endAt;
-                lastSeg.remainingFuel += nextSeg.remainingFuel;
-                lastSeg.remainingBound += nextSeg.remainingBound;
-                return;
+            uint256 lastDur = lastSeg.endAt > lastSeg.startAt ? uint256(lastSeg.endAt) - uint256(lastSeg.startAt) : 0;
+            uint256 newDur = nextSeg.endAt > nextSeg.startAt ? uint256(nextSeg.endAt) - uint256(nextSeg.startAt) : 0;
+            if (lastSeg.endAt == nextSeg.startAt && lastDur > 0 && newDur > 0) {
+                uint256 lhsF = lastSeg.remainingFuel * newDur;
+                uint256 rhsF = nextSeg.remainingFuel * lastDur;
+                uint256 diffF = lhsF >= rhsF ? lhsF - rhsF : rhsF - lhsF;
+                uint256 lhsB = lastSeg.remainingBound * newDur;
+                uint256 rhsB = nextSeg.remainingBound * lastDur;
+                uint256 diffB = lhsB >= rhsB ? lhsB - rhsB : rhsB - lhsB;
+                if (diffF <= newDur && diffB <= newDur) {
+                    lastSeg.endAt = nextSeg.endAt;
+                    lastSeg.remainingFuel += nextSeg.remainingFuel;
+                    lastSeg.remainingBound += nextSeg.remainingBound;
+                    return;
+                }
             }
         }
         if (segLen >= MAX_PREPAID_SEGMENTS) {
             revert PrepaidSegmentCapExceeded(fleetId, MAX_PREPAID_SEGMENTS);
         }
         segs.push(nextSeg);
+    }
+
+    function _settlePrepaidSegments(
+        PlanetDockingHarvestLib.PrepaidSegment[] storage segs,
+        bool refundUnused
+    ) internal returns (uint256 earnedFuel, uint256 earnedBound, uint256 refundFuel, uint256 refundBound) {
+        uint256 writeIdx = 0;
+        for (uint256 i = 0; i < segs.length; ++i) {
+            PlanetDockingHarvestLib.PrepaidSegment memory m = segs[i];
+            if (m.remainingFuel == 0 && m.remainingBound == 0) continue;
+            uint256 ef;
+            uint256 eb;
+            if (block.timestamp >= m.endAt || m.endAt <= m.startAt) {
+                ef = m.remainingFuel;
+                eb = m.remainingBound;
+            } else if (block.timestamp > m.startAt) {
+                uint256 elapsed = block.timestamp - uint256(m.startAt);
+                uint256 dur = uint256(m.endAt - m.startAt);
+                ef = (m.remainingFuel * elapsed) / dur;
+                eb = (m.remainingBound * elapsed) / dur;
+            }
+            earnedFuel += ef;
+            earnedBound += eb;
+            m.remainingFuel -= ef;
+            m.remainingBound -= eb;
+            refundFuel += m.remainingFuel;
+            refundBound += m.remainingBound;
+            if (!refundUnused && block.timestamp < m.endAt && (m.remainingFuel > 0 || m.remainingBound > 0)) {
+                if (block.timestamp > m.startAt) m.startAt = uint64(block.timestamp);
+                segs[writeIdx++] = m;
+            }
+        }
+        if (!refundUnused) {
+            while (segs.length > writeIdx) {
+                segs.pop();
+            }
+        }
     }
 
     function settlePrepaidEscrow(
@@ -548,36 +601,7 @@ library PlanetDockingBerthLib {
         PlanetDockingHarvestLib.PrepaidSegment[] storage segs = s.prepaidSegments[fleetId];
         uint256 segLen = segs.length;
         if (segLen > 0) {
-            for (uint256 i = 0; i < segLen; ++i) {
-                PlanetDockingHarvestLib.PrepaidSegment storage seg = segs[i];
-                uint256 rf = seg.remainingFuel;
-                uint256 rb = seg.remainingBound;
-                if (rf == 0 && rb == 0) continue;
-                uint256 ef;
-                uint256 eb;
-                if (block.timestamp >= seg.endAt || seg.endAt <= seg.startAt) {
-                    ef = rf;
-                    eb = rb;
-                } else if (block.timestamp > seg.startAt) {
-                    uint256 elapsed = block.timestamp - uint256(seg.startAt);
-                    uint256 dur = uint256(seg.endAt - seg.startAt);
-                    ef = (rf * elapsed) / dur;
-                    eb = (rb * elapsed) / dur;
-                }
-                earnedFuel += ef;
-                earnedBound += eb;
-                uint256 remF = rf - ef;
-                uint256 remB = rb - eb;
-                refundFuel += remF;
-                refundBound += remB;
-                if (!refundUnused) {
-                    seg.remainingFuel = remF;
-                    seg.remainingBound = remB;
-                    if (block.timestamp > seg.startAt) {
-                        seg.startAt = block.timestamp >= seg.endAt ? seg.endAt : uint64(block.timestamp);
-                    }
-                }
-            }
+            (earnedFuel, earnedBound, refundFuel, refundBound) = _settlePrepaidSegments(segs, refundUnused);
         } else {
             earnedFuel = esc.remainingFuel;
             earnedBound = esc.remainingBound;
@@ -654,6 +678,7 @@ library PlanetDockingBerthLib {
         IFleetState.FleetInfo memory info = d.fleetState.getFleetInfo(a.fleetId);
         if (info.owner != msg.sender) revert PlanetDockingHarvestLib.UnauthorizedFleetOwner();
         IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(a.fleetId);
+        _requireNotTowImpoundZone(address(d.cargoLedger), a.fleetId);
         originPlanetId = info.dockedPlanetId;
         if (originPlanetId == 0) revert PlanetDockingHarvestLib.FleetNotDocked(a.fleetId);
         if (s.remoteRecalls[a.fleetId].active) revert PlanetDockingHarvestLib.RemoteRecallAlreadyActive(a.fleetId);
@@ -913,11 +938,13 @@ library PlanetDockingBerthLib {
 
     function verifyDockCoords(
         PlanetNFT planets,
+        address cargoLedger,
         uint256 fleetId,
         uint256 planetId,
         bytes32 fleetCoordHash,
         uint32 fleetSectorId
     ) external view {
+        _requireNotTowImpoundZone(cargoLedger, fleetId);
         if (address(planets) == address(0)) return;
         bytes32 pHash = planets.planetCoordHash(planetId);
         if (pHash == bytes32(0) || fleetCoordHash != pHash) {

@@ -73,8 +73,9 @@ contract CargoLedger is ICargoLedger, Ownable {
     // Strictly excluded from fleetCargo loot snapshots, salvage pools, transfers, orders, fake trades, governance, and treasury.
     mapping(address => mapping(uint16 => uint256)) public boundBalance;
 
-    // S-11e: Parameterized storage decay switch (default OFF)
+    // S-11e/S-30b: Parameterized storage decay switch (default OFF) + non-retroactive enable timestamp
     bool public storageDecayEnabled = false;
+    uint64 public storageDecayEnabledAt;
     uint256 public storageDecayBpsPerDay = 100; // 1% / day when enabled
     // S-12f: Planet vault drastically reduces storage decay (80% reduction by default)
     uint256 public planetVaultDecayReductionBps = 8_000;
@@ -642,6 +643,9 @@ contract CargoLedger is ICargoLedger, Ownable {
     /// @notice S-11e: Owner configures storage decay switch (default OFF) & daily decay rate in bps (<= 10_000).
     function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
         require(bpsPerDay <= 10_000, "invalid decay bps");
+        if (enabled && !storageDecayEnabled) {
+            storageDecayEnabledAt = uint64(block.timestamp);
+        }
         storageDecayEnabled = enabled;
         storageDecayBpsPerDay = bpsPerDay;
         emit StorageDecayParamsUpdated(enabled, bpsPerDay);
@@ -658,8 +662,10 @@ contract CargoLedger is ICargoLedger, Ownable {
         uint256 bal = _fleetCargo[fleetId][resourceId];
         if (bal == 0) return 0;
         uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];
-        if (lastTs == 0 || block.timestamp <= lastTs) return 0;
-        uint256 elapsed = block.timestamp - uint256(lastTs);
+        if (lastTs == 0) return 0;
+        uint64 effStart = lastTs > storageDecayEnabledAt ? lastTs : storageDecayEnabledAt;
+        if (block.timestamp <= effStart) return 0;
+        uint256 elapsed = block.timestamp - uint256(effStart);
         uint256 decayed = (bal * storageDecayBpsPerDay * elapsed) / (10_000 * 1 days);
         return decayed > bal ? bal : decayed;
     }

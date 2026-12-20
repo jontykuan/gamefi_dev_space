@@ -1435,33 +1435,44 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   if (txHash && to) {
     txTargetByHash.set(String(txHash).toLowerCase(), String(to).toLowerCase());
   }
-  let boundCtx = explicitTxCtx;
-  if (!boundCtx && activeTxContextsByAction.size === 1) {
-    boundCtx = activeTxContextsByAction.values().next().value;
+  // U-18b: Always construct an independent per-tx context at the bottom layer so concurrent
+  // actions never cross-contaminate ctx and real txHash is always persisted in tx_lock.
+  let parentCtx = explicitTxCtx || null;
+  if (!parentCtx && activeTxContextsByAction.size === 1) {
+    parentCtx = activeTxContextsByAction.values().next().value;
   }
-  if (boundCtx) {
-    const txBound = {
-      ...boundCtx,
-      txHash,
-      nonce: nonceBeforeSend,
-      account: activeAccount,
-      chainId: targetChainId,
-    };
-    boundCtx.txHash = txHash;
-    boundCtx.nonce = nonceBeforeSend;
-    boundCtx.account = activeAccount;
-    boundCtx.chainId = targetChainId;
-    txContextByHash.set(txHash, boundCtx);
-    writeTxLock({
-      actionKey: txBound.actionKey,
-      txHash,
-      nonce: nonceBeforeSend,
-      account: activeAccount,
-      chainId: targetChainId,
-      timestamp: Date.now(),
-      status: "pending",
-    });
+  const resolvedActionKey =
+    parentCtx?.actionKey ||
+    `tx:${String(to || "0x").toLowerCase().slice(0, 10)}:${String(data || "0x").slice(0, 10)}:${String(txHash).slice(0, 14)}`;
+  const txBound = {
+    actionKey: resolvedActionKey,
+    txHash,
+    nonce: nonceBeforeSend,
+    account: activeAccount,
+    chainId: targetChainId,
+    timedOut: false,
+    confirmedOnChain: false,
+    parentCtx,
+  };
+  if (parentCtx) {
+    parentCtx.txHash = txHash;
+    parentCtx.nonce = nonceBeforeSend;
+    parentCtx.account = activeAccount;
+    parentCtx.chainId = targetChainId;
+    parentCtx.txCtx = txBound;
+    if (!Array.isArray(parentCtx.txHashes)) parentCtx.txHashes = [];
+    parentCtx.txHashes.push(txHash);
   }
+  txContextByHash.set(txHash, txBound);
+  writeTxLock({
+    actionKey: txBound.actionKey,
+    txHash,
+    nonce: nonceBeforeSend,
+    account: activeAccount,
+    chainId: targetChainId,
+    timestamp: Date.now(),
+    status: "pending",
+  });
   return txHash;
 }
 
@@ -1481,28 +1492,77 @@ function abiEventTopic(abi, eventName) {
 }
 
 async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
-  await ensureWalletChainMatchesDeployment();
+  const targetCtx = txContextByHash.get(txHash);
+  const markPendingAndStartPoller = (err) => {
+    if (targetCtx) {
+      targetCtx.timedOut = true;
+      targetCtx.txHash = txHash;
+      if (targetCtx.parentCtx) {
+        targetCtx.parentCtx.timedOut = true;
+        targetCtx.parentCtx.txHash = targetCtx.parentCtx.txHash || txHash;
+      }
+      writeTxLock({
+        actionKey: targetCtx.actionKey,
+        txHash,
+        nonce: targetCtx.nonce,
+        account: targetCtx.account || activeAccount,
+        chainId: targetCtx.chainId || activeChainId,
+        timestamp: Date.now(),
+        status: "pending",
+      });
+    }
+    startTxLockPoller();
+    if (err && typeof err === "object") {
+      err.txPendingLocked = true;
+      err.txHash = txHash;
+    }
+  };
+
+  try {
+    await ensureWalletChainMatchesDeployment();
+  } catch (chainErr) {
+    markPendingAndStartPoller(chainErr);
+    throw chainErr;
+  }
   const effectiveTimeout = Number(window.__AETHER_TEST_RECEIPT_TIMEOUT_MS__ || timeoutMs);
   const deadline = Date.now() + effectiveTimeout;
   while (Date.now() < deadline) {
-    const receipt = window.ethereum
-      ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [txHash] })
-      : await rpc("eth_getTransactionReceipt", [txHash]);
+    let receipt;
+    try {
+      receipt = window.ethereum
+        ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [txHash] })
+        : await rpc("eth_getTransactionReceipt", [txHash]);
+    } catch (rpcErr) {
+      // U-18b: Never clear tx_lock when waitForReceipt throws; delegate unlock strictly to reconcile poller
+      markPendingAndStartPoller(rpcErr);
+      throw rpcErr;
+    }
     if (receipt) {
+      if (targetCtx) {
+        targetCtx.confirmedOnChain = true;
+        if (targetCtx.parentCtx) targetCtx.parentCtx.confirmedOnChain = true;
+      }
       if (!options.allowReverted && !isReceiptSuccess(receipt)) {
         debugLog("tx-receipt-reverted", { txHash, status: receipt.status });
-        throw new Error(t("error.txRevertedOnChain"));
+        const revErr = new Error(t("error.txRevertedOnChain"));
+        revErr.isOnChainReceipt = true;
+        revErr.isOnChainRevert = true;
+        throw revErr;
       }
       if (!options.allowEmptyLogs && isReceiptSuccess(receipt)) {
         const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
         if (logs.length === 0) {
           debugLog("tx-receipt-empty-logs", { txHash });
-          throw new Error("交易回執未產生任何鏈上事件日誌，請確認目標合約已正確部署");
+          const e = new Error("交易回執未產生任何鏈上事件日誌，請確認目標合約已正確部署");
+          e.isOnChainReceipt = true;
+          throw e;
         }
         const expectedTo = String(options.expectedTo || txTargetByHash.get(String(txHash).toLowerCase()) || "").toLowerCase();
         if (expectedTo && receipt.to && String(receipt.to).toLowerCase() !== expectedTo) {
           debugLog("tx-receipt-target-mismatch", { txHash, expectedTo, actualTo: receipt.to });
-          throw new Error("交易回執目標合約位址不符，請確認部署清單與鏈上合約狀態");
+          const e = new Error("交易回執目標合約位址不符，請確認部署清單與鏈上合約狀態");
+          e.isOnChainReceipt = true;
+          throw e;
         }
         const expectedTopics = Array.isArray(options.expectedTopics)
           ? options.expectedTopics.map((x) => String(x).toLowerCase())
@@ -1510,11 +1570,15 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
         const validLogs = logs.filter((l) => l && Array.isArray(l.topics) && l.topics.length > 0);
         if (validLogs.length === 0) {
           debugLog("tx-receipt-missing-topics", { txHash });
-          throw new Error("交易回執缺少有效事件主題，請確認目標合約已正確部署");
+          const e = new Error("交易回執缺少有效事件主題，請確認目標合約已正確部署");
+          e.isOnChainReceipt = true;
+          throw e;
         }
         if (expectedTopics.length > 0 && !validLogs.some((l) => expectedTopics.includes(String(l.topics[0]).toLowerCase()))) {
           debugLog("tx-receipt-topic-mismatch", { txHash, expectedTopics });
-          throw new Error("交易回執未包含預期合約事件，請確認交易結果與合約介面");
+          const e = new Error("交易回執未包含預期合約事件，請確認交易結果與合約介面");
+          e.isOnChainReceipt = true;
+          throw e;
         }
         if (expectedTo && !options.skipLogAddressCheck) {
           const logsWithAddr = validLogs.filter((l) => typeof l.address === "string" && l.address.startsWith("0x"));
@@ -1522,7 +1586,9 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
             const allowedAddrs = new Set([expectedTo, ...(options.allowedLogAddresses || []).map((a) => String(a).toLowerCase())]);
             if (!logsWithAddr.some((l) => allowedAddrs.has(String(l.address).toLowerCase()))) {
               debugLog("tx-receipt-log-address-mismatch", { txHash, expectedTo });
-              throw new Error("交易回執事件來源合約不符，請確認目標合約部署位址");
+              const e = new Error("交易回執事件來源合約不符，請確認目標合約部署位址");
+              e.isOnChainReceipt = true;
+              throw e;
             }
           }
         }
@@ -1531,14 +1597,9 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
     }
     await new Promise((r) => setTimeout(r, Math.min(400, Math.max(25, effectiveTimeout / 4))));
   }
-  const targetCtx = txContextByHash.get(txHash);
-  if (targetCtx) {
-    targetCtx.timedOut = true;
-    targetCtx.txHash = txHash;
-  }
   const err = new Error(`等待交易回執逾時（已鎖定防重送，請待鏈上確認或取代）: ${txHash}`);
   err.isReceiptTimeout = true;
-  err.txHash = txHash;
+  markPendingAndStartPoller(err);
   throw err;
 }
 
@@ -1556,7 +1617,17 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
     throw new Error(msg);
   }
   inFlightActions.add(actionKey);
-  const ctx = { actionKey, txHash: null, nonce: null, account: activeAccount, chainId: activeChainId, timedOut: false };
+  const ctx = {
+    actionKey,
+    txHash: null,
+    txHashes: [],
+    nonce: null,
+    account: activeAccount,
+    chainId: activeChainId,
+    timedOut: false,
+    confirmedOnChain: false,
+    sendTx: (to, data, gasLimit = "0x186a00") => sendTx(to, data, gasLimit, ctx),
+  };
   activeTxContextsByAction.set(actionKey, ctx);
   writeTxLock({
     actionKey,
@@ -1575,13 +1646,25 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
     succeeded = !ctx.timedOut;
     return result;
   } catch (err) {
-    if (err?.isReceiptTimeout) ctx.timedOut = true;
+    if (err?.isReceiptTimeout || err?.txPendingLocked) {
+      ctx.timedOut = true;
+      if (err.txHash && !ctx.txHash) ctx.txHash = err.txHash;
+    }
+    if (err?.isOnChainReceipt) {
+      ctx.confirmedOnChain = true;
+    }
     throw err;
   } finally {
     if (ctx.txHash) txContextByHash.delete(ctx.txHash);
+    if (Array.isArray(ctx.txHashes)) {
+      for (const h of ctx.txHashes) txContextByHash.delete(h);
+    }
     if (activeTxContextsByAction.get(actionKey) === ctx) activeTxContextsByAction.delete(actionKey);
     inFlightActions.delete(actionKey);
-    if (ctx.timedOut && ctx.txHash) {
+    // U-18b: If a txHash was broadcast and not confirmed on-chain (e.g. waitForReceipt threw or timed out),
+    // NEVER clear tx_lock directly — keep locked with real txHash and delegate unlock to reconcile poller.
+    const mustKeepLocked = Boolean(ctx.txHash && !succeeded && !ctx.confirmedOnChain);
+    if (mustKeepLocked) {
       writeTxLock({
         actionKey,
         txHash: ctx.txHash,
@@ -1591,6 +1674,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn) {
         timestamp: Date.now(),
         status: "pending",
       });
+      startTxLockPoller();
       if (btnEl) btnEl.disabled = true;
     } else {
       clearTxLock(actionKey, succeeded ? "confirmed" : "failed", ctx.account || activeAccount, ctx.chainId || activeChainId);
@@ -2002,6 +2086,7 @@ el("btnSyncFleet").onclick = async () => {
     const pingId = BigInt(el("pingId").value.trim());
     const { fleetInfo, ping } = await fetchChainFleetAndPing(radarAddr, fsmAddr, fleetId, pingId);
     hydrateLocalFleetFields();
+    await Promise.allSettled([syncTransitStateFromChain(), checkPendingExploreStatus()]);
     debugLog("sync-fleet", {
       fleetId: fleetId.toString(),
       owner: fleetInfo.owner,
@@ -2343,6 +2428,247 @@ function confirmDockedExploreIfNeeded(fleetInfo) {
   return window.confirm("艦隊目前停泊中，發起探索將消耗 55 FUEL 並揭露探索區塊，確定要繼續嗎？");
 }
 
+// U-18a: Transit countdown, completeMove UI button, and expired pending explore commit recovery
+const BEACON_ROUND_ABI = [
+  { type: "function", name: "currentRound", inputs: [], outputs: [{ name: "", type: "uint64" }], stateMutability: "view" },
+];
+let cachedTransitState = {
+  fleetId: "",
+  inTransit: false,
+  active: false,
+  arrivalTimestamp: 0,
+  targetSectorId: 0,
+  remainingSec: 0,
+  ready: false,
+};
+let transitCountdownTimer = null;
+
+function renderTransitStatusUi() {
+  const btn = el("btnCompleteMove");
+  const banner = el("transitStatusBanner");
+  if (!cachedTransitState.inTransit || !cachedTransitState.active) {
+    if (btn) {
+      btn.disabled = true;
+      btn.title = "艦隊目前不在航行中";
+    }
+    if (banner) banner.textContent = "";
+    return;
+  }
+  if (cachedTransitState.ready) {
+    if (btn) {
+      btn.disabled = !activeAccount || !deploymentsConfigValid || inFlightActions.has("completeMove");
+      btn.title = "艦隊已抵達目標星區，點擊完成航行結算";
+    }
+    if (banner) {
+      banner.textContent = `艦隊 #${cachedTransitState.fleetId} 已抵達目標星區，請點擊「完成航行」完成著陸結算。`;
+    }
+  } else {
+    if (btn) {
+      btn.disabled = true;
+      btn.title = `尚餘 ${cachedTransitState.remainingSec} 秒抵達目標星區`;
+    }
+    if (banner) {
+      banner.textContent = `艦隊 #${cachedTransitState.fleetId} 航行中，預計剩餘 ${cachedTransitState.remainingSec} 秒抵達目標星區...`;
+    }
+  }
+}
+
+function scheduleTransitCountdownTick() {
+  if (transitCountdownTimer) {
+    clearInterval(transitCountdownTimer);
+    transitCountdownTimer = null;
+  }
+  if (!cachedTransitState.inTransit || !cachedTransitState.active || cachedTransitState.ready) return;
+  transitCountdownTimer = setInterval(() => {
+    if (!cachedTransitState.inTransit || !cachedTransitState.active) {
+      clearInterval(transitCountdownTimer);
+      transitCountdownTimer = null;
+      return;
+    }
+    cachedTransitState.remainingSec = Math.max(0, cachedTransitState.remainingSec - 1);
+    if (cachedTransitState.remainingSec === 0) {
+      cachedTransitState.ready = true;
+      clearInterval(transitCountdownTimer);
+      transitCountdownTimer = null;
+      renderTransitStatusUi();
+      syncTransitStateFromChain().catch(() => {});
+    } else {
+      renderTransitStatusUi();
+    }
+  }, 1000);
+}
+
+export async function syncTransitStateFromChain() {
+  if (!activeAccount || !deploymentsConfigValid) {
+    cachedTransitState = { fleetId: "", inTransit: false, active: false, arrivalTimestamp: 0, targetSectorId: 0, remainingSec: 0, ready: false };
+    renderTransitStatusUi();
+    return cachedTransitState;
+  }
+  const fidStr = el("fleetId")?.value?.trim() || el("exploreFleetId")?.value?.trim() || "1";
+  if (!fidStr || !/^\d+$/.test(fidStr) || BigInt(fidStr) <= 0n) return cachedTransitState;
+  try {
+    const fsmAddr = getContract("fsm");
+    const fid = BigInt(fidStr);
+    const [infoRaw, transitRaw, latestBlk] = await Promise.all([
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "getFleetInfo", args: [fid] })),
+      ethCall(fsmAddr, encodeFunctionData({ abi: FSM_ABI, functionName: "getTransitInfo", args: [fid] })),
+      rpc("eth_getBlockByNumber", ["latest", false]).catch(() => null),
+    ]);
+    const info = decodeFunctionResult({ abi: FSM_ABI, functionName: "getFleetInfo", data: infoRaw });
+    const tr = decodeFunctionResult({ abi: FSM_ABI, functionName: "getTransitInfo", data: transitRaw });
+    const stateNum = Number(info?.state ?? 0);
+    const isOwner = String(info?.owner || "").toLowerCase() === activeAccount.toLowerCase();
+    const active = Boolean(tr?.active);
+    const arrivalTs = Number(tr?.arrivalTimestamp ?? 0);
+    const nowSec = latestBlk?.timestamp ? parseInt(latestBlk.timestamp, 16) : Math.floor(Date.now() / 1000);
+    const remainingSec = active ? Math.max(0, arrivalTs - nowSec) : 0;
+    cachedTransitState = {
+      fleetId: fidStr,
+      inTransit: isOwner && stateNum === 2,
+      active: isOwner && stateNum === 2 && active,
+      arrivalTimestamp: arrivalTs,
+      targetSectorId: Number(tr?.targetSectorId ?? 0),
+      remainingSec,
+      ready: isOwner && stateNum === 2 && active && remainingSec === 0,
+    };
+    renderTransitStatusUi();
+    scheduleTransitCountdownTick();
+  } catch (err) {
+    debugLog("sync-transit-warn", String(err));
+  }
+  return cachedTransitState;
+}
+
+if (el("btnCompleteMove")) {
+  el("btnCompleteMove").onclick = () => executeTx("completeMove", el("btnCompleteMove"), async () => {
+    const log = el("proveLog");
+    try {
+      const fsmAddr = getContract("fsm");
+      const fleetId = parseStrictPositiveInt(el("fleetId")?.value || el("exploreFleetId")?.value || "1", "艦隊編號");
+      const data = encodeFunctionData({ abi: FSM_ABI, functionName: "completeMove", args: [fleetId] });
+      playerLog(log, `正在送出艦隊 #${fleetId} 完成航行結算交易...`);
+      const txHash = await sendTx(fsmAddr, data, "0x927c0");
+      await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(FSM_ABI, "FleetTransitCompleted") });
+      // Sync local coordinates from latest move WAL entry for this fleet so player can explore/move immediately
+      try {
+        const entries = typeof wal?.getAll === "function" ? wal.getAll() : [];
+        const latestMove = [...entries]
+          .reverse()
+          .find((e) => String(e.fleetId) === String(fleetId) && (e.action === "move" || e.action === "initiateMove"));
+        if (latestMove) {
+          if (el("ox")) el("ox").value = String(latestMove.toX ?? "");
+          if (el("oy")) el("oy").value = String(latestMove.toY ?? "");
+          if (el("oz")) el("oz").value = String(latestMove.toZ ?? "");
+          if (el("ex")) el("ex").value = String(latestMove.toX ?? "");
+          if (el("ey")) el("ey").value = String(latestMove.toY ?? "");
+          if (el("ez")) el("ez").value = String(latestMove.toZ ?? "");
+          if (latestMove.salt) {
+            if (el("osalt")) el("osalt").value = String(latestMove.salt);
+            if (el("esalt")) el("esalt").value = String(latestMove.salt);
+          }
+        }
+      } catch {}
+      cachedTransitState = { fleetId: String(fleetId), inTransit: false, active: false, arrivalTimestamp: 0, targetSectorId: 0, remainingSec: 0, ready: false };
+      renderTransitStatusUi();
+      await Promise.allSettled([syncMothballGuardFromChain(), syncTransitStateFromChain(), refreshAllHuds()]);
+      playerLog(log, `艦隊 #${fleetId} 已完成航行結算並解除航行鎖定，現在可立即進行星域探索或再次移動。`);
+    } catch (err) {
+      playerLog(log, `完成航行失敗：${formatUserFacingError(err)}`);
+      throw err;
+    }
+  });
+}
+
+function getPendingExploreStorageKey() {
+  return `aether:u14:pending_explore:${(activeAccount || "").toLowerCase()}:${requireActiveChainId()}`;
+}
+
+export async function checkPendingExploreStatus() {
+  const banner = el("explorePendingBanner");
+  const clearBtn = el("btnClearExpiredExplore");
+  const hideBanner = () => {
+    if (banner) { banner.style.display = "none"; banner.textContent = ""; }
+    if (clearBtn) { clearBtn.style.display = "none"; }
+  };
+  if (!activeAccount || !deploymentsConfigValid) {
+    hideBanner();
+    return { status: "none" };
+  }
+  let pendingKey = "";
+  let savedPending = null;
+  try {
+    pendingKey = getPendingExploreStorageKey();
+    savedPending = JSON.parse(window.localStorage.getItem(pendingKey) || "null");
+  } catch {
+    hideBanner();
+    return { status: "none" };
+  }
+  if (!savedPending || !savedPending.chunkId || !savedPending.targetRound) {
+    hideBanner();
+    return { status: "none" };
+  }
+  try {
+    const explorationAddr = getContract("exploration");
+    const [cRaw, beaconAddrRaw] = await Promise.all([
+      ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [savedPending.chunkId] })),
+      ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "beacon" })).catch(() => null),
+    ]);
+    const cVal = decodeNamedResult(EXPLORATION_ABI, "commits", cRaw);
+    const cExplorer = String(cVal.explorer || "").toLowerCase();
+    const cFinalized = Boolean(cVal.finalized);
+    const deadlineRound = BigInt(cVal.deadlineRound ?? 0);
+    if (cExplorer !== activeAccount.toLowerCase() || cFinalized) {
+      window.localStorage.removeItem(pendingKey);
+      hideBanner();
+      return { status: "none" };
+    }
+    let curRound = 0n;
+    if (beaconAddrRaw) {
+      try {
+        const beaconAddr = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "beacon", data: beaconAddrRaw });
+        if (beaconAddr && /^0x[0-9a-fA-F]{40}$/.test(beaconAddr)) {
+          const curRaw = await ethCall(beaconAddr, encodeFunctionData({ abi: BEACON_ROUND_ABI, functionName: "currentRound" }));
+          curRound = BigInt(decodeFunctionResult({ abi: BEACON_ROUND_ABI, functionName: "currentRound", data: curRaw }) ?? 0n);
+        }
+      } catch {}
+    }
+    if (deadlineRound > 0n && curRound > deadlineRound) {
+      const msg = `待結算探索紀錄（${String(savedPending.chunkId).slice(0, 10)}...）已超過截止輪次（截止 ${deadlineRound.toString()}，目前 ${curRound.toString()}），無法再結算；請點擊「清除過期探索紀錄」以重新探索。`;
+      if (banner) {
+        banner.textContent = msg;
+        banner.style.display = "block";
+      }
+      if (clearBtn) {
+        clearBtn.style.display = "";
+        clearBtn.disabled = false;
+      }
+      return { status: "expired", chunkId: savedPending.chunkId, deadlineRound, curRound, message: msg };
+    }
+    hideBanner();
+    return { status: "active", chunkId: savedPending.chunkId, targetRound: BigInt(savedPending.targetRound), deadlineRound };
+  } catch (err) {
+    debugLog("check-pending-explore-warn", String(err));
+    return { status: "unknown" };
+  }
+}
+
+if (el("btnClearExpiredExplore")) {
+  el("btnClearExpiredExplore").onclick = () => {
+    try {
+      const key = getPendingExploreStorageKey();
+      window.localStorage.removeItem(key);
+    } catch {}
+    if (el("explorePendingBanner")) {
+      el("explorePendingBanner").style.display = "none";
+      el("explorePendingBanner").textContent = "";
+    }
+    if (el("btnClearExpiredExplore")) {
+      el("btnClearExpiredExplore").style.display = "none";
+    }
+    playerLog(el("exploreLog"), "已清除過期的本機待結算探索紀錄，您現在可重新發起探索。");
+  };
+}
+
 el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async () => {
   const log = el("exploreLog");
   try {
@@ -2390,25 +2716,16 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       exploreCoordHash = decodeFunctionResult({ abi: HASHER_ABI, functionName: "hashCoord", data: hashRaw });
     }
 
-    const pendingExploreKey = `aether:u14:pending_explore:${(activeAccount || "").toLowerCase()}:${requireActiveChainId()}`;
+    const pendingExploreKey = getPendingExploreStorageKey();
     let resumedCommit = null;
-    try {
-      const savedPending = JSON.parse(window.localStorage.getItem(pendingExploreKey) || "null");
-      if (savedPending && savedPending.chunkId && savedPending.targetRound) {
-        const cRaw = await ethCall(
-          explorationAddr,
-          encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [savedPending.chunkId] })
-        );
-        const cVal = decodeNamedResult(EXPLORATION_ABI, "commits", cRaw);
-        const cExplorer = String(cVal.explorer || "").toLowerCase();
-        const cFinalized = Boolean(cVal.finalized);
-        if (cExplorer === activeAccount.toLowerCase() && !cFinalized) {
-          resumedCommit = { chunkId: savedPending.chunkId, targetRound: BigInt(savedPending.targetRound) };
-        } else {
-          window.localStorage.removeItem(pendingExploreKey);
-        }
-      }
-    } catch {}
+    const pendingStatus = await checkPendingExploreStatus();
+    if (pendingStatus.status === "expired") {
+      playerLog(log, pendingStatus.message);
+      return;
+    }
+    if (pendingStatus.status === "active") {
+      resumedCommit = { chunkId: pendingStatus.chunkId, targetRound: pendingStatus.targetRound };
+    }
 
     let exploreTxHash = null;
     let exploreReceipt = null;
@@ -4574,6 +4891,8 @@ export async function syncMothballGuardFromChain() {
     };
     refreshAllActionGuards(cachedMothballState);
     scheduleMothballCountdownTick();
+    syncTransitStateFromChain().catch(() => {});
+    checkPendingExploreStatus().catch(() => {});
   } catch (err) {
     debugLog("sync-mothball-guard-warn", String(err));
   }

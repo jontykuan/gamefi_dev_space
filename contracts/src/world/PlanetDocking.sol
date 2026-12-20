@@ -653,7 +653,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (planetId == 1 && mainBerthRedockAvailableAt[info.owner] > block.timestamp) {
             revert MainBerthRedockCooldownActive(info.owner, mainBerthRedockAvailableAt[info.owner]);
         }
-        PlanetDockingBerthLib.verifyDockCoords(planets, fleetId, planetId, info.coordHash, info.sectorId);
+        PlanetDockingBerthLib.verifyDockCoords(planets, address(cargoLedger), fleetId, planetId, info.coordHash, info.sectorId);
 
         if (info.state == IFleetState.FleetState.Stealth) {
             fleetState.transitionState(fleetId, IFleetState.FleetState.IdleExposed);

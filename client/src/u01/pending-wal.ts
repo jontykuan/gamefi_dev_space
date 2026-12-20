@@ -518,18 +518,21 @@ export class EncryptedIndexedDbWal {
         return this.getAll();
       }
       const decrypted: WalEntry[] = [];
+      const upgradeFailures: string[] = [];
       for (const rec of rawRecords) {
         if (this.isTombstoned(rec.id, account, rec.createdAt)) {
           continue;
         }
+        let entry: WalEntry;
+        let recChainId = 0;
         try {
-          const recChainId = Number(rec.chainId ?? chainId ?? 0);
+          recChainId = Number(rec.chainId ?? chainId ?? 0);
           if (chainId && rec.chainId != null && recChainId !== chainId) {
             continue;
           }
           const plainBuf = await this.decryptRecord(rec, account, recChainId, key);
           const secret = JSON.parse(new TextDecoder().decode(plainBuf));
-          decrypted.push({
+          entry = {
             id: rec.id,
             fleetId: rec.fleetId,
             action: rec.action,
@@ -546,10 +549,28 @@ export class EncryptedIndexedDbWal {
             createdAt: rec.createdAt,
             updatedAt: rec.updatedAt,
             errorZh: rec.errorZh,
-          });
+          };
         } catch {
           // Ignore records that fail AES-GCM auth tag verification
+          continue;
         }
+        // U-18b: Immediately upgrade legacy aadVersion===3 records to aadVersion===4 in-place
+        if (Number(rec.aadVersion || 0) === 3) {
+          if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
+            return this.getAll();
+          }
+          try {
+            const upgraded = await this.encryptRecord(entry, { account, chainId: recChainId, key });
+            await idbPutRecord(upgraded);
+          } catch (upgradeErr) {
+            // Isolate failed v3 record (never load un-upgraded v3 into memory) and report error
+            upgradeFailures.push(
+              `WAL 紀錄 ${rec.id} v3→v4 升級失敗：${upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr)}`
+            );
+            continue;
+          }
+        }
+        decrypted.push(entry);
       }
       // Final stale-generation check before committing to memory
       if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
@@ -571,6 +592,9 @@ export class EncryptedIndexedDbWal {
       }
       const merged = Array.from(mergedById.values()).sort((a, b) => a.createdAt - b.createdAt);
       this.entries = merged;
+      if (upgradeFailures.length > 0) {
+        throw new Error(upgradeFailures.join("；"));
+      }
       return this.getAll();
     } finally {
       if (this.activeReloadGen === myGen) {

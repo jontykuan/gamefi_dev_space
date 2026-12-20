@@ -328,8 +328,10 @@
 
           <div class="inline" style="gap:8px;margin-top:8px;">
             <button id="btnInitiateMove" type="button" class="btn-ok" disabled title="SRS 預載未完成前無法發起深空移動">發起深空移動（產證出航）</button>
+            <button id="btnCompleteMove" type="button" class="btn-ok" disabled title="艦隊抵達目標星區後可點擊完成航行">完成航行（抵達結算）</button>
             <button id="btnProve" type="button" disabled title="SRS 預載未完成前無法回應雷達訊號">回應雷達訊號（產證送出）</button>
           </div>
+          <div id="transitStatusBanner" class="hint" style="margin-top:6px;"></div>
           <pre id="proveLog">[系統] 航行與雷達模組待命。</pre>
         </div>
 
@@ -345,7 +347,11 @@
             <summary>進階：探索鹽值（自動帶入）</summary>
             <input id="esalt" placeholder="由 EIP-712 自動帶入" />
           </details>
-          <button id="btnExplore" type="button">探索並等待隨機數結算</button>
+          <div class="inline" style="gap:8px;margin-top:6px;">
+            <button id="btnExplore" type="button">探索並等待隨機數結算</button>
+            <button id="btnClearExpiredExplore" type="button" class="btn-warn" style="display:none;">清除過期探索紀錄</button>
+          </div>
+          <div id="explorePendingBanner" class="warn" style="display:none;margin-top:6px;"></div>
           <pre id="exploreLog">[系統] 星域探索模組待命。</pre>
         </div>
 
