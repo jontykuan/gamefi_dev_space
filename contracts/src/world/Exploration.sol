@@ -147,23 +147,10 @@ contract Exploration {
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedExplorer();
 
-        bytes32 spawnHash = IFleetStateLockGuard(address(fleetState)).spawnCoordHash();
-        bytes32 effCoordHash;
-        if (spawnHash != bytes32(0) && info.coordHash == spawnHash) {
-            uint256 nonce = fleetExploreNonce[fleetId];
-            bytes32 expectedDerived = deriveExploreCoordHash(spawnHash, fleetId, nonce);
-            // Caller cannot self-fill arbitrary coordHash: must pass bytes32(0), spawnHash, or exact next derived hash.
-            if (coordHash != bytes32(0) && coordHash != spawnHash && coordHash != expectedDerived) {
-                revert InvalidCoordHash();
-            }
-            fleetExploreNonce[fleetId] = nonce + 1;
-            effCoordHash = expectedDerived;
-        } else {
-            if (coordHash == bytes32(0) || coordHash != info.coordHash) {
-                revert InvalidCoordHash();
-            }
-            effCoordHash = coordHash;
+        if (coordHash == bytes32(0) || coordHash != info.coordHash) {
+            revert InvalidCoordHash();
         }
+        bytes32 effCoordHash = coordHash;
 
         chunkId = computeChunkIdFromHash(effCoordHash);
         zoneId = computeZoneIdFromHash(info.sectorId, effCoordHash);

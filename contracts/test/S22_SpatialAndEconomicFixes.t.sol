@@ -274,6 +274,10 @@ contract S22_SpatialAndEconomicFixesTest is Test {
         assertEq(tradableAfterDay15, tradableBefore, "Cross-newbie-orbit delayed claim must grant 0 tradable FUEL");
         assertEq(boundAfterDay15 - boundBefore, claimedFuel, "Cross-newbie-orbit delayed claim must credit 100% bound FUEL");
 
+        // S-28b: graduation detaches virtual berth; re-dock into a physical berth for post-graduation tradable claim
+        assertEq(fsm.getFleetInfo(fAlice).dockedPlanetId, 0, "Virtual berth detached on graduation");
+        vm.prank(alice);
+        docking.dockAtPlanet(fAlice, 1, 48, 10e18);
         // Now post-graduation: warp 1 more day (Day 16) -> lastClaimAt >= newbieOrbitEnd -> tradable FUEL works normally
         vm.warp(block.timestamp + 1 days);
         vm.prank(alice);

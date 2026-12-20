@@ -513,7 +513,10 @@ contract FacilityRegistry is Ownable {
         refRatePerHour = veinRegenReferenceRate(planetId, resourceId);
     }
 
+    error InvalidVeinDepletionCapFactor(uint256 factor);
+
     function setVeinDepletionCapFactor(uint256 factor) external onlyOwner {
+        if (factor > 100) revert InvalidVeinDepletionCapFactor(factor);
         veinDepletionCapFactor = factor;
     }
 

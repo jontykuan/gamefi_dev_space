@@ -16,6 +16,7 @@ import {ShipHullRegistry} from "../core/ShipHullRegistry.sol";
 interface IFleetStateLockGuard {
     function requireActiveAndNotLocked(uint256 fleetId) external view;
     function requireNotLockedOrImpounded(uint256 fleetId) external view;
+    function forceClearMothball(uint256 fleetId) external;
 }
 
 interface IPlanetDockingBerthReleaseDS {
@@ -165,6 +166,7 @@ contract DerelictSalvage is Ownable {
             revert FleetNotIdleLongEnough(fleetId, idle, required);
         }
 
+        IFleetStateLockGuard(address(fleetState)).forceClearMothball(fleetId);
         fleetState.transitionState(fleetId, IFleetState.FleetState.Derelict);
         becameDerelictAt[fleetId] = uint64(block.timestamp);
         if (info.dockedPlanetId != 0) {

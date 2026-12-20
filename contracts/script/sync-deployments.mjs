@@ -131,6 +131,43 @@ try {
   console.error(`Malformed RPC URL: ${resolvedRpc}`);
   process.exit(1);
 }
+const skipRpcCheck = args.includes("--skip-rpc-check") || process.env.SKIP_RPC_CODE_CHECK === "1";
+if (!skipRpcCheck) {
+  const rpcCall = async (method, params) => {
+    const res = await fetch(resolvedRpc, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+    const json = await res.json();
+    if (json?.error) throw new Error(json.error.message || "RPC error");
+    return json.result;
+  };
+  const liveChainHex = await rpcCall("eth_chainId", []);
+  const liveChainId = parseInt(String(liveChainHex || "0x0"), 16);
+  if (liveChainId !== chainIdNum) {
+    console.error(`RPC eth_chainId mismatch: live=${liveChainId} vs requested=${chainIdNum} (${resolvedRpc})`);
+    process.exit(1);
+  }
+  for (const k of REQUIRED_KEYS) {
+    const addr = deployed[k];
+    const code = await rpcCall("eth_getCode", [addr, "latest"]);
+    if (!code || code === "0x" || code === "0x0") {
+      console.error(`On-chain eth_getCode returned empty bytecode for required contract ${k} (${addr})`);
+      process.exit(1);
+    }
+  }
+  for (const [k, addr] of Object.entries(deployed)) {
+    if (REQUIRED_KEYS.includes(k)) continue;
+    const code = await rpcCall("eth_getCode", [addr, "latest"]);
+    if (!code || code === "0x" || code === "0x0") {
+      console.error(`On-chain eth_getCode returned empty bytecode for contract ${k} (${addr})`);
+      process.exit(1);
+    }
+  }
+}
+
 const resolvedName = prevNet?.name || (netKey === "84532" ? "Base Sepolia" : `Chain ${netKey}`);
 
 existing.networks[netKey] = {

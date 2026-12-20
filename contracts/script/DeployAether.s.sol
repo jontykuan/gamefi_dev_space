@@ -291,7 +291,7 @@ contract DeployAether is Script {
 
         // Genesis Main Planet #1 (Silent Harbor): locked real coordHash + non-zero sectorId, wired across Onboarding/Ledger/DeepSpaceTrade
         uint32 mainSectorId = planets.computeSectorId(0, 0, 0);
-        bytes32 mainCoordHash = keccak256("AETHER_DEFAULT_HOME_PLANET_1");
+        bytes32 mainCoordHash = coordHasher.hashCoord(0, 0, 0, bytes32(0));
         require(mainSectorId != 0, "mainSectorId must be non-zero");
         uint256 mainPlanetId = planets.mintPlanetWithCoordHash(planets.owner(), 0, mainSectorId, 1, 129_600, 3, mainCoordHash);
         require(planets.planetCoordHash(mainPlanetId) == mainCoordHash && mainCoordHash != bytes32(0), "mainPlanet coordHash not locked");

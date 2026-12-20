@@ -215,31 +215,53 @@ export async function verifyDeploymentOnChain(
     if (json?.error) throw new Error(json.error.message || "RPC error");
     return String(json.result ?? "");
   };
-  // U-15a: Minimal read-only identity probes per contract key (4-byte selectors from forge artifacts)
-  const CONTRACT_IDENTITY_PROBES: Record<string, { label: string; selector: string }> = {
-    fuel: { label: "decimals()", selector: "0x313ce567" },
-    fsm: { label: "AXIS_COST_PER_UNIT()", selector: "0x310a3218" },
-    pioneer: { label: "PIONEER_HULL_MODEL_ID()", selector: "0xd7fe2d08" },
-    docking: { label: "ACC_PRECISION()", selector: "0x32fcd966" },
-    mainPool: { label: "CRYSTAL_WEIGHT()", selector: "0x507265bf" },
-    ledger: { label: "DEFAULT_CARGO_CAPACITY()", selector: "0x0481c6aa" },
-    planets: { label: "MAX_PLANET_SCALE()", selector: "0x400ccb9a" },
-    infra: { label: "MIN_MAIN_PLANET_DOCKING_FEE()", selector: "0x59ec533b" },
-    market: { label: "DEFAULT_BASE_TAX_BPS()", selector: "0x8e431adb" },
-    exploration: { label: "DEFAULT_FIRST_DISCOVERY_BONUS_BPS()", selector: "0x9bc703c4" },
-    radar: { label: "BASE_PING_COST()", selector: "0x2cd2f0cc" },
-    recipeEngine: { label: "AXIS_X()", selector: "0xe57242c0" },
-    shipyard: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
-    deedNft: { label: "nextDeedId()", selector: "0x985e3a64" },
-    deedMarket: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
-    escrow: { label: "fleetState()", selector: "0x355b13ed" },
-    lens: { label: "MAX_RESOURCE_ID()", selector: "0xd44dd4f8" },
-    hasher: { label: "OFFSET_2_31()", selector: "0x143bffb9" },
-    planetMarket: { label: "ADMIN_TAX_TIMELOCK()", selector: "0xd7f272c3" },
-    roster: { label: "HULL_PIONEER()", selector: "0xccc14056" },
+  // U-16a: Full 31-key read-only identity probes with concrete characteristic return values (blocks contract swaps)
+  type ContractProbe = {
+    label: string;
+    selector: string;
+    expectedUint?: bigint;
+    minUint?: bigint;
+    expectedAddrKey?: string;
+    codeOnly?: boolean;
+  };
+  const CONTRACT_IDENTITY_PROBES: Record<string, ContractProbe> = {
+    fuel: { label: "decimals()", selector: "0x313ce567", expectedUint: 18n },
+    fsm: { label: "AXIS_COST_PER_UNIT()", selector: "0x310a3218", expectedUint: 10n ** 16n },
+    pioneer: { label: "STARTER_FUEL_GRANT()", selector: "0xf3caa8ba", expectedUint: 100n * 10n ** 18n },
+    docking: { label: "MAIN_BERTH_REDOCK_COOLDOWN()", selector: "0x7a509dca", expectedUint: 21_600n },
+    mainPool: { label: "REGEN_PERIOD()", selector: "0xf133b401", expectedUint: 604_800n },
+    ledger: { label: "DEFAULT_CARGO_CAPACITY()", selector: "0x0481c6aa", expectedUint: 1_000n },
+    planets: { label: "SECTOR_WIDTH()", selector: "0xc17783fa", expectedUint: 20_000n },
+    infra: { label: "MIN_MAIN_PLANET_DOCKING_FEE()", selector: "0x59ec533b", expectedUint: 10n ** 17n },
+    market: { label: "LISTING_FEE_BURN()", selector: "0x79b8ca03", expectedUint: 5n * 10n ** 18n },
+    exploration: { label: "EXPLORE_COST()", selector: "0x9529ed7c", expectedUint: 55n * 10n ** 18n },
+    radar: { label: "BASE_PING_COST()", selector: "0x2cd2f0cc", expectedUint: 10n * 10n ** 18n },
+    recipeEngine: { label: "ITEM_RADAR_MODULE()", selector: "0x52cc0005", expectedUint: 20_002n },
+    shipyard: { label: "HULL_ASSAULT_T1()", selector: "0x3a91a9fe", expectedUint: 101n },
+    deedNft: { label: "nextDeedId()", selector: "0x985e3a64", minUint: 1n },
+    deedMarket: { label: "deedNFT()", selector: "0xc7f01cac", expectedAddrKey: "deedNft" },
+    escrow: { label: "fleetState()", selector: "0x355b13ed", expectedAddrKey: "fsm" },
+    lens: { label: "MAX_RESOURCE_ID()", selector: "0xd44dd4f8", expectedUint: 8n },
+    hasher: { label: "OFFSET_2_31()", selector: "0x143bffb9", expectedUint: 2_147_483_648n },
+    planetMarket: { label: "facilityRegistry()", selector: "0x7744bc77", expectedAddrKey: "facilityRegistry" },
+    roster: { label: "MAX_SHIPS_PER_FLEET()", selector: "0xdb250536", expectedUint: 16n },
+    facilityRegistry: { label: "CLAIM_FEE_FUEL_BPS()", selector: "0xcb86a837", expectedUint: 50n },
+    shipRepair: { label: "CRIPPLED_BASE_FUEL()", selector: "0x82c56f71", expectedUint: 60n * 10n ** 18n },
+    combat: { label: "REVEAL_WINDOW_BLOCKS()", selector: "0xe4552e67", expectedUint: 100n },
+    tokens: { label: "AXIS_ID_BASE()", selector: "0xf047bd85", expectedUint: 10_001n },
+    gameConfig: { label: "MAX_EPOCHS()", selector: "0xc8b72f8f", expectedUint: 64n },
+    beacon: { label: "BLS12_G1ADD_PRECOMPILE()", selector: "0x40b68327", expectedUint: 11n },
+    planetVaultAndRepairBay: { label: "RES_SUPERCOND()", selector: "0x70119021", expectedUint: 7n },
+    shipModuleManager: { label: "MAX_BEACON_SHARE_BPS()", selector: "0xcfcfb346", expectedUint: 3_000n },
+    deepSpaceTrade: { label: "nextOfferId()", selector: "0x5f5d0655", minUint: 1n },
+    derelictSalvage: { label: "DECAY_DURATION()", selector: "0x0050b5ae", expectedUint: 864_000n },
+    moveVerifier: { label: "code-only", selector: "0x", codeOnly: true },
+    planetDockingHarvestLib: { label: "code-only", selector: "0x", codeOnly: true },
+    planetDockingBerthLib: { label: "code-only", selector: "0x", codeOnly: true },
   };
   try {
-    const allEntries = Object.entries(dep.contracts as Record<string, string>);
+    const contractsMap = dep.contracts as Record<string, string>;
+    const allEntries = Object.entries(contractsMap);
     const checkedContracts: string[] = [];
     for (const [k, addr] of allEntries) {
       if (!addr) continue;
@@ -251,10 +273,43 @@ export async function verifyDeploymentOnChain(
         return { ok: false, error: `鏈上找不到 ${k} 合約程式碼（空地址或部署未同步）：${addr}` };
       }
       const probe = CONTRACT_IDENTITY_PROBES[k];
-      if (probe) {
+      if (!probe) {
+        return { ok: false, error: `未知的合約鍵名缺少身分探針定義：${k}` };
+      }
+      if (!probe.codeOnly) {
         const ret = await rpcCall("eth_call", [{ to: addr, data: probe.selector }, "latest"]);
         if (!ret || ret === "0x" || ret.length < 66) {
           return { ok: false, error: `${k} 合約介面探針失敗（${probe.label} 回傳異常，疑似地址錯置）：${addr}` };
+        }
+        const wordHex = "0x" + ret.slice(2, 66);
+        const val = BigInt(wordHex);
+        if (probe.expectedUint !== undefined && val !== probe.expectedUint) {
+          return {
+            ok: false,
+            error: `${k} 合約特徵值不符（${probe.label} 預期 ${probe.expectedUint.toString()}，實測 ${val.toString()}，疑似合約對調）：${addr}`,
+          };
+        }
+        if (probe.minUint !== undefined && val < probe.minUint) {
+          return {
+            ok: false,
+            error: `${k} 合約特徵值異常（${probe.label} 實測 ${val.toString()} < ${probe.minUint.toString()}）：${addr}`,
+          };
+        }
+        if (probe.expectedAddrKey) {
+          const decodedAddr = ("0x" + ret.slice(26, 66)).toLowerCase();
+          if (!isValidNonZeroAddress(decodedAddr)) {
+            return {
+              ok: false,
+              error: `${k} 合約關聯位址為零（${probe.label}）：${addr}`,
+            };
+          }
+          const expectedTarget = contractsMap[probe.expectedAddrKey];
+          if (expectedTarget && decodedAddr !== expectedTarget.toLowerCase()) {
+            return {
+              ok: false,
+              error: `${k} 合約關聯位址不符（${probe.label} 回傳 ${decodedAddr}，預期 ${probe.expectedAddrKey}=${expectedTarget}，疑似合約錯置）：${addr}`,
+            };
+          }
         }
       }
       checkedContracts.push(k);

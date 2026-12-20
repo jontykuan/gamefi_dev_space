@@ -10,7 +10,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { createPublicClient, createWalletClient, http, parseAbi } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { RadarPingEventSchema } from "./schemas.ts";
+import { RadarPingEventSchema, CliStateFileSchema, FleetCoordSnapshotSchema } from "./schemas.ts";
+import { importEncryptedCoordSnapshotB64 } from "./u01/eip712-vault.ts";
 import { generateMoveProof, initProver } from "./move-prover.ts";
 
 import { resolveLocalRpcUrl } from "./rpc-config.js";
@@ -43,32 +44,47 @@ interface FleetCoordState {
   salt: string;
 }
 
-function loadFleetCoordState(): FleetCoordState {
+async function loadFleetCoordState(): Promise<FleetCoordState> {
   if (!fs.existsSync(STATE_FILE)) {
     throw new Error(
       `Missing local fleet coordinate/salt state file at ${STATE_FILE}. ` +
       "Cannot reconstruct oldCoordHash without private (x, y, z, salt)."
     );
   }
-  const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as Record<string, any>;
-  // U-14b: Support direct {x,y,z,salt}, browser CLI snapshot {fleetId,x,y,z,salt}, or multi-fleet {entries/fleets}
-  let candidate: any = raw;
-  if (candidate && (candidate.x === undefined || candidate.salt === undefined)) {
-    const fleetKey = MY_FLEET_ID.toString();
-    const mapObj = candidate.fleets || candidate.entries || null;
-    if (mapObj && typeof mapObj === "object") {
-      candidate = mapObj[fleetKey] || Object.entries(mapObj).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] || Object.values(mapObj)[0];
+  const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as unknown;
+  const parsed = CliStateFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid fleet state snapshot format in ${STATE_FILE}: ${parsed.error.message}`);
+  }
+  const data = parsed.data;
+  const fleetKey = MY_FLEET_ID.toString();
+  if ("schema" in data && data.schema === "aether-cli-daemon-v1") {
+    const pass = process.env.STATE_PASSPHRASE || "";
+    if (!pass) {
+      throw new Error("Encrypted CLI snapshot (aether-cli-daemon-v1) requires STATE_PASSPHRASE env var.");
     }
+    const decrypted = await importEncryptedCoordSnapshotB64(
+      data.encryptedCoordSnapshotB64,
+      pass,
+      data.playerAddress
+    );
+    const matched =
+      decrypted[fleetKey] ||
+      Object.entries(decrypted).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] ||
+      Object.values(decrypted)[0];
+    const validated = FleetCoordSnapshotSchema.parse(matched);
+    return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
   }
-  if (!candidate || candidate.x === undefined || candidate.y === undefined || candidate.z === undefined || !candidate.salt) {
-    throw new Error(`Invalid fleet state snapshot format in ${STATE_FILE}: expected { x, y, z, salt }.`);
+  if ("x" in data) {
+    return { x: data.x, y: data.y, z: data.z, salt: data.salt };
   }
-  return {
-    x: String(candidate.x),
-    y: String(candidate.y),
-    z: String(candidate.z),
-    salt: String(candidate.salt),
-  };
+  const mapObj = data.fleets || data.entries || {};
+  const matched =
+    mapObj[fleetKey] ||
+    Object.entries(mapObj).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] ||
+    Object.values(mapObj)[0];
+  const validated = FleetCoordSnapshotSchema.parse(matched);
+  return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
 }
 
 function saveFleetCoordState(nextState: FleetCoordState) {
@@ -104,7 +120,7 @@ async function main() {
         }
         if (parsed.data.targetFleetId !== MY_FLEET_ID) continue;
 
-        const curState = loadFleetCoordState();
+        const curState = await loadFleetCoordState();
         const fleetInfo = await publicClient.readContract({
           address: FSM_ADDRESS!,
           abi: fsmAbi,

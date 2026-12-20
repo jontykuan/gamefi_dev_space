@@ -35,6 +35,7 @@ interface ILootLockReader {
     function authorizedModules(address module) external view returns (bool);
     function getBoundBalance(address user, uint16 assetId) external view returns (uint256);
     function debitBound(address user, uint16 assetId, uint256 amount) external;
+    function consumeAssetBoundFirst(address user, uint16 assetId, uint256 amount) external returns (uint256, uint256);
 }
 
 interface ITowImpoundCheck {
@@ -410,6 +411,16 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     /// @notice S-12g2: Releases a mothballed fleet after minimum 24h lock, immediately restoring progressive maintenance tier.
+    /// @notice S-28b: Allows authorized modules (eviction, derelict, graduation detach) to clear mothball state.
+    function forceClearMothball(uint256 fleetId) external onlyModuleOrOwner {
+        if (isFleetMothballed[fleetId]) {
+            isFleetMothballed[fleetId] = false;
+            mothballedAt[fleetId] = 0;
+            lastHoverSettleAt[fleetId] = uint64(block.timestamp);
+            emit FleetUnmothballed(fleetId, uint64(block.timestamp));
+        }
+    }
+
     function unmothballFleet(uint256 fleetId) external {
         FleetInfo storage f = _fleets[fleetId];
         if (f.owner == address(0)) revert FleetNotFound(fleetId);
@@ -625,13 +636,6 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (targetCoordHash == bytes32(0)) {
             revert InvalidMoveProof(fleetId);
         }
-        // S-27b: First-move spawnCoordHash exemption (matches Exploration)
-        if (spawnCoordHash != bytes32(0) && f.coordHash == spawnCoordHash) {
-            if (targetCoordHash == spawnCoordHash || (dx == 0 && dy == 0 && dz == 0)) {
-                revert InvalidMoveProof(fleetId);
-            }
-            return;
-        }
         if (zkProof.length == 0) {
             revert InvalidMoveProof(fleetId);
         }
@@ -650,8 +654,12 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint256 axisY;
         uint256 axisZ;
         (,, travelTime, requiredFuel, axisX, axisY, axisZ) = estimateMoveForFleet(fleetId, dx, dy, dz);
-        if (address(fuelToken) != address(0) && requiredFuel > 0) {
-            fuelToken.burnFrom(payer, requiredFuel);
+        if (requiredFuel > 0) {
+            if (cargoLedger != address(0)) {
+                ILootLockReader(cargoLedger).consumeAssetBoundFirst(payer, 0, requiredFuel);
+            } else if (address(fuelToken) != address(0)) {
+                fuelToken.burnFrom(payer, requiredFuel);
+            }
         }
         if (address(directionTokens) != address(0) && (axisX > 0 || axisY > 0 || axisZ > 0)) {
             directionTokens.burnAxes(payer, axisX, axisY, axisZ);

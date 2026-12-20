@@ -301,8 +301,23 @@ async function main() {
             if (method === "eth_call") {
               const data = (params?.[0]?.data || "").toLowerCase();
               const sig = data.slice(0, 10);
-              if (sig === "0x95d89b41") return "0x" + "0".repeat(62) + "20" + "0".repeat(62) + "044655454c" + "0".repeat(56);
-              if (sig === "0x313ce567") return "0x" + (18).toString(16).padStart(64, "0");
+              const PROBE_MAP = {
+  "0x313ce567": "0x" + (18n).toString(16).padStart(64, "0"),
+  "0x95d89b41": "0x" + "0".repeat(62) + "20" + "0".repeat(62) + "044655454c" + "0".repeat(56),
+  "0x310a3218": "0x" + (10n ** 16n).toString(16).padStart(64, "0"),
+  "0xf3caa8ba": "0x" + (100n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x7a509dca": "0x" + (21600n).toString(16).padStart(64, "0"),
+  "0xf133b401": "0x" + (604800n).toString(16).padStart(64, "0"),
+  "0x0481c6aa": "0x" + (1000n).toString(16).padStart(64, "0"),
+  "0xc17783fa": "0x" + (20000n).toString(16).padStart(64, "0"),
+  "0x59ec533b": "0x" + (10n ** 17n).toString(16).padStart(64, "0"),
+  "0x79b8ca03": "0x" + (5n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x9529ed7c": "0x" + (55n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x2cd2f0cc": "0x" + (10n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x143bffb9": "0x" + (2147483648n).toString(16).padStart(64, "0"),
+  "0xe4552e67": "0x" + (100n).toString(16).padStart(64, "0"),
+};
+              if (PROBE_MAP[sig]) return PROBE_MAP[sig];
               if (sig === SELECTORS.starterClaimed) return state.starterClaimed ? encBoolTrue : encBoolFalse;
               if (sig === SELECTORS.pioneerFleetOf) return state.pioneerMinted ? encUint1 : encUint0;
               if (sig === SELECTORS.getFleetInfo) return state.stealthRegistered ? encFleetStealth : encFleetActive;
@@ -333,7 +348,13 @@ async function main() {
                 to: txTo,
                 blockNumber: "0x101",
                 gasUsed: "0x5208",
-                logs: [{ address: txTo, topics: ["0x" + "11".repeat(32)], data: "0x" }],
+                logs: [
+                  { address: txTo, topics: ["0x0f9f452ac5dee8099c462196b83fae3ed78117e0c582adde675b84a36a55665f"], data: "0x" },
+                  { address: txTo, topics: ["0xa7fb8aa53f2530056220fa5d1f82d5fe13b51c5c9f4ab38921dac1facd97572b"], data: "0x" },
+                  { address: txTo, topics: ["0xc87709aa87b7cf3284e43032d42721bd6254a63530189f1a6b94feb2ff563e7e"], data: "0x" },
+                  { address: txTo, topics: ["0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"], data: "0x" },
+                  { address: txTo, topics: ["0x9bcf2fe7b7e58ad086f8f012c8cd4538a1cb3d8b46005d857135c0bb4db3cd20"], data: "0x" },
+                ],
               };
             }
             return null;

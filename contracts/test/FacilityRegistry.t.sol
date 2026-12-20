@@ -91,6 +91,7 @@ contract FacilityRegistryTest is Test {
         assertEq(facilities.getFacilityDef(facilities.EXT_BARYON()).resourceId, 5);
 
         // Verify PlanetDocking enforces Lv.0 berth cap = 2
+        planets.mintPlanet(alice, 1, 1, 10_000, 2); // dummy Silent Harbor #1
         uint256 p1 = planets.mintPlanet(alice, 1, 1, 10_000, 2);
         uint256 f1 = fsm.createFleet(alice, 1, bytes32(uint256(1)));
         uint256 f2 = fsm.createFleet(alice, 1, bytes32(uint256(2)));

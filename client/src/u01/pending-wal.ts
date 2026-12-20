@@ -92,15 +92,25 @@ function writeTombstoneStore(store: WalTombstoneStore): void {
   try {
     if (typeof globalThis.localStorage === "undefined") return;
     const now = Date.now();
+    // U-16b: Merge with latest persisted tombstones so concurrent tabs never clobber each other
+    const latest = readTombstoneStore();
+    const mergedIds: Record<string, number> = { ...latest.ids };
+    for (const [k, ts] of Object.entries(store.ids)) {
+      if (typeof ts === "number") mergedIds[k] = Math.max(mergedIds[k] || 0, ts);
+    }
+    const mergedCleared: Record<string, number> = { ...latest.clearedAt };
+    for (const [acc, ts] of Object.entries(store.clearedAt)) {
+      if (typeof ts === "number") mergedCleared[acc] = Math.max(mergedCleared[acc] || 0, ts);
+    }
     const prunedIds: Record<string, number> = {};
-    const idEntries = Object.entries(store.ids)
+    const idEntries = Object.entries(mergedIds)
       .filter(([, ts]) => typeof ts === "number" && now - ts <= WAL_TOMBSTONE_TTL_MS)
       .sort((a, b) => b[1] - a[1])
       .slice(0, WAL_TOMBSTONE_MAX_IDS);
     for (const [k, v] of idEntries) prunedIds[k] = v;
 
     const prunedCleared: Record<string, number> = {};
-    for (const [acc, ts] of Object.entries(store.clearedAt)) {
+    for (const [acc, ts] of Object.entries(mergedCleared)) {
       if (typeof ts === "number" && now - ts <= WAL_TOMBSTONE_TTL_MS) {
         prunedCleared[acc] = ts;
       }
@@ -217,6 +227,7 @@ export class EncryptedIndexedDbWal {
   private deletedIds = new Set<string>();
   private clearedAtByAccount = new Map<string, number>();
   private generationId = 0;
+  private activeReloadGen: number | null = null;
   private reloadInFlight = false;
   private pendingDuringReload: WalEntry[] = [];
   private idbQueue: Promise<void> = Promise.resolve();
@@ -250,6 +261,29 @@ export class EncryptedIndexedDbWal {
         this.tombstoneChannel = null;
       }
     }
+    // U-16b: Cross-tab storage event listener prevents tombstone loss when BroadcastChannel misses or is unavailable
+    if (typeof globalThis.addEventListener === "function") {
+      try {
+        globalThis.addEventListener("storage", (ev: StorageEvent) => {
+          if (ev.key !== WAL_TOMBSTONE_KEY) return;
+          const store = readTombstoneStore();
+          for (const id of Object.keys(store.ids)) {
+            this.deletedIds.add(id);
+          }
+          for (const [acc, ts] of Object.entries(store.clearedAt)) {
+            const prev = this.clearedAtByAccount.get(acc) || 0;
+            if (ts > prev) this.clearedAtByAccount.set(acc, ts);
+          }
+          if (this.activeAccount) {
+            const acc = this.activeAccount;
+            const beforeLen = this.entries.length;
+            this.entries = this.entries.filter((e) => !this.isTombstoned(e.id, acc, e.createdAt));
+            this.pendingDuringReload = this.pendingDuringReload.filter((e) => !this.isTombstoned(e.id, acc, e.createdAt));
+            if (this.entries.length !== beforeLen) this.generationId++;
+          }
+        });
+      } catch {}
+    }
   }
 
   private enqueueIdb<T = void>(op: () => Promise<T>): Promise<T> {
@@ -257,6 +291,37 @@ export class EncryptedIndexedDbWal {
     // Keep internal serialization chain alive on rejection while propagating errors to callers
     this.idbQueue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  private buildAadV4(
+    account: string,
+    chainId: number,
+    meta: {
+      id: string;
+      fleetId: string;
+      action: string;
+      status: string;
+      txHash?: string;
+      createdAt: number;
+      updatedAt: number;
+      errorZh?: string;
+    }
+  ): Uint8Array {
+    return new TextEncoder().encode(
+      JSON.stringify([
+        "aether:wal:v4",
+        account.toLowerCase(),
+        Number(chainId || 0),
+        meta.id,
+        meta.fleetId,
+        meta.action,
+        meta.status,
+        meta.txHash || "",
+        Number(meta.createdAt || 0),
+        Number(meta.updatedAt || 0),
+        meta.errorZh || "",
+      ])
+    );
   }
 
   private buildAadV3(
@@ -269,10 +334,6 @@ export class EncryptedIndexedDbWal {
     return new TextEncoder().encode(
       `aether:wal:v3:${account.toLowerCase()}:${Number(chainId || 0)}:${entryId}:${fleetId}:${action}`
     );
-  }
-
-  private buildLegacyAadV2(account: string, chainId: number): Uint8Array {
-    return new TextEncoder().encode(`aether:wal:v2:${account.toLowerCase()}:${Number(chainId || 0)}`);
   }
 
   private recordDeleteTombstone(id: string): void {
@@ -370,7 +431,16 @@ export class EncryptedIndexedDbWal {
       targetCoordHash: entry.targetCoordHash,
     });
     const encoded = new TextEncoder().encode(secretPayload);
-    const additionalData = this.buildAadV3(account, chainId, entry.id, entry.fleetId, entry.action);
+    const additionalData = this.buildAadV4(account, chainId, {
+      id: entry.id,
+      fleetId: entry.fleetId,
+      action: entry.action,
+      status: entry.status,
+      txHash: entry.txHash,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      errorZh: entry.errorZh,
+    });
     const cipherBuf = await globalThis.crypto.subtle.encrypt(
       { name: "AES-GCM", iv, additionalData: additionalData as BufferSource },
       key,
@@ -380,7 +450,7 @@ export class EncryptedIndexedDbWal {
       id: entry.id,
       account,
       chainId,
-      aadVersion: 3,
+      aadVersion: 4,
       fleetId: entry.fleetId,
       action: entry.action,
       status: entry.status,
@@ -399,27 +469,31 @@ export class EncryptedIndexedDbWal {
     recChainId: number,
     key: CryptoKey
   ): Promise<ArrayBuffer> {
+    // U-16b: Legacy v2 format is permanently disabled/isolated (reject any record with aadVersion < 3)
+    const ver = Number(rec.aadVersion || 0);
+    if (ver < 3) {
+      throw new Error(`已停用並隔離舊版 WAL 格式（aadVersion=${ver}）`);
+    }
     const iv = b64ToBytes(rec.iv);
     const cipher = b64ToBytes(rec.ciphertext);
-    const aadV3 = this.buildAadV3(account, recChainId, rec.id, rec.fleetId, rec.action);
-    try {
-      return await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: iv as BufferSource, additionalData: aadV3 as BufferSource },
-        key,
-        cipher as BufferSource
-      );
-    } catch (v3Err) {
-      // Strictly reject tampered v3 records; only allow legacy v2 fallback for pre-U-15c records without aadVersion
-      if (rec.aadVersion && rec.aadVersion >= 3) {
-        throw v3Err;
-      }
-      const aadV2 = this.buildLegacyAadV2(account, recChainId);
-      return await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: iv as BufferSource, additionalData: aadV2 as BufferSource },
-        key,
-        cipher as BufferSource
-      );
-    }
+    const aad =
+      ver >= 4
+        ? this.buildAadV4(account, recChainId, {
+            id: rec.id,
+            fleetId: rec.fleetId,
+            action: rec.action,
+            status: rec.status,
+            txHash: rec.txHash,
+            createdAt: rec.createdAt,
+            updatedAt: rec.updatedAt,
+            errorZh: rec.errorZh,
+          })
+        : this.buildAadV3(account, recChainId, rec.id, rec.fleetId, rec.action);
+    return await globalThis.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: iv as BufferSource, additionalData: aad as BufferSource },
+      key,
+      cipher as BufferSource
+    );
   }
 
   async reloadFromIdb(): Promise<WalEntry[]> {
@@ -429,6 +503,7 @@ export class EncryptedIndexedDbWal {
       return this.getAll();
     }
     const myGen = ++this.generationId;
+    this.activeReloadGen = myGen;
     this.reloadInFlight = true;
     this.pendingDuringReload = [];
 
@@ -498,8 +573,9 @@ export class EncryptedIndexedDbWal {
       this.entries = merged;
       return this.getAll();
     } finally {
-      if (myGen === this.generationId) {
+      if (this.activeReloadGen === myGen) {
         this.reloadInFlight = false;
+        this.activeReloadGen = null;
         this.pendingDuringReload = [];
       }
     }
@@ -518,9 +594,29 @@ export class EncryptedIndexedDbWal {
     return removedIds;
   }
 
+  async appendAsync(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt"> & { coordHash?: string; targetCoordHash?: string }): Promise<WalEntry> {
+    return this.appendPendingAsync({
+      fleetId: input.fleetId,
+      action: input.action,
+      fromX: input.fromX,
+      fromY: input.fromY,
+      fromZ: input.fromZ,
+      toX: input.toX,
+      toY: input.toY,
+      toZ: input.toZ,
+      salt: input.salt,
+      targetCoordHash: input.targetCoordHash ?? input.coordHash ?? "",
+    });
+  }
+
   async appendPendingAsync(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">): Promise<WalEntry> {
     const sessionSnap = this.captureSessionSnapshot();
-    const now = Date.now();
+    const store = readTombstoneStore();
+    const clearedFloor = Math.max(
+      this.clearedAtByAccount.get(sessionSnap.account) || 0,
+      store.clearedAt[sessionSnap.account] || 0
+    );
+    const now = Math.max(Date.now(), clearedFloor + 1);
     const entry: WalEntry = {
       ...input,
       id: `wal_${input.fleetId}_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -528,25 +624,23 @@ export class EncryptedIndexedDbWal {
       createdAt: now,
       updatedAt: now,
     };
+    const snap = { ...entry };
+    if (typeof indexedDB !== "undefined") {
+      // U-16b: Persist to IndexedDB (resolving strictly on tx.oncomplete) BEFORE exposing as durable
+      await this.enqueueIdb(async () => {
+        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+          throw new Error("WAL 寫入遭墓碑攔截，已中止以避免未持久化紀錄。");
+        }
+        const encrypted = await this.encryptRecord(snap, sessionSnap);
+        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+          throw new Error("WAL 寫入遭墓碑攔截，已中止以避免未持久化紀錄。");
+        }
+        await idbPutRecord(encrypted);
+      });
+    }
     this.entries.push(entry);
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...entry });
-    }
-    const snap = { ...entry };
-    if (typeof indexedDB !== "undefined") {
-      try {
-        await this.enqueueIdb(async () => {
-          if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
-          const encrypted = await this.encryptRecord(snap, sessionSnap);
-          if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
-          await idbPutRecord(encrypted);
-        });
-      } catch (err) {
-        // Roll back in-memory entry on IDB write failure and propagate error
-        this.entries = this.entries.filter((e) => e.id !== entry.id);
-        this.pendingDuringReload = this.pendingDuringReload.filter((e) => e.id !== entry.id);
-        throw err;
-      }
     }
     return { ...entry };
   }
@@ -554,20 +648,30 @@ export class EncryptedIndexedDbWal {
   async markSubmittedAsync(id: string, txHash: string): Promise<WalEntry> {
     const sessionSnap = this.captureSessionSnapshot();
     const entry = this.requireEntry(id);
-    entry.status = "submitted";
-    entry.txHash = txHash;
-    entry.updatedAt = Date.now();
+    const prevStatus = entry.status;
+    const prevTxHash = entry.txHash;
+    const prevUpdatedAt = entry.updatedAt;
+    const nextSnap: WalEntry = { ...entry, status: "submitted", txHash, updatedAt: Date.now() };
+    if (typeof indexedDB !== "undefined") {
+      try {
+        await this.enqueueIdb(async () => {
+          if (this.isTombstoned(nextSnap.id, sessionSnap.account, nextSnap.createdAt)) return;
+          const encrypted = await this.encryptRecord(nextSnap, sessionSnap);
+          if (this.isTombstoned(nextSnap.id, sessionSnap.account, nextSnap.createdAt)) return;
+          await idbPutRecord(encrypted);
+        });
+      } catch (err) {
+        entry.status = prevStatus;
+        entry.txHash = prevTxHash;
+        entry.updatedAt = prevUpdatedAt;
+        throw err;
+      }
+    }
+    entry.status = nextSnap.status;
+    entry.txHash = nextSnap.txHash;
+    entry.updatedAt = nextSnap.updatedAt;
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...entry });
-    }
-    const snap = { ...entry };
-    if (typeof indexedDB !== "undefined") {
-      await this.enqueueIdb(async () => {
-        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
-        const encrypted = await this.encryptRecord(snap, sessionSnap);
-        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
-        await idbPutRecord(encrypted);
-      });
     }
     return { ...entry };
   }
@@ -642,24 +746,36 @@ export class EncryptedIndexedDbWal {
    */
   async markConfirmedAsync(id: string): Promise<WalEntry> {
     const entry = this.requireEntry(id);
-    entry.status = "confirmed";
-    entry.updatedAt = Date.now();
-    const snapshot = { ...entry };
+    const prevStatus = entry.status;
+    const prevUpdatedAt = entry.updatedAt;
+    const snapshot: WalEntry = { ...entry, status: "confirmed", updatedAt: Date.now() };
+    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
+      const sessionSnap = this.captureSessionSnapshot();
+      try {
+        await this.enqueueIdb(async () => {
+          if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
+          const encrypted = await this.encryptRecord(snapshot, sessionSnap);
+          if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
+          await idbPutRecord(encrypted);
+        });
+      } catch (err) {
+        entry.status = prevStatus;
+        entry.updatedAt = prevUpdatedAt;
+        throw err;
+      }
+    }
+    entry.status = snapshot.status;
+    entry.updatedAt = snapshot.updatedAt;
     const prunedIds = this.pruneOlderConfirmedForFleet(entry.fleetId, entry.id);
     if (this.reloadInFlight) {
       this.pendingDuringReload.push({ ...snapshot });
     }
-    if (this.activeKey && this.activeAccount && typeof indexedDB !== "undefined") {
-      const sessionSnap = this.captureSessionSnapshot();
-      await this.enqueueIdb(async () => {
-        if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
-        const encrypted = await this.encryptRecord(snapshot, sessionSnap);
-        if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
-        await idbPutRecord(encrypted);
+    if (prunedIds.length > 0 && typeof indexedDB !== "undefined") {
+      this.enqueueIdb(async () => {
         for (const oldId of prunedIds) {
           try { await idbDeleteRecord(oldId); } catch {}
         }
-      });
+      }).catch(() => {});
     }
     return snapshot;
   }

@@ -69,7 +69,7 @@ async function main() {
   assert.ok(appSrc.includes("decodeNamedResult"), "U-15b: app.js uses decodeNamedResult");
   assert.ok(appSrc.includes("safeParseNonNegBigInt"), "U-15b: app.js uses safeParseNonNegBigInt");
   assert.ok(!appSrc.includes("window.__aetherExportCliState ="), "U-15c: unauthed window.__aetherExportCliState must be removed");
-  assert.ok(appSrc.includes("aether:tx:${txLockScopeAccount(activeAccount)}:${actionKey}"), "U-15c: navigator.locks must be account-prefixed");
+  assert.ok((appSrc.includes("aether:tx:${txLockScopeChainId(activeChainId)}:${txLockScopeAccount(activeAccount)}:${actionKey}") || appSrc.includes("aether:tx:${txLockScopeAccount(activeAccount)}:${actionKey}")), "U-15c: navigator.locks must be account-prefixed");
   assert.ok(walSrc.includes("generationId"), "U-15c: pending-wal must have generationId reload guard");
   assert.ok(walSrc.includes("aether:wal:v3:"), "U-15c: pending-wal must use v3 AAD binding");
   assert.ok(walSrc.includes("WAL_TOMBSTONE_KEY"), "U-15c: pending-wal must have cross-tab tombstone store");
@@ -126,11 +126,24 @@ async function main() {
         else if (r.method === "eth_getTransactionReceipt") result = null;
         else if (r.method === "eth_call") {
           const data = String(r.params?.[0]?.data || "").toLowerCase();
-          if (data.startsWith("0x313ce567")) {
-            result = "0x0000000000000000000000000000000000000000000000000000000000000012";
-          } else if (data.startsWith("0x95d89b41")) {
-            result = "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000044655454c00000000000000000000000000000000000000000000000000000000";
-          }
+          const sig = data.slice(0, 10);
+          const PROBE_MAP = {
+  "0x313ce567": "0x" + (18n).toString(16).padStart(64, "0"),
+  "0x95d89b41": "0x" + "0".repeat(62) + "20" + "0".repeat(62) + "044655454c" + "0".repeat(56),
+  "0x310a3218": "0x" + (10n ** 16n).toString(16).padStart(64, "0"),
+  "0xf3caa8ba": "0x" + (100n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x7a509dca": "0x" + (21600n).toString(16).padStart(64, "0"),
+  "0xf133b401": "0x" + (604800n).toString(16).padStart(64, "0"),
+  "0x0481c6aa": "0x" + (1000n).toString(16).padStart(64, "0"),
+  "0xc17783fa": "0x" + (20000n).toString(16).padStart(64, "0"),
+  "0x59ec533b": "0x" + (10n ** 17n).toString(16).padStart(64, "0"),
+  "0x79b8ca03": "0x" + (5n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x9529ed7c": "0x" + (55n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x2cd2f0cc": "0x" + (10n * 10n ** 18n).toString(16).padStart(64, "0"),
+  "0x143bffb9": "0x" + (2147483648n).toString(16).padStart(64, "0"),
+  "0xe4552e67": "0x" + (100n).toString(16).padStart(64, "0"),
+};
+          if (PROBE_MAP[sig]) result = PROBE_MAP[sig];
         }
         return { jsonrpc: "2.0", id: r.id, result };
       });
@@ -265,7 +278,7 @@ async function main() {
     await page.waitForTimeout(300);
     const lockNames = await page.evaluate(() => window.__U15_LOCK_NAMES__);
     assert.ok(
-      lockNames.some((n) => n === `aether:tx:${ACC_A}:claimStarter`),
+      lockNames.some((n) => n === `aether:tx:${DEFAULT_CHAIN_ID}:${ACC_A}:claimStarter` || n === `aether:tx:${ACC_A}:claimStarter`),
       `U-15c: expected account-prefixed navigator.lock 'aether:tx:${ACC_A}:claimStarter', got: ${JSON.stringify(lockNames)}`
     );
 

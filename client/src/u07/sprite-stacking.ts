@@ -310,6 +310,6 @@ export function buildCliDaemonExport(params: {
     watchedFleetIds: params.watchedFleetIds.map((id) => id.toString()),
     encryptedCoordSnapshotB64: params.encryptedCoordSnapshotB64,
     securityNote:
-      "本匯出檔不含錢包私鑰，僅包含多 RPC 清單與加密座標快照 Base64；換機前請優先停泊公開星球或主星。",
+      "本匯出檔不含錢包私鑰，僅包含多 RPC 清單與加密座標快照 Base64；換機前請優先停泊公開星球或寂靜港。",
   };
 }

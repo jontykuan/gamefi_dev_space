@@ -186,19 +186,21 @@ function b64ToUtf8(b64: string): string {
 
 export async function exportEncryptedCoordSnapshotB64(
   records: Record<string, FleetSecretRecord>,
-  passphrase: string
+  passphrase: string,
+  account?: string
 ): Promise<string> {
   if (!passphrase || passphrase.trim().length < 4) {
     throw new Error("請輸入至少 4 字元的備份加密密碼（系統禁止使用預設密碼）。");
   }
-  const payload = await exportEncryptedSaltVault(records, passphrase);
+  const payload = await exportEncryptedSaltVault(records, passphrase, account);
   return utf8ToB64(typeof payload === "string" ? payload : JSON.stringify(payload));
 }
 
 export async function importEncryptedCoordSnapshotB64(
   snapshotB64: string,
-  passphrase: string
+  passphrase: string,
+  expectedAccount?: string
 ): Promise<Record<string, FleetSecretRecord>> {
   const json = b64ToUtf8(snapshotB64);
-  return importEncryptedSaltVault(json, passphrase);
+  return importEncryptedSaltVault(json, passphrase, expectedAccount);
 }

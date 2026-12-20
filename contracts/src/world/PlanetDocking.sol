@@ -308,6 +308,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         return PlanetDockingHarvestLib.pendingDockedHarvest(_ext, _deps(), fleetId);
     }
 
+    function getEvictedHarvestPending(uint256 fleetId, uint256 planetId) external view returns (uint256 amount, uint16 resourceId) {
+        return PlanetDockingHarvestLib.getEvictedHarvestPending(_ext, fleetId, planetId);
+    }
+
+    function claimEvictedHarvestPending(uint256 fleetId, uint256 planetId) external returns (uint256 credited) {
+        return PlanetDockingHarvestLib.claimEvictedHarvestPending(_ext, _deps(), fleetId, planetId);
+    }
+
     function claimDockedHarvest(uint256 fleetId) external returns (uint256 amount) {
         return PlanetDockingHarvestLib.claimDockedHarvest(_ext, _deps(), fleetId);
     }
@@ -475,6 +483,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner();
         uint256 planetId = info.dockedPlanetId;
         if (planetId == 0) revert FleetNotDocked(fleetId);
+        if (planetId == 1 && _berthIndexPlusOne[fleetId] == 0) revert FleetNotDocked(fleetId);
 
         if (address(planetInfra) != address(0) && planetInfra.isBlacklisted(planetId, msg.sender)) {
             revert BlacklistedByPlanet(planetId, msg.sender);
@@ -488,7 +497,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             ? st.paidUntilTimestamp
             : uint64(block.timestamp);
         uint64 newPaidUntil = uint64(uint256(baseTs) + additionalHours * 1 hours);
-        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, additionalHours, maxFeePerHour, newPaidUntil);
+        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, additionalHours, maxFeePerHour, baseTs, newPaidUntil);
 
         RollingDockWindow storage rw = _rollingWindows[fleetId];
         rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
@@ -596,7 +605,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         uint256 feePerHour;
         uint256 totalFee;
         if (!isMainNewbie) {
-            (feePerHour, totalFee) = _collectDockingFee(fleetId, planetId, durationHours, maxFeePerHour, paidUntil);
+            (feePerHour, totalFee) = _collectDockingFee(fleetId, planetId, durationHours, maxFeePerHour, uint64(block.timestamp), paidUntil);
         }
 
         _dockCore(fleetId, planetId, evictCandidateId, paidUntil, feePerHour);
@@ -617,15 +626,16 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         uint256 planetId,
         uint256 durationHours,
         uint256 maxFeePerHour,
+        uint64 segStartAt,
         uint64 paidUntil
     ) internal returns (uint256 feePerHour, uint256 totalFee) {
         return PlanetDockingBerthLib.collectDockingFee(
-            _deps(), prepaidEscrows, fleetId, planetId, durationHours, maxFeePerHour, paidUntil
+            _ext, _deps(), prepaidEscrows, fleetId, planetId, durationHours, maxFeePerHour, segStartAt, paidUntil
         );
     }
 
     function _settlePrepaidEscrow(uint256 fleetId, uint256 planetId, bool refundUnused) internal {
-        PlanetDockingBerthLib.settlePrepaidEscrow(_deps(), prepaidEscrows, fleetId, planetId, refundUnused);
+        PlanetDockingBerthLib.settlePrepaidEscrow(_ext, _deps(), prepaidEscrows, fleetId, planetId, refundUnused);
     }
 
     function _dockCore(
@@ -656,6 +666,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
                 _evictToOrbitalSafeZone(planetId, evictCandidateId);
             }
 
+            PlanetDockingBerthLib.enforceAndTrackMainBerthCap(_ext, planetId, info.owner);
             berths.push(fleetId);
             _berthIndexPlusOne[fleetId] = berths.length;
         }
@@ -705,7 +716,8 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
                 orbitalSafeImmunity: ORBITAL_SAFE_IMMUNITY,
                 rollingEnabled: rollingDockFeeEnabled,
                 rollingFreeDuration: rollingFreeDuration,
-                rollingBaseFeePerHour: rollingBaseFeePerHour
+                rollingBaseFeePerHour: rollingBaseFeePerHour,
+                mainPlanetPool: mainPlanetPool
             })
         );
         _settlePrepaidEscrow(candidateId, planetId, true);
@@ -738,14 +750,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         address fleetOwner = fleetState.getFleetInfo(fleetId).owner;
         _settlePrepaidEscrow(fleetId, planetId, true);
         _settleRollingDockInternal(fleetId, fleetOwner, true);
-        _removeFromBerth(planetId, fleetId);
+        PlanetDockingBerthLib.releaseMainBerthTrack(_ext, _planetBerths, _berthIndexPlusOne, planetId, fleetId, fleetOwner);
         fleetState.setDockedPlanet(fleetId, 0);
         DockingStatus storage st = _dockingStatus[fleetId];
         st.planetId = 0;
         st.isDocked = false;
         st.paidUntilTimestamp = 0;
         st.lockedFeePerHour = 0;
-        if (planetId == 1 && _ext.mainPaidDockExpiry[fleetId] != 0 && block.timestamp >= _ext.mainPaidDockExpiry[fleetId]) {
+        if (planetId == 1 && _ext.mainPaidDockExpiry[fleetId] != 0) {
             mainBerthRedockAvailableAt[fleetOwner] = uint64(block.timestamp) + MAIN_BERTH_REDOCK_COOLDOWN;
         }
         delete _ext.mainPaidDockExpiry[fleetId];
@@ -762,46 +774,46 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
     /// @notice S-27d: Tow arrival docks through proper berth accounting & main-planet redock cooldown.
     function dockTowedFleetAtDefaultPlanet(uint256 fleetId, uint256 planetId) external {
         if (msg.sender != address(cargoLedger)) revert UnauthorizedFleetOwner();
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
-        if (planetId == 1 && mainBerthRedockAvailableAt[info.owner] > block.timestamp) {
-            revert MainBerthRedockCooldownActive(info.owner, mainBerthRedockAvailableAt[info.owner]);
-        }
-        bool isMainNewbie = (planetId == 1 && _isNewbieOrbit(info.owner));
-        if (!isMainNewbie) {
-            uint256[] storage berths = _planetBerths[planetId];
-            if (berths.length >= berthCapForPlanet(planetId)) {
-                revert BerthsFullCandidateRequired(planetId);
-            }
-            berths.push(fleetId);
-            _berthIndexPlusOne[fleetId] = berths.length;
-        }
-        fleetState.setDockedPlanet(fleetId, planetId);
-        RollingDockWindow storage rw = _rollingWindows[fleetId];
-        PlanetDockingBerthLib.initDockRollingAndCap(
-            _ext, rw, fleetId, planetId, info.owner, mainPlanetPool,
-            rollingDockFeeEnabled, rollingFreeDuration, rollingResetUndockDuration, rollingBaseFeePerHour
+        PlanetDockingBerthLib.dockTowedFleetAtDefaultPlanet(
+            _ext, _deps(), _dockingStatus[fleetId], _rollingWindows[fleetId],
+            _planetBerths, _berthIndexPlusOne, mainBerthRedockAvailableAt,
+            PlanetDockingHarvestLib.RollingCfg(rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour),
+            PlanetDockingBerthLib.TowDockArgs(
+                fleetId, planetId, berthCapForPlanet(planetId), idleEvictionAge(), mainPlanetPool, rollingResetUndockDuration
+            )
         );
-        _ext.fleetLockedIdleEvictionAge[fleetId] = uint64(idleEvictionAge());
-        _dockingStatus[fleetId] = DockingStatus({
-            planetId: planetId,
-            dockedAt: uint64(block.timestamp),
-            paidUntilTimestamp: 0,
-            lockedFeePerHour: 0,
-            isDocked: true,
-            inOrbitalSafeZone: false,
-            orbitalSafePlanetId: 0
-        });
         emit FleetDocked(planetId, fleetId);
+    }
+
+    /// @notice S-28b: Permissionlessly detaches a graduated fleet still holding a Silent Harbor virtual berth.
+    function detachGraduatedVirtualBerth(uint256 fleetId) external returns (bool detached) {
+        detached = PlanetDockingBerthLib.detachGraduatedVirtualBerth(
+            _ext, _deps(), _dockingStatus[fleetId], _berthIndexPlusOne, mainPlanetPool, fleetId
+        );
+        if (detached) emit FleetUndocked(1, fleetId);
+    }
+
+    function maxMainBerthsPerAccount() external view returns (uint256) {
+        return _ext.maxMainBerthsPerAccount == 0 ? 2 : _ext.maxMainBerthsPerAccount;
+    }
+
+    function setMaxMainBerthsPerAccount(uint256 cap) external onlyOwner {
+        if (cap == 0 || cap > 10) revert PlanetDockingBerthLib.InvalidMainBerthAccountCap(cap);
+        _ext.maxMainBerthsPerAccount = cap;
     }
 
     /// @notice Releases a berth leaked by a `Derelict` (abandoned/reset) fleet.
     function releaseDerelictBerth(uint256 fleetId) external {
-        (uint256 pid, bool released) = PlanetDockingBerthLib.releaseDerelictBerth(
+        (uint256 pid, bool released, bool wasMainPaid) = PlanetDockingBerthLib.releaseDerelictBerth(
             _ext, _deps(), _dockingStatus[fleetId], _rollingWindows[fleetId], _planetBerths, _berthIndexPlusOne,
             fleetId, PlanetDockingHarvestLib.RollingCfg(rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour)
         );
         if (released) {
             _settlePrepaidEscrow(fleetId, pid, true);
+            if (wasMainPaid) {
+                address fOwner = fleetState.getFleetInfo(fleetId).owner;
+                mainBerthRedockAvailableAt[fOwner] = uint64(block.timestamp) + MAIN_BERTH_REDOCK_COOLDOWN;
+            }
             emit FleetUndocked(pid, fleetId);
         }
     }

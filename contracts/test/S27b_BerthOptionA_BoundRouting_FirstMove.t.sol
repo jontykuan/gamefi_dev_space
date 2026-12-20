@@ -250,18 +250,11 @@ contract S27b_BerthOptionA_BoundRouting_FirstMoveTest is Test {
         vm.startPrank(alice);
         deploy.fuel().approve(address(fsm), type(uint256).max);
 
-        // First move from spawnCoordHash succeeds even with empty zkProof
+        // S-28a: spawnCoordHash is now Poseidon2(0,0,0,0) and empty zkProof strictly reverts even on first move
         bytes32 dest1 = keccak256("first_move_dest_1");
-        (uint64 arrival,) = fsm.initiateMove(fAlice, fsm.spawnSectorId(), dest1, 1, 0, 0, "");
-        vm.warp(arrival + 1);
-        fsm.completeMove(fAlice);
-        assertEq(fsm.getFleetInfo(fAlice).coordHash, dest1, "First move updated coordHash");
-
-        // Second move (now NOT at spawnCoordHash) strictly enforces moveVerifier and reverts with empty proof
-        bytes32 dest2 = keccak256("second_move_dest_2");
         uint32 spawnSec = fsm.spawnSectorId();
         vm.expectRevert(abi.encodeWithSelector(IFleetState.InvalidMoveProof.selector, fAlice));
-        fsm.initiateMove(fAlice, spawnSec, dest2, 1, 0, 0, "");
+        fsm.initiateMove(fAlice, spawnSec, dest1, 1, 0, 0, "");
         vm.stopPrank();
     }
 }

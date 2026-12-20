@@ -25,6 +25,7 @@ import {GameConfig} from "../core/GameConfig.sol";
 ///           all fleet cargo and unclaimed main-pool rewards are zeroed before resetting `createdBlock`.
 interface IPlanetDockingBerthReleaseMPP {
     function releaseDerelictBerth(uint256 fleetId) external;
+    function detachGraduatedVirtualBerth(uint256 fleetId) external returns (bool);
 }
 
 contract MainPlanetPool is Ownable {
@@ -107,6 +108,8 @@ contract MainPlanetPool is Ownable {
     mapping(address => uint256) public accruedBound;
     mapping(address => uint256) public accruedTradable;
     mapping(address => uint64) public sessionLockedNewbieEndAt;
+    mapping(address => uint256) public sessionLockedMaxAgeSeconds;
+    mapping(address => uint256) public sessionLockedMinRateBps;
     error CargoLedgerNotConfigured();
 
     error UnauthorizedFleetOwner(uint256 fleetId);
@@ -217,7 +220,7 @@ contract MainPlanetPool is Ownable {
         uint256 _minRateBps
     ) external onlyOwner {
         if (
-            _newbieDuration > 90 days || _newbieFuelCap > 100_000e18
+            _newbieDuration == 0 || _newbieDuration > 90 days || _newbieFuelCap > 100_000e18
                 || _maxAgeSeconds < 1 days || _maxAgeSeconds > 365 days
                 || _minRateBps > BPS_DENOMINATOR
         ) {
@@ -238,6 +241,16 @@ contract MainPlanetPool is Ownable {
         emit NewbieOrbitParamsUpdated(
             newbieOrbitEnabled, hardAgeCutoffEnabled, _newbieDuration, _newbieFuelCap, _maxAgeSeconds, _minRateBps
         );
+    }
+
+    /// @notice S-28b: Records accountFirstSeenAt on first ship mint to block non-mining virtual berth hoarding.
+    function recordAccountFirstSeen(address player) external {
+        if (msg.sender != owner() && msg.sender != address(pioneerShip) && msg.sender != address(fleetState)) {
+            revert UnauthorizedDockHookCaller(msg.sender);
+        }
+        if (accountFirstSeenAt[player] == 0) {
+            accountFirstSeenAt[player] = uint64(block.timestamp);
+        }
     }
 
     /// @notice S-26a: True only while address is in first 14 days AND cumulative main-pool claim < 800 FUEL equiv.
@@ -364,6 +377,13 @@ contract MainPlanetPool is Ownable {
             s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
             s.lastClaimAt = uint64(block.timestamp);
         } else if (prevPlanetId != mainPlanetId && newPlanetId == mainPlanetId) {
+            bool inNewbie = _isSessionNewbieEligible(info.owner)
+                || (accountFirstSeenAt[info.owner] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(info.owner));
+            if (inNewbie && block.timestamp > s.lastClaimAt) {
+                uint256 delta = _computeElapsedReward(info.owner, s.lastClaimAt, currentPoolReserve());
+                accruedBound[info.owner] += delta;
+                s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
+            }
             s.lastClaimAt = uint64(block.timestamp);
         }
     }
@@ -387,10 +407,11 @@ contract MainPlanetPool is Ownable {
             uint256 boundedElapsed = Math.min(elapsed, maxUsefulElapsed);
             regenerated = Math.mulDiv(regenPerHour, boundedElapsed, 1 hours);
         } else {
-            uint256 bpsSeconds = gameConfig.integrateMainPoolRegenBps(lastPoolUpdateAt, uint64(block.timestamp));
             if (triSplitBoundEnabled) {
-                regenerated = Math.mulDiv(totalCap, bpsSeconds, BPS_DENOMINATOR * REGEN_PERIOD);
+                uint256 capBpsSec = gameConfig.integrateMainPoolCapRegen(lastPoolUpdateAt, uint64(block.timestamp));
+                regenerated = Math.mulDiv(capBpsSec, 1e18, BPS_DENOMINATOR * REGEN_PERIOD);
             } else {
+                uint256 bpsSeconds = gameConfig.integrateMainPoolRegenBps(lastPoolUpdateAt, uint64(block.timestamp));
                 uint256 baseRate = gameConfig.mainPoolBaseRatePerHour();
                 regenerated = Math.mulDiv(baseRate, bpsSeconds, BPS_DENOMINATOR * 1 hours);
             }
@@ -420,9 +441,26 @@ contract MainPlanetPool is Ownable {
 
     /// @notice Pure lazy view of pending main-pool reward for `player`, capped by live pool reserve.
     ///         R-08: only accrues live time while the Pioneer fleet is docked at `mainPlanetId`.
+    function _effectiveMaxAgeSeconds(address player) internal view returns (uint256) {
+        uint256 locked = sessionLockedMaxAgeSeconds[player];
+        return locked > maxAccountAgeSeconds ? locked : maxAccountAgeSeconds;
+    }
+
+    function _isRateEligibleNonRetroactive(address player, uint64 fromTs) internal view returns (bool) {
+        if (!hardAgeCutoffEnabled) return true;
+        uint256 effMinBps = sessionLockedMinRateBps[player] > 0 && sessionLockedMinRateBps[player] < minEligibilityRateBps
+            ? sessionLockedMinRateBps[player]
+            : minEligibilityRateBps;
+        uint256 halfLife = gameConfig.effectiveHalfLifeBlocks(fromTs);
+        uint256 created = accountCreatedBlock[player];
+        if (created == 0 || block.number <= created || halfLife == 0) return true;
+        uint256 ageBlocks = block.number - created;
+        return halfLife * BPS_DENOMINATOR >= (halfLife + ageBlocks) * effMinBps;
+    }
+
     function pendingMainPoolReward(address player) public view returns (uint256) {
         MinerSession memory s = miners[player];
-        if (!s.active || !isEligibleForMainPool(player)) return 0;
+        if (!s.active) return 0;
         uint256 liveReserve = currentPoolReserve();
         uint256 total = s.accruedReward;
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
@@ -434,8 +472,18 @@ contract MainPlanetPool is Ownable {
     }
 
     function _computeElapsedReward(address player, uint64 fromTs, uint256 reserveCap) internal view returns (uint256) {
-        if (block.timestamp <= fromTs || reserveCap == 0 || !isEligibleForMainPool(player)) return 0;
-        uint256 rateSeconds = gameConfig.integrateMainPoolBaseRate(fromTs, uint64(block.timestamp));
+        if (block.timestamp <= fromTs || reserveCap == 0) return 0;
+        if (!_isRateEligibleNonRetroactive(player, fromTs)) return 0;
+        uint64 toTs = uint64(block.timestamp);
+        if (hardAgeCutoffEnabled) {
+            uint64 firstSeen = accountFirstSeenAt[player];
+            if (firstSeen > 0) {
+                uint256 cutoff = uint256(firstSeen) + _effectiveMaxAgeSeconds(player);
+                if (fromTs >= cutoff) return 0;
+                if (toTs > cutoff) toTs = uint64(cutoff);
+            }
+        }
+        uint256 rateSeconds = gameConfig.integrateMainPoolBaseRate(fromTs, toTs);
         if (rateSeconds == 0) return 0;
         uint256 halfLife = gameConfig.effectiveHalfLifeBlocks(fromTs);
         uint256 created = accountCreatedBlock[player];
@@ -514,6 +562,8 @@ contract MainPlanetPool is Ownable {
         sessionLockedNewbieEndAt[msg.sender] = isInNewbieOrbit(msg.sender)
             ? uint64(uint256(accountFirstSeenAt[msg.sender]) + newbieOrbitDuration)
             : 0;
+        sessionLockedMaxAgeSeconds[msg.sender] = maxAccountAgeSeconds;
+        sessionLockedMinRateBps[msg.sender] = minEligibilityRateBps;
         miners[msg.sender] = MinerSession({
             fleetId: fleetId,
             startedAt: nowTs,
@@ -541,6 +591,7 @@ contract MainPlanetPool is Ownable {
     function stopMining() external {
         MinerSession storage s = miners[msg.sender];
         if (!s.active) revert NotMiningInMainPool(msg.sender);
+        IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(s.fleetId);
         _syncPool();
         uint256 fid = s.fleetId;
         delete miners[msg.sender];
@@ -620,7 +671,7 @@ contract MainPlanetPool is Ownable {
         }
         IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(s.fleetId);
 
-        if (!isEligibleForMainPool(player)) {
+        if (!isEligibleForMainPool(player) && pendingMainPoolReward(player) == 0) {
             revert MainPoolEligibilityExpired(player);
         }
         if (pioneerShip.pioneerTokenOf(player) == 0 || s.fleetId != pioneerShip.pioneerFleetOf(player)) {
@@ -629,7 +680,14 @@ contract MainPlanetPool is Ownable {
         bool inNewbie = _isSessionNewbieEligible(player);
 
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
-        if (!inNewbie && info.dockedPlanetId != mainPlanetId) {
+        bool detachedGraduatedVirtual = false;
+        if (!inNewbie && info.dockedPlanetId == mainPlanetId && planetDocking != address(0)) {
+            detachedGraduatedVirtual = IPlanetDockingBerthReleaseMPP(planetDocking).detachGraduatedVirtualBerth(s.fleetId);
+            if (detachedGraduatedVirtual) {
+                info = fleetState.getFleetInfo(s.fleetId);
+            }
+        }
+        if (!inNewbie && info.dockedPlanetId != mainPlanetId && !detachedGraduatedVirtual) {
             revert FleetNotDockedAtMainPlanet(s.fleetId, info.dockedPlanetId, mainPlanetId);
         }
         if (info.state != IFleetState.FleetState.IdleExposed) {
@@ -670,6 +728,10 @@ contract MainPlanetPool is Ownable {
                     fuel.mint(player, effTrad);
                 }
             }
+        }
+
+        if (!isInNewbieOrbit(player) && planetDocking != address(0)) {
+            IPlanetDockingBerthReleaseMPP(planetDocking).detachGraduatedVirtualBerth(s.fleetId);
         }
 
         fleetState.touchAction(s.fleetId);

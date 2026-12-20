@@ -6,6 +6,7 @@ export interface FleetSecretRecord {
   y: string;
   z: string;
   salt: string;
+  account?: string;
 }
 
 export interface EncryptedSaltBackupV1 {
@@ -100,9 +101,16 @@ export async function exportEncryptedSaltVault(
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
 
-  const normalizedAccount = account && ETH_ADDR_RE.test(account.trim()) ? account.trim().toLowerCase() : undefined;
+  if (account !== undefined && !ETH_ADDR_RE.test(String(account).trim())) {
+    throw new Error("無效的錢包帳號格式，無法匯出加密備份。");
+  }
+  const normalizedAccount = account ? account.trim().toLowerCase() : undefined;
+  const stampedEntries: Record<string, FleetSecretRecord> = {};
+  for (const [k, rec] of Object.entries(entries)) {
+    stampedEntries[k] = normalizedAccount ? { ...rec, account: normalizedAccount } : { ...rec };
+  }
   const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
-  const plaintext = new TextEncoder().encode(JSON.stringify(entries));
+  const plaintext = new TextEncoder().encode(JSON.stringify(stampedEntries));
   const cipherBuf = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
     key,
@@ -144,13 +152,17 @@ export async function importEncryptedSaltVault(
     throw new Error("Unsupported or corrupted Aether salt backup payload.");
   }
 
-  const normExpected =
-    expectedAccount && ETH_ADDR_RE.test(expectedAccount.trim())
-      ? expectedAccount.trim().toLowerCase()
-      : null;
-
-  if (normExpected && parsed.account && parsed.account.toLowerCase() !== normExpected) {
-    throw new Error("備份檔所屬帳號與目前連線錢包帳號不符，已拒絕還原。");
+  if (expectedAccount !== undefined && !ETH_ADDR_RE.test(String(expectedAccount).trim())) {
+    throw new Error("目前連線錢包帳號格式無效，無法還原備份。");
+  }
+  const normExpected = expectedAccount ? expectedAccount.trim().toLowerCase() : null;
+  if (parsed.account !== undefined && !ETH_ADDR_RE.test(String(parsed.account).trim())) {
+    throw new Error("備份檔所屬帳號格式無效（非有效 EVM 位址），已拒絕還原。");
+  }
+  if (normExpected) {
+    if (!parsed.account || parsed.account.trim().toLowerCase() !== normExpected) {
+      throw new Error("備份檔缺少有效帳號標記或與目前連線錢包帳號不符，已拒絕還原。");
+    }
   }
 
   const salt = base64ToBytes(parsed.saltB64);
@@ -177,11 +189,22 @@ export async function importEncryptedSaltVault(
     throw new Error("Decrypted vault content is invalid.");
   }
 
-  if (normExpected) {
-    for (const k of Object.keys(decoded)) {
-      const entryAccount = extractAccountFromFleetKey(k);
-      if (entryAccount && entryAccount !== normExpected) {
-        throw new Error("備份檔內含其他錢包帳號之艦隊金鑰，與目前連線帳號不符，已拒絕還原。");
+  for (const [k, rec] of Object.entries(decoded)) {
+    const innerRecAccount = rec && typeof rec.account === "string" ? rec.account.trim() : undefined;
+    if (innerRecAccount !== undefined && !ETH_ADDR_RE.test(innerRecAccount)) {
+      throw new Error("備份檔內含無效帳號格式（非有效 EVM 位址），已拒絕還原。");
+    }
+    const keyAccount = extractAccountFromFleetKey(k);
+    if (normExpected) {
+      const resolvedInnerAccount = innerRecAccount ? innerRecAccount.toLowerCase() : keyAccount;
+      if (!resolvedInnerAccount || !ETH_ADDR_RE.test(resolvedInnerAccount) || resolvedInnerAccount !== normExpected) {
+        throw new Error("備份檔內含缺失、無效或跨帳號之艦隊金鑰，與目前連線帳號不符，已拒絕還原。");
+      }
+      if (keyAccount && keyAccount !== normExpected) {
+        throw new Error("備份檔鍵名所屬帳號與目前連線帳號不符，已拒絕還原。");
+      }
+      if (innerRecAccount && innerRecAccount.toLowerCase() !== normExpected) {
+        throw new Error("備份檔內層帳號與目前連線帳號不符，已拒絕還原。");
       }
     }
   }

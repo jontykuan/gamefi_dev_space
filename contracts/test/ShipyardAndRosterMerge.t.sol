@@ -287,6 +287,9 @@ contract ShipyardAndRosterMergeTest is Test {
         roster.splitShipFromFleet(fSrc, 1, fDst);
         vm.stopPrank();
 
+        vm.prank(alice);
+        docking.undock(fSingle);
+        vm.warp(block.timestamp + 25 hours);
         // Test cargo-capacity split guard on a clean 2-ship fleet (2x Shield = 3,200 cap)
         uint256 fClean = fsm.createFleet(alice, 0, keccak256("clean_split"));
         fuel.mint(alice, 300e18);

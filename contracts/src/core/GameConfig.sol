@@ -49,7 +49,14 @@ contract GameConfig is Ownable {
     RateEpoch[] private _halfLifeBlocksEpochs;
     RateEpoch[] private _mainPoolRegenBpsEpochs;
     RateEpoch[] private _veinRegenBpsEpochs;
+    RateEpoch[] private _mainPoolCapRegenEpochs;
     uint256 public constant MAX_EPOCHS = 64;
+
+    // S-28d: Folded base accumulators so pruning oldest epochs never confiscates historical pending
+    mapping(uint8 => uint64) private _prunedStart;
+    mapping(uint8 => uint64) private _prunedUntil;
+    mapping(uint8 => uint256) private _prunedIntegral;
+    mapping(uint8 => uint256) private _prunedMaxVal;
 
     event GameConfigUpdated(address indexed updater);
 
@@ -84,6 +91,7 @@ contract GameConfig is Ownable {
         _halfLifeBlocksEpochs.push(RateEpoch({effectiveAt: nowTs, value: _config.halfLifeBlocks}));
         _mainPoolRegenBpsEpochs.push(RateEpoch({effectiveAt: nowTs, value: mainPoolRegenBps}));
         _veinRegenBpsEpochs.push(RateEpoch({effectiveAt: uint64(block.number), value: veinRegenBps}));
+        _mainPoolCapRegenEpochs.push(RateEpoch({effectiveAt: nowTs, value: (mainPoolTotalCapacity / 1e18) * mainPoolRegenBps}));
     }
 
     function getConfig() external view returns (Config memory) {
@@ -117,13 +125,13 @@ contract GameConfig is Ownable {
         }
         uint64 nowTs = uint64(block.timestamp);
         if (next.extractorBaseRatePerHour != _config.extractorBaseRatePerHour) {
-            _pushEpoch(_extractorRateEpochs, nowTs, next.extractorBaseRatePerHour);
+            _pushEpoch(1, _extractorRateEpochs, nowTs, next.extractorBaseRatePerHour);
         }
         if (next.derelictIdleDays != _config.derelictIdleDays) {
-            _pushEpoch(_derelictIdleDaysEpochs, nowTs, next.derelictIdleDays);
+            _pushEpoch(2, _derelictIdleDaysEpochs, nowTs, next.derelictIdleDays);
         }
         if (next.halfLifeBlocks != _config.halfLifeBlocks) {
-            _pushEpoch(_halfLifeBlocksEpochs, nowTs, next.halfLifeBlocks);
+            _pushEpoch(3, _halfLifeBlocksEpochs, nowTs, next.halfLifeBlocks);
         }
         _config = next;
         emit GameConfigUpdated(msg.sender);
@@ -173,10 +181,13 @@ contract GameConfig is Ownable {
         }
         uint64 nowTs = uint64(block.timestamp);
         if (baseRatePerHour != mainPoolBaseRatePerHour) {
-            _pushEpoch(_mainPoolRateEpochs, nowTs, baseRatePerHour);
+            _pushEpoch(0, _mainPoolRateEpochs, nowTs, baseRatePerHour);
         }
         if (regenBps != mainPoolRegenBps) {
-            _pushEpoch(_mainPoolRegenBpsEpochs, nowTs, regenBps);
+            _pushEpoch(4, _mainPoolRegenBpsEpochs, nowTs, regenBps);
+        }
+        if (totalCapacity != mainPoolTotalCapacity || regenBps != mainPoolRegenBps) {
+            _pushEpoch(6, _mainPoolCapRegenEpochs, nowTs, (totalCapacity / 1e18) * regenBps);
         }
         mainPoolBaseRatePerHour = baseRatePerHour;
         mainPoolTotalCapacity = totalCapacity;
@@ -191,15 +202,15 @@ contract GameConfig is Ownable {
     }
 
     function setMaxRosterSize(uint256 nextMax) external onlyOwner {
-        require(nextMax > 0 && nextMax <= 16, "invalid max roster size");
+        _validateBounds(nextMax > 0 && nextMax <= 16);
         maxRosterSize = nextMax;
         emit GameConfigUpdated(msg.sender);
     }
 
     function setVeinRegenBps(uint256 nextBps) external onlyOwner {
-        require(nextBps <= 10_000, "invalid bps");
+        _validateBounds(nextBps <= 10_000);
         if (nextBps != veinRegenBps) {
-            _pushEpoch(_veinRegenBpsEpochs, uint64(block.number), nextBps);
+            _pushEpoch(5, _veinRegenBpsEpochs, uint64(block.number), nextBps);
         }
         veinRegenBps = nextBps;
         emit GameConfigUpdated(msg.sender);
@@ -222,7 +233,7 @@ contract GameConfig is Ownable {
 
     /// @notice S-16: Admin market base tax change requires a 24h timelock before applyMarketBaseTaxBps().
     function setMarketBaseTaxBps(uint256 nextBps) external onlyOwner {
-        require(nextBps <= 10_000, "invalid bps");
+        _validateBounds(nextBps <= 10_000);
         uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
         pendingMarketBaseTaxBps = nextBps;
         pendingMarketBaseTaxEffectiveAt = effectiveAt;
@@ -242,7 +253,7 @@ contract GameConfig is Ownable {
 
     /// @notice S-16: Admin main-planet trade tax change requires a 24h timelock before applyMainPlanetTradeTaxBps().
     function setMainPlanetTradeTaxBps(uint256 nextBps) external onlyOwner {
-        require(nextBps <= 10_000, "invalid bps");
+        _validateBounds(nextBps <= 10_000);
         uint64 effectiveAt = uint64(block.timestamp) + ADMIN_TAX_TIMELOCK;
         pendingMainPlanetTradeTaxBps = nextBps;
         pendingMainPlanetTradeTaxEffectiveAt = effectiveAt;
@@ -271,38 +282,47 @@ contract GameConfig is Ownable {
 
     /// @notice S-26a: Non-retroactive derelict idle threshold for a fleet idle since `idleSince`.
     ///         Lowering `derelictIdleDays` never retroactively marks already-idle fleets derelict.
+    function _validateBounds(bool ok) internal pure {
+        if (!ok) revert InvalidConfigBounds();
+    }
+
     function effectiveDerelictIdleSeconds(uint64 idleSince) external view returns (uint256) {
-        uint256 atStart = _epochValueAt(_derelictIdleDaysEpochs, idleSince, _config.derelictIdleDays);
+        uint256 atStart = _epochValueAt(2, _derelictIdleDaysEpochs, idleSince, _config.derelictIdleDays);
         uint256 cur = _config.derelictIdleDays;
         uint256 effDays = atStart > cur ? atStart : cur;
         return effDays * 1 days;
     }
 
-    /// @notice S-26a: Piecewise integral of `mainPoolBaseRatePerHour * seconds` over `[fromTs, toTs]`.
+    /// @notice S-26a/S-28d: Piecewise integral of `mainPoolBaseRatePerHour * seconds` over `[fromTs, toTs]` (pruning-safe).
     function integrateMainPoolBaseRate(uint64 fromTs, uint64 toTs) external view returns (uint256) {
-        return _integrateEpochs(_mainPoolRateEpochs, fromTs, toTs, mainPoolBaseRatePerHour);
+        return _integrateEpochs(0, _mainPoolRateEpochs, fromTs, toTs, mainPoolBaseRatePerHour);
     }
 
-    /// @notice S-26a: Piecewise integral of `extractorBaseRatePerHour * seconds` over `[fromTs, toTs]`.
+    /// @notice S-26a/S-28d: Piecewise integral of `extractorBaseRatePerHour * seconds` over `[fromTs, toTs]` (pruning-safe).
     function integrateExtractorBaseRate(uint64 fromTs, uint64 toTs) external view returns (uint256) {
-        return _integrateEpochs(_extractorRateEpochs, fromTs, toTs, _config.extractorBaseRatePerHour);
+        return _integrateEpochs(1, _extractorRateEpochs, fromTs, toTs, _config.extractorBaseRatePerHour);
     }
 
-    /// @notice S-27c: Non-retroactive half-life blocks for an accrual starting at `fromTs`.
+    /// @notice S-27c/S-28d: Non-retroactive half-life blocks for an accrual starting at `fromTs` (pruning-safe).
     function effectiveHalfLifeBlocks(uint64 fromTs) external view returns (uint256) {
-        uint256 atStart = _epochValueAt(_halfLifeBlocksEpochs, fromTs, _config.halfLifeBlocks);
+        uint256 atStart = _epochValueAt(3, _halfLifeBlocksEpochs, fromTs, _config.halfLifeBlocks);
         uint256 cur = _config.halfLifeBlocks;
         return atStart > cur ? atStart : cur;
     }
 
-    /// @notice S-27c: Piecewise integral of `mainPoolRegenBps * seconds` over `[fromTs, toTs]`.
+    /// @notice S-27c/S-28d: Piecewise integral of `mainPoolRegenBps * seconds` over `[fromTs, toTs]` (pruning-safe).
     function integrateMainPoolRegenBps(uint64 fromTs, uint64 toTs) external view returns (uint256) {
-        return _integrateEpochs(_mainPoolRegenBpsEpochs, fromTs, toTs, mainPoolRegenBps);
+        return _integrateEpochs(4, _mainPoolRegenBpsEpochs, fromTs, toTs, mainPoolRegenBps);
     }
 
-    /// @notice S-27c: Piecewise integral of `veinRegenBps * blocks` over `[fromBlock, toBlock]`.
+    /// @notice S-27c/S-28d: Piecewise integral of `veinRegenBps * blocks` over `[fromBlock, toBlock]` (pruning-safe).
     function integrateVeinRegenBps(uint64 fromBlock, uint64 toBlock) external view returns (uint256) {
-        return _integrateEpochs(_veinRegenBpsEpochs, fromBlock, toBlock, veinRegenBps);
+        return _integrateEpochs(5, _veinRegenBpsEpochs, fromBlock, toBlock, veinRegenBps);
+    }
+
+    /// @notice S-28d: Piecewise integral of `(mainPoolTotalCapacity / 1e18) * mainPoolRegenBps * seconds` over `[fromTs, toTs]`.
+    function integrateMainPoolCapRegen(uint64 fromTs, uint64 toTs) external view returns (uint256) {
+        return _integrateEpochs(6, _mainPoolCapRegenEpochs, fromTs, toTs, (mainPoolTotalCapacity / 1e18) * mainPoolRegenBps);
     }
 
     function epochCount(uint8 which) external view returns (uint256) {
@@ -311,14 +331,27 @@ contract GameConfig is Ownable {
         if (which == 2) return _derelictIdleDaysEpochs.length;
         if (which == 3) return _halfLifeBlocksEpochs.length;
         if (which == 4) return _mainPoolRegenBpsEpochs.length;
-        return _veinRegenBpsEpochs.length;
+        if (which == 5) return _veinRegenBpsEpochs.length;
+        return _mainPoolCapRegenEpochs.length;
     }
 
-    function _pushEpoch(RateEpoch[] storage epochs, uint64 ts, uint256 val) internal {
+    function _pushEpoch(uint8 which, RateEpoch[] storage epochs, uint64 ts, uint256 val) internal {
         uint256 len = epochs.length;
         if (len > 0 && epochs[len - 1].effectiveAt == ts) {
             epochs[len - 1].value = val;
         } else if (len >= MAX_EPOCHS) {
+            RateEpoch memory dropped = epochs[0];
+            uint64 nextEff = epochs[1].effectiveAt;
+            if (_prunedStart[which] == 0) {
+                _prunedStart[which] = dropped.effectiveAt;
+            }
+            if (nextEff > dropped.effectiveAt) {
+                _prunedIntegral[which] += uint256(nextEff - dropped.effectiveAt) * dropped.value;
+            }
+            _prunedUntil[which] = nextEff;
+            if (dropped.value > _prunedMaxVal[which]) {
+                _prunedMaxVal[which] = dropped.value;
+            }
             for (uint256 i = 0; i < len - 1; ++i) {
                 epochs[i] = epochs[i + 1];
             }
@@ -328,9 +361,13 @@ contract GameConfig is Ownable {
         }
     }
 
-    function _epochValueAt(RateEpoch[] storage epochs, uint64 ts, uint256 fallbackVal) internal view returns (uint256) {
+    function _epochValueAt(uint8 which, RateEpoch[] storage epochs, uint64 ts, uint256 fallbackVal) internal view returns (uint256) {
         uint256 len = epochs.length;
         if (len == 0) return fallbackVal;
+        if (_prunedUntil[which] > 0 && ts < _prunedUntil[which]) {
+            uint256 pMax = _prunedMaxVal[which];
+            return pMax > epochs[0].value ? pMax : epochs[0].value;
+        }
         uint256 val = epochs[0].value;
         for (uint256 i = 0; i < len; ++i) {
             if (epochs[i].effectiveAt <= ts) {
@@ -342,7 +379,7 @@ contract GameConfig is Ownable {
         return val;
     }
 
-    function _integrateEpochs(RateEpoch[] storage epochs, uint64 fromTs, uint64 toTs, uint256 fallbackVal)
+    function _integrateEpochs(uint8 which, RateEpoch[] storage epochs, uint64 fromTs, uint64 toTs, uint256 fallbackVal)
         internal
         view
         returns (uint256 total)
@@ -350,11 +387,27 @@ contract GameConfig is Ownable {
         if (toTs <= fromTs) return 0;
         uint256 len = epochs.length;
         if (len == 0) return uint256(toTs - fromTs) * fallbackVal;
+
         uint64 cursor = fromTs;
+        uint64 pUntil = _prunedUntil[which];
+        if (pUntil > 0 && cursor < pUntil) {
+            uint64 pStart = _prunedStart[which];
+            uint64 segEnd = toTs < pUntil ? toTs : pUntil;
+            uint256 pSpan = pUntil > pStart ? uint256(pUntil - pStart) : 1;
+            if (cursor <= pStart && segEnd == pUntil) {
+                total += _prunedIntegral[which];
+            } else {
+                uint256 avgRate = _prunedIntegral[which] / pSpan;
+                total += uint256(segEnd - cursor) * avgRate;
+            }
+            cursor = segEnd;
+            if (cursor >= toTs) return total;
+        }
+
         uint256 curVal = epochs[0].value;
         for (uint256 i = 0; i < len; ++i) {
             uint64 eff = epochs[i].effectiveAt;
-            if (eff <= fromTs) {
+            if (eff <= cursor) {
                 curVal = epochs[i].value;
                 continue;
             }

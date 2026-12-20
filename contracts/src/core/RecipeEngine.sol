@@ -19,6 +19,10 @@ import {FacilityRegistry} from "../world/FacilityRegistry.sol";
 ///           REC-08 (Radar Module, consuming Superconducting Cluster ID 7 + Baryon Core ID 5) requires an
 ///           outer planet (`planetId != mainPlanetId`) with `Infra >= Lv.2`.
 ///         - Crafting directly into `fleetCargo` atomically enforces hull weight capacity and 16-slot limit.
+interface IFleetStateCraftGuard {
+    function requireActiveAndNotLocked(uint256 fleetId) external view;
+}
+
 contract RecipeEngine is Ownable {
     uint16 public constant REC_AXIS_X = 1;
     uint16 public constant REC_AXIS_Y = 2;
@@ -201,6 +205,7 @@ contract RecipeEngine is Ownable {
         Recipe storage r = _recipes[recipeId];
         if (!r.exists) revert RecipeNotRegistered(recipeId);
 
+        IFleetStateCraftGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (info.owner != msg.sender) revert UnauthorizedFleetOwner(fleetId);
 

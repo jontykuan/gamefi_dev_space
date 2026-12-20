@@ -29,3 +29,34 @@ export const MoveInputSchema = z.object({
 export function toOffsetCoord(signedCoord: number): bigint {
   return BigInt(signedCoord) + OFFSET_2_31;
 }
+
+export const FleetCoordSnapshotSchema = z.object({
+  fleetId: z.union([z.string(), z.number()]).optional(),
+  x: z.union([z.string(), z.number()]).transform(String),
+  y: z.union([z.string(), z.number()]).transform(String),
+  z: z.union([z.string(), z.number()]).transform(String),
+  salt: z.union([z.string(), z.number()]).transform(String).refine((s) => s.trim().length > 0, "salt required"),
+  account: z.string().regex(/^0x[a-fA-F0-9]{40}$/).optional(),
+});
+
+export const CliDaemonExportSchema = z.object({
+  schema: z.literal("aether-cli-daemon-v1"),
+  exportedAtIso: z.string().min(1),
+  chainId: z.number().int().positive(),
+  rpcUrls: z.array(z.string().url()).min(1),
+  playerAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+  watchedFleetIds: z.array(z.string().min(1)),
+  encryptedCoordSnapshotB64: z.string().min(1),
+  securityNote: z.string().optional(),
+});
+
+export const CliMultiFleetStateSchema = z.object({
+  fleets: z.record(z.string(), FleetCoordSnapshotSchema).optional(),
+  entries: z.record(z.string(), FleetCoordSnapshotSchema).optional(),
+}).refine((v) => Boolean(v.fleets || v.entries), "Expected fleets or entries map");
+
+export const CliStateFileSchema = z.union([
+  CliDaemonExportSchema,
+  FleetCoordSnapshotSchema,
+  CliMultiFleetStateSchema,
+]);

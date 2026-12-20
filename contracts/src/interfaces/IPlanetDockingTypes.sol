@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 interface IFleetStateLockGuard {
     function requireActiveAndNotLocked(uint256 fleetId) external view;
     function requireNotLockedOrImpounded(uint256 fleetId) external view;
+    function forceClearMothball(uint256 fleetId) external;
 }
 
 interface IPlanetDockingTypes {

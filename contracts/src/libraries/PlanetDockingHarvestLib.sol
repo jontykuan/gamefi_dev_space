@@ -21,6 +21,8 @@ interface ICargoMaxUnits {
 
 library PlanetDockingHarvestLib {
     error FleetNotDerelict(uint256 fleetId);
+    error MainBerthRedockCooldownActive(address owner, uint64 availableAt);
+    error BerthsFullCandidateRequired(uint256 planetId);
     uint256 internal constant DEFAULT_HARVEST_BASE_RATE = 10;
     uint256 internal constant BPS_DENOMINATOR = 10_000;
     uint256 internal constant ACC_PRECISION = 1e18;
@@ -52,6 +54,20 @@ library PlanetDockingHarvestLib {
         uint256 pioneerMiningEfficiencyBps;
     }
 
+    struct EvictedHarvestEscrow {
+        uint16 resourceId;
+        uint256 amount;
+        uint256 lockedOwnerTaxBps;
+        bool isBoundPlanet;
+    }
+
+    struct PrepaidSegment {
+        uint64 startAt;
+        uint64 endAt;
+        uint256 remainingFuel;
+        uint256 remainingBound;
+    }
+
     struct ExtStorage {
         mapping(uint256 => IPlanetDockingTypes.DockedHarvestSession) harvestSessions;
         mapping(address => mapping(uint256 => uint256)) accountPlanetStakedFleet;
@@ -67,6 +83,10 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => uint64) fleetLockedFreeDuration;
         mapping(uint256 => uint8) fleetLockedRollingMode;
         mapping(uint256 => uint64) fleetLockedIdleEvictionAge;
+        mapping(address => uint256) mainPhysicalBerthCount;
+        uint256 maxMainBerthsPerAccount;
+        mapping(uint256 => mapping(uint256 => EvictedHarvestEscrow)) evictedHarvestPending;
+        mapping(uint256 => PrepaidSegment[]) prepaidSegments;
     }
 
     error InvalidRollingDockParams();
@@ -114,6 +134,7 @@ library PlanetDockingHarvestLib {
         uint256 netYield
     );
     event DockedHarvestStopped(uint256 indexed planetId, uint256 indexed fleetId);
+    event EvictedHarvestRetained(uint256 indexed planetId, uint256 indexed fleetId, uint16 resourceId, uint256 retainedAmount);
     event RemoteRecallInitiated(
         uint256 indexed fleetId,
         uint256 indexed originPlanetId,
@@ -373,7 +394,12 @@ library PlanetDockingHarvestLib {
             if (!boundP) {
                 uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, resourceId);
                 if (amount > maxNet) {
-                    if (!clampCargo) s.fleetPendingSaved[fleetId] += (amount - maxNet);
+                    uint256 uncredited = amount - maxNet;
+                    if (!clampCargo) {
+                        s.fleetPendingSaved[fleetId] += uncredited;
+                    } else {
+                        _storeEvictedPending(s, fleetId, hs.planetId, resourceId, uncredited, 0, false);
+                    }
                     amount = maxNet;
                     if (amount == 0) return (0, resourceId);
                 }
@@ -426,7 +452,12 @@ library PlanetDockingHarvestLib {
             uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, resourceId);
             uint256 cappedGross = _capGrossForMaxNet(amount, ownerTaxBps, maxNet);
             if (cappedGross < amount) {
-                if (!clampCargo) s.fleetPendingSaved[fleetId] += (amount - cappedGross);
+                uint256 uncredited = amount - cappedGross;
+                if (!clampCargo) {
+                    s.fleetPendingSaved[fleetId] += uncredited;
+                } else {
+                    _storeEvictedPending(s, fleetId, planetId, resourceId, uncredited, ownerTaxBps, boundP);
+                }
                 amount = cappedGross;
             }
             if (amount == 0) return 0;
@@ -476,6 +507,97 @@ library PlanetDockingHarvestLib {
         bool rollingEnabled;
         uint256 rollingFreeDuration;
         uint256 rollingBaseFeePerHour;
+        address mainPlanetPool;
+    }
+
+    function _storeEvictedPending(
+        ExtStorage storage s,
+        uint256 fleetId,
+        uint256 planetId,
+        uint16 resourceId,
+        uint256 uncredited,
+        uint256 ownerTaxBps,
+        bool boundP
+    ) internal {
+        if (uncredited == 0) return;
+        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
+        e.resourceId = resourceId;
+        e.amount += uncredited;
+        e.lockedOwnerTaxBps = ownerTaxBps;
+        e.isBoundPlanet = boundP;
+        emit EvictedHarvestRetained(planetId, fleetId, resourceId, uncredited);
+    }
+
+    function getEvictedHarvestPending(ExtStorage storage s, uint256 fleetId, uint256 planetId)
+        external
+        view
+        returns (uint256 amount, uint16 resourceId)
+    {
+        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
+        return (e.amount, e.resourceId);
+    }
+
+    function claimEvictedHarvestPending(ExtStorage storage s, Deps memory d, uint256 fleetId, uint256 planetId)
+        external
+        returns (uint256 credited)
+    {
+        if (address(d.planets) == address(0) || address(d.cargoLedger) == address(0)) {
+            revert HarvestModulesNotConfigured();
+        }
+        if (d.fleetState.getFleetInfo(fleetId).owner != msg.sender) revert UnauthorizedFleetOwner();
+        IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
+
+        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
+        uint256 avail = e.amount;
+        if (avail == 0) return 0;
+        uint16 rid = e.resourceId;
+
+        if (address(d.facilityRegistry) != address(0)) {
+            uint256 remVein = d.facilityRegistry.getVeinRemaining(planetId, rid);
+            uint256 claimGross = avail <= remVein ? avail : remVein;
+            if (!e.isBoundPlanet) {
+                uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
+                claimGross = _capGrossForMaxNet(claimGross, e.lockedOwnerTaxBps, maxNet);
+            }
+            e.amount = avail - claimGross;
+            if (claimGross == 0) return 0;
+            credited = _payoutEvictedFacility(d, e, fleetId, planetId, rid, claimGross);
+        } else {
+            uint256 take = avail;
+            if (!e.isBoundPlanet) {
+                uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
+                if (take > maxNet) take = maxNet;
+            }
+            e.amount = avail - take;
+            if (take == 0) return 0;
+            credited = _creditFleetHarvest(d, fleetId, msg.sender, rid, take, e.isBoundPlanet);
+        }
+        d.fleetState.touchAction(fleetId);
+        emit DockedHarvestClaimed(planetId, fleetId, rid, credited);
+    }
+
+    function _payoutEvictedFacility(
+        Deps memory d,
+        EvictedHarvestEscrow storage e,
+        uint256 fleetId,
+        uint256 planetId,
+        uint16 rid,
+        uint256 claimGross
+    ) internal returns (uint256 credited) {
+        uint256 gross = d.facilityRegistry.consumeVeinReserve(planetId, rid, claimGross);
+        (uint256 sysTax, uint256 ownerTax, uint256 netYield) = _splitHarvestTaxes(gross, e.lockedOwnerTaxBps);
+        if (ownerTax > 0) {
+            address pOwner = d.planets.ownerOf(planetId);
+            if (e.isBoundPlanet) {
+                d.cargoLedger.creditBound(pOwner, rid, ownerTax);
+            } else if (address(d.resourceTokens) != address(0)) {
+                d.resourceTokens.mint(pOwner, uint256(rid), ownerTax);
+            }
+        }
+        if (netYield > 0) {
+            credited = _creditFleetHarvest(d, fleetId, msg.sender, rid, netYield, e.isBoundPlanet);
+        }
+        emit OuterStakingYieldSettled(planetId, fleetId, rid, gross, sysTax, ownerTax, credited);
     }
 
     function clearHarvestSession(ExtStorage storage s, Deps memory d, uint256 fleetId) public {
@@ -551,8 +673,8 @@ library PlanetDockingHarvestLib {
         if (curShips < ships) {
             delta = (delta * curShips) / ships;
         }
-        uint256 raw = s.fleetPendingSaved[fleetId] + delta;
-        return (raw * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
+        uint256 effDelta = (delta * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
+        return s.fleetPendingSaved[fleetId] + effDelta;
     }
 
     function _settleFleetHarvestAmount(ExtStorage storage s, Deps memory d, uint256 fleetId, uint256 planetId)
@@ -577,9 +699,10 @@ library PlanetDockingHarvestLib {
         } else {
             s.fleetRewardDebt[fleetId] = accumulated;
         }
-        uint256 raw = s.fleetPendingSaved[fleetId] + delta;
+        uint256 saved = s.fleetPendingSaved[fleetId];
         s.fleetPendingSaved[fleetId] = 0;
-        amount = (raw * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
+        uint256 effDelta = (delta * getFleetHarvestEfficiencyBps(d, fleetId)) / BPS_DENOMINATOR;
+        amount = saved + effDelta;
     }
 
     function _updatePlanetPool(ExtStorage storage s, Deps memory d, uint256 planetId) internal {

@@ -715,6 +715,8 @@ contract Shipyard is Ownable {
         ShipListing storage l = shipListings[listingId];
         if (!l.active) revert ListingNotActive(listingId);
 
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(l.sellerFleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(buyerFleetId);
         IFleetState.FleetInfo memory sellerInfo = fleetState.getFleetInfo(l.sellerFleetId);
         if (sellerInfo.owner != l.seller) revert NotListingSeller(listingId);
         if (sellerInfo.dockedPlanetId != l.planetId) {

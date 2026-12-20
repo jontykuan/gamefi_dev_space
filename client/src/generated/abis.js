@@ -7047,6 +7047,19 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "redeemTowImpoundZone",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "releaseFromTowImpoundZone",
     "inputs": [
       {
@@ -7401,6 +7414,19 @@ export const CARGO_LEDGER_ABI = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "towImpoundReleaseFee",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -8129,6 +8155,31 @@ export const CARGO_LEDGER_ABI = [
     "anonymous": false
   },
   {
+    "type": "event",
+    "name": "TowImpoundZoneReleased",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "owner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "feePaid",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
     "type": "error",
     "name": "BoundAssetForbiddenForAction",
     "inputs": [
@@ -8258,6 +8309,17 @@ export const CARGO_LEDGER_ABI = [
         "name": "currentState",
         "type": "uint8",
         "internalType": "enum IFleetState.FleetState"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "FleetNotInTowImpoundZone",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ]
   },
@@ -12469,6 +12531,30 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "claimEvictedHarvestPending",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "credited",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "claimOwnerPriorityYield",
     "inputs": [
       {
@@ -12539,6 +12625,25 @@ export const PLANET_DOCKING_ABI = [
       }
     ],
     "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "detachGraduatedVirtualBerth",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "detached",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
     "stateMutability": "nonpayable"
   },
   {
@@ -12926,6 +13031,35 @@ export const PLANET_DOCKING_ABI = [
             "internalType": "uint256"
           }
         ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getEvictedHarvestPending",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "resourceId",
+        "type": "uint16",
+        "internalType": "uint16"
       }
     ],
     "stateMutability": "view"
@@ -13379,6 +13513,19 @@ export const PLANET_DOCKING_ABI = [
         "internalType": "uint256"
       }
     ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "maxMainBerthsPerAccount",
+    "inputs": [],
     "outputs": [
       {
         "name": "",
@@ -13868,6 +14015,19 @@ export const PLANET_DOCKING_ABI = [
         "name": "maxMiners",
         "type": "uint8",
         "internalType": "uint8"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setMaxMainBerthsPerAccount",
+    "inputs": [
+      {
+        "name": "cap",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [],
@@ -15189,6 +15349,17 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "error",
+    "name": "InvalidMainBerthAccountCap",
+    "inputs": [
+      {
+        "name": "cap",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "InvalidOwnerMiningTaxBps",
     "inputs": [
       {
@@ -16342,6 +16513,19 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "function",
+    "name": "recordAccountFirstSeen",
+    "inputs": [
+      {
+        "name": "player",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "regenBasePerActiveMinerPerHour",
     "inputs": [],
     "outputs": [
@@ -16359,6 +16543,44 @@ export const MAIN_PLANET_POOL_ABI = [
     "inputs": [],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "sessionLockedMaxAgeSeconds",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "sessionLockedMinRateBps",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -17535,6 +17757,19 @@ export const FLEET_STATE_MACHINE_ABI = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "forceClearMothball",
+    "inputs": [
+      {
+        "name": "fleetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",

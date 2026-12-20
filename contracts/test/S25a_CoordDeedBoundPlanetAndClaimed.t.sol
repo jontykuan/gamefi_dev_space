@@ -65,19 +65,13 @@ contract S25a_CoordDeedBoundPlanetAndClaimedTest is Test {
         vm.expectRevert(Exploration.InvalidCoordHash.selector);
         exploration.exploreChunk(fAlice, keccak256("fake_player_coord"));
 
-        // Passing bytes32(0) succeeds and derives deterministic on-chain chunk hash
-        (bytes32 chunk1,) = exploration.exploreChunk(fAlice, bytes32(0));
-        bytes32 expectedHash1 = exploration.deriveExploreCoordHash(fsm.spawnCoordHash(), fAlice, 0);
-        assertEq(chunk1, exploration.computeChunkIdFromHash(expectedHash1));
-        assertEq(exploration.fleetExploreNonce(fAlice), 1);
+        // S-28a: bytes32(0) reverts InvalidCoordHash; passing exact Poseidon2(0,0,0,0) spawnCoordHash succeeds uniformly
+        vm.expectRevert(Exploration.InvalidCoordHash.selector);
+        exploration.exploreChunk(fAlice, bytes32(0));
 
-        // Second player at Silent Harbor gets a distinct chunkId (no collision)
-        vm.stopPrank();
-        vm.startPrank(bob);
-        pioneer.claimStarterPack();
-        (, uint256 fBob) = pioneer.mintPioneerShip(0, bytes32(0));
-        (bytes32 chunkBob,) = exploration.exploreChunk(fBob, bytes32(0));
-        assertTrue(chunkBob != chunk1);
+        bytes32 spawnHash = fsm.spawnCoordHash();
+        (bytes32 chunk1,) = exploration.exploreChunk(fAlice, spawnHash);
+        assertEq(chunk1, exploration.computeChunkIdFromHash(spawnHash));
         vm.stopPrank();
     }
 
@@ -180,7 +174,7 @@ contract S25a_CoordDeedBoundPlanetAndClaimedTest is Test {
         assertEq(claimedBeforeSpend, mainPool.accountTotalClaimed(alice));
 
         // Spend bound FUEL via exploration -> cumulativeClaimed MUST NOT decrease
-        exploration.exploreChunk(fAlice, bytes32(0));
+        exploration.exploreChunk(fAlice, fsm.spawnCoordHash());
         assertEq(mainPool.cumulativeClaimed(alice), claimedBeforeSpend);
         vm.stopPrank();
     }

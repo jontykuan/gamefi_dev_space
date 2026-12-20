@@ -39,6 +39,7 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         docking.setFuelToken(address(fuel));
         docking.setCargoLedger(address(ledger));
 
+        planets.mintPlanet(planetOwner, 1, 1, 50_000, 1); // dummy Silent Harbor #1
         planetId = planets.mintPlanet(planetOwner, 1, 1, 50_000, 1);
     }
 

@@ -192,6 +192,11 @@ contract PioneerShipNFT is ERC721, Ownable {
             cargoLedger.setFleetHullModel(fleetId, PIONEER_HULL_MODEL_ID);
         }
 
+        if (mainPlanetPool != address(0)) {
+            (bool okFirst,) = mainPlanetPool.call(abi.encodeWithSignature("recordAccountFirstSeen(address)", msg.sender));
+            okFirst;
+        }
+
         emit PioneerShipMinted(msg.sender, tokenId, fleetId, effSectorId, effCoordHash);
     }
 

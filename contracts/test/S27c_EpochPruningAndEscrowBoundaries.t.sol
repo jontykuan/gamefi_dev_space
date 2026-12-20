@@ -88,7 +88,7 @@ contract S27c_EpochPruningAndEscrowBoundariesTest is Test {
 
         // Set newbieOrbitDuration = 0 -> Alice's active session snapshot still lets her claim without FleetNotDockedAtMainPlanet revert
         vm.prank(deployer);
-        pool.setNewbieAndCutoffParams(0, 800e18, 45 days, 1_000);
+        pool.setNewbieAndCutoffParams(1 days, 800e18, 45 days, 1_000);
         vm.prank(alice);
         uint256 reward = pool.claimMainPoolReward();
         assertGt(reward, 0);

@@ -190,6 +190,7 @@ contract CargoLedger is ICargoLedger, Ownable {
         if (amount == 0) revert ZeroAmount();
         IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
         if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
         if (planetId == 0 || info.dockedPlanetId != planetId) {
             revert OutOfPlanetCommRadius(fleetId, planetId);
         }
@@ -258,6 +259,25 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     function releaseFromTowImpoundZone(uint256 fleetId) external onlyAuthorized {
         isTowImpoundZone[fleetId] = false;
+    }
+
+    uint256 public towImpoundReleaseFee = 25e18;
+    error FleetNotInTowImpoundZone(uint256 fleetId);
+    event TowImpoundZoneReleased(uint256 indexed fleetId, address indexed owner, uint256 feePaid);
+
+    /// @notice S-28b: Player self-pay redemption entry to exit tow impound zone (bound-first FUEL).
+    function redeemTowImpoundZone(uint256 fleetId) external {
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (msg.sender != info.owner) revert UnauthorizedLedgerCaller(msg.sender);
+        if (!isTowImpoundZone[fleetId]) revert FleetNotInTowImpoundZone(fleetId);
+        IFleetStateMutatorGuard(address(fleetState)).requireActiveAndNotLocked(fleetId);
+        uint256 fee = towImpoundReleaseFee;
+        if (fee > 0) {
+            _consumeAssetBoundFirst(msg.sender, ASSET_FUEL, fee);
+        }
+        isTowImpoundZone[fleetId] = false;
+        fleetState.touchAction(fleetId);
+        emit TowImpoundZoneReleased(fleetId, msg.sender, fee);
     }
 
     /// @notice Free rescue option: voluntarily reveals plaintext coordinates & exposes sector for rescue.
