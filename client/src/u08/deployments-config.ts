@@ -68,6 +68,8 @@ export interface NetworkDeployment {
   chainId: number;
   name: string;
   rpc: string;
+  fromBlock?: number;
+  coreAddressAnchors?: Record<string, `0x${string}`>;
   contracts: DeploymentContracts;
 }
 
@@ -151,6 +153,24 @@ export function validateDeploymentConfig(
       errors.push(`偵測到重複合約地址：${key} 與 ${prevKey} 共用 ${normAddr}`);
     } else {
       seenAddrToKey.set(normAddr, key);
+    }
+  }
+  if (dep.fromBlock !== undefined) {
+    const fb = Number(dep.fromBlock);
+    if (!Number.isInteger(fb) || fb < 1) {
+      errors.push(`無效的部署起始區塊 fromBlock=${String(dep.fromBlock)}（必須為正整數）`);
+    }
+  }
+  if (dep.coreAddressAnchors && typeof dep.coreAddressAnchors === "object") {
+    for (const [k, anchorAddr] of Object.entries(dep.coreAddressAnchors)) {
+      if (!isValidNonZeroAddress(anchorAddr)) {
+        errors.push(`核心地址錨點無效：${k}=${String(anchorAddr)}`);
+        continue;
+      }
+      const curAddr = contracts[k];
+      if (isValidNonZeroAddress(curAddr) && String(curAddr).toLowerCase() !== String(anchorAddr).toLowerCase()) {
+        errors.push(`核心地址錨點不符：${k} 目前為 ${String(curAddr)}，預期錨點為 ${String(anchorAddr)}`);
+      }
     }
   }
   if (errors.length > 0) {

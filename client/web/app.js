@@ -360,8 +360,8 @@ function resetAccountSession(nextAccount = null) {
   if (typeof cachedMothballState !== "undefined") {
     cachedMothballState = { fleetId: "", isFleetOwner: true, isMothballed: false, remainingLockSec: 0, isLockedOrInTransit: false };
   }
-  if (typeof txContextByHash !== "undefined" && txContextByHash?.clear) txContextByHash.clear();
-  if (typeof inFlightActions !== "undefined" && inFlightActions?.clear) inFlightActions.clear();
+  // U-24 Invariant #2: NEVER clear inFlightActions or txContextByHash on account switch!
+  // Both are scoped by (chainId, account, actionKey) / txHash so active in-flight txs remain protected across A->B->A switches.
   try {
     for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
       const k = window.sessionStorage.key(i);
@@ -1111,10 +1111,62 @@ const TX_LOCK_STALE_MS = 180_000;
 const TX_LOCK_TAB_ID = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
 const MAX_PENDING_RELOAD_NOTICES = 5;
 const inFlightActions = new Set();
+const memoryTxLocks = new Map();
 const actionButtonRegistry = new Map();
-const activeTxContextsByAction = new Map();
 const txContextByHash = new Map();
 const txTargetByHash = new Map();
+
+function inFlightScopeKey(actionKey, account = activeAccount, chainId = activeChainId) {
+  return `${txLockScopeChainId(chainId)}:${txLockScopeAccount(account)}:${actionKey}`;
+}
+
+function hasInFlightAction(actionKey, account = activeAccount, chainId = activeChainId) {
+  return inFlightActions.has(inFlightScopeKey(actionKey, account, chainId)) || inFlightActions.has(actionKey);
+}
+
+function hasAnyInFlightForScope(account = activeAccount, chainId = activeChainId) {
+  if (inFlightActions.size === 0) return false;
+  const prefix = `${txLockScopeChainId(chainId)}:${txLockScopeAccount(account)}:`;
+  for (const k of inFlightActions) {
+    if (String(k).startsWith(prefix) || !String(k).includes(":")) return true;
+  }
+  return false;
+}
+
+function countInFlightForScope(account = activeAccount, chainId = activeChainId) {
+  const prefix = `${txLockScopeChainId(chainId)}:${txLockScopeAccount(account)}:`;
+  let n = 0;
+  for (const k of inFlightActions) {
+    if (String(k).startsWith(prefix) || !String(k).includes(":")) n++;
+  }
+  return n;
+}
+
+function addInFlightAction(actionKey, account = activeAccount, chainId = activeChainId) {
+  inFlightActions.add(inFlightScopeKey(actionKey, account, chainId));
+}
+
+function deleteInFlightAction(actionKey, account = activeAccount, chainId = activeChainId) {
+  inFlightActions.delete(inFlightScopeKey(actionKey, account, chainId));
+  inFlightActions.delete(actionKey);
+}
+
+function listAllTxLockKeys() {
+  const keySet = new Set();
+  for (const k of memoryTxLocks.keys()) {
+    if (k && k.startsWith(TX_LOCK_PREFIX)) keySet.add(k);
+  }
+  let storageError = null;
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(TX_LOCK_PREFIX)) keySet.add(k);
+    }
+  } catch (err) {
+    storageError = err;
+  }
+  return { keys: Array.from(keySet), storageError };
+}
 
 function updateForceUnlockButtonVisibility() {
   const btn = el("btnForceUnlockTx");
@@ -1128,20 +1180,16 @@ function updateForceUnlockButtonVisibility() {
   let hasLock = false;
   const acc = txLockScopeAccount(activeAccount);
   const cid = Number(activeChainId || activeDeployment?.chainId || 0);
-  try {
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      const meta = parseTxLockStorageKey(k || "");
-      if (!meta) continue;
-      if (!meta.account || meta.account !== acc) continue;
-      if (meta.chainId && cid && meta.chainId !== cid) continue;
-      if (readTxLock(meta.actionKey, acc, cid)) {
-        hasLock = true;
-        break;
-      }
+  const { keys } = listAllTxLockKeys();
+  for (const k of keys) {
+    const meta = parseTxLockStorageKey(k || "");
+    if (!meta) continue;
+    if (!meta.account || meta.account !== acc) continue;
+    if (meta.chainId && cid && meta.chainId !== cid) continue;
+    if (readTxLock(meta.actionKey, acc, cid)) {
+      hasLock = true;
+      break;
     }
-  } catch {
-    hasLock = false;
   }
   if (btn) btn.style.display = hasLock ? "inline-flex" : "none";
   if (btnReconcile) btnReconcile.style.display = hasLock ? "inline-flex" : "none";
@@ -1152,19 +1200,15 @@ async function manualReconcileUnlockPendingTxLocks() {
     playerLog("connLog", "尚未連接錢包，無法執行手動對帳解鎖。");
     return { unlocked: 0, rpcFailed: 0, stillPending: 0 };
   }
-  if (inFlightActions.size > 0) {
-    playerLog("connLog", `目前仍有 ${inFlightActions.size} 筆交易正在錢包簽章或廣播中，禁止對帳解除執行中的鎖定。`);
-    return { unlocked: 0, rpcFailed: 0, stillPending: inFlightActions.size };
+  const activeInFlightCount = countInFlightForScope(activeAccount, activeChainId);
+  if (activeInFlightCount > 0) {
+    playerLog("connLog", `目前仍有 ${activeInFlightCount} 筆交易正在錢包簽章或廣播中，禁止對帳解除執行中的鎖定。`);
+    return { unlocked: 0, rpcFailed: 0, stillPending: activeInFlightCount };
   }
   const acc = txLockScopeAccount(activeAccount);
   const cid = Number(activeChainId || activeDeployment?.chainId || 0);
-  const keys = [];
-  try {
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
-    }
-  } catch {
+  const { keys, storageError } = listAllTxLockKeys();
+  if (storageError && keys.length === 0) {
     playerLog("connLog", "無法讀取瀏覽器本機儲存（localStorage 異常），維持鎖定狀態（fail-closed）。");
     return { unlocked: 0, rpcFailed: 1, stillPending: 0 };
   }
@@ -1178,11 +1222,11 @@ async function manualReconcileUnlockPendingTxLocks() {
     const meta = parseTxLockStorageKey(k);
     if (!meta || !meta.account || meta.account !== acc) continue;
     if (meta.chainId && cid && meta.chainId !== cid) continue;
-    if (inFlightActions.has(meta.actionKey)) continue;
+    if (hasInFlightAction(meta.actionKey, acc, cid)) continue;
     const lock = readTxLock(meta.actionKey, meta.account, meta.chainId || cid);
     if (!lock) continue;
 
-    if (!lock.txHash) {
+    if (!lock.txHash && !lock.broadcastUnknown) {
       const res = await tryResolvePendingTxLock(lock);
       if (res.resolved) {
         syncButtonLockFromCrossTab(meta.actionKey, false);
@@ -1198,12 +1242,14 @@ async function manualReconcileUnlockPendingTxLocks() {
     let txObj = null;
     let chainNonce = null;
     try {
-      receipt = window.ethereum
-        ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [lock.txHash] })
-        : await rpc("eth_getTransactionReceipt", [lock.txHash]);
-      txObj = window.ethereum
-        ? await window.ethereum.request({ method: "eth_getTransactionByHash", params: [lock.txHash] })
-        : await rpc("eth_getTransactionByHash", [lock.txHash]);
+      if (lock.txHash) {
+        receipt = window.ethereum
+          ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [lock.txHash] })
+          : await rpc("eth_getTransactionReceipt", [lock.txHash]);
+        txObj = window.ethereum
+          ? await window.ethereum.request({ method: "eth_getTransactionByHash", params: [lock.txHash] })
+          : await rpc("eth_getTransactionByHash", [lock.txHash]);
+      }
       const nonceHex = window.ethereum
         ? await window.ethereum.request({ method: "eth_getTransactionCount", params: [lock.account || activeAccount, "latest"] })
         : await rpc("eth_getTransactionCount", [lock.account || activeAccount, "latest"]);
@@ -1212,7 +1258,8 @@ async function manualReconcileUnlockPendingTxLocks() {
       }
     } catch {
       rpcFailed++;
-      messages.push(`交易 ${lock.txHash.slice(0, 10)}... 無法連線 RPC 完成對帳，維持鎖定（fail-closed）。`);
+      const label = lock.txHash ? `交易 ${lock.txHash.slice(0, 10)}...` : `操作 ${meta.actionKey}（廣播結果未知）`;
+      messages.push(`${label} 無法連線 RPC 完成對帳，維持鎖定（fail-closed）。`);
       continue;
     }
 
@@ -1237,20 +1284,21 @@ async function manualReconcileUnlockPendingTxLocks() {
       let confirmed = true;
       if (typeof window !== "undefined" && typeof window.confirm === "function") {
         const c1 = window.confirm(`手動對帳結果：${reasonText}。確定要解鎖操作 ${meta.actionKey} 嗎？（第 1/2 次確認）`);
-        const c2 = c1 ? window.confirm(`再次確認（第 2/2 次確認）：您已確認交易 ${lock.txHash.slice(0, 10)}... 不再待確認，立即解鎖？`) : false;
+        const c2 = c1 ? window.confirm(`再次確認（第 2/2 次確認）：您已確認操作 ${meta.actionKey} 不再待確認，立即解鎖？`) : false;
         confirmed = Boolean(c1 && c2);
       }
       if (confirmed) {
         clearTxLock(lock.actionKey, "failed", lock.account || activeAccount, lock.chainId || cid, lock.ownerToken || null);
         syncButtonLockFromCrossTab(meta.actionKey, false);
         unlocked++;
-        messages.push(`交易 ${lock.txHash.slice(0, 10)}... ${isReplaced ? "已確認被較新交易取代" : "已確認逾時未入鏈"}，經雙重確認已解鎖。`);
+        messages.push(`操作 ${meta.actionKey} ${isReplaced ? "已確認被較新交易取代" : "已確認逾時未入鏈"}，經雙重確認已解鎖。`);
       } else {
         stillPending++;
       }
     } else {
       stillPending++;
-      messages.push(`交易 ${lock.txHash.slice(0, 10)}... 仍在鏈上待確認（未滿 10 分鐘或 nonce 尚未推進），維持鎖定。`);
+      const label = lock.txHash ? `交易 ${lock.txHash.slice(0, 10)}...` : `操作 ${meta.actionKey}（廣播結果未知）`;
+      messages.push(`${label} 仍在鏈上待確認（未滿 10 分鐘或 nonce 尚未推進），維持鎖定。`);
     }
   }
 
@@ -1265,9 +1313,10 @@ function forceUnlockAllPendingTxLocks() {
     playerLog("connLog", "尚未連接錢包，禁止解除其他帳號的交易鎖定。");
     return false;
   }
-  // U-21a Invariant #2: Never clear active in-flight Promises!
-  if (inFlightActions.size > 0) {
-    playerLog("connLog", `目前仍有 ${inFlightActions.size} 筆交易正在錢包簽章或廣播中，禁止強制解除執行中的鎖定。`);
+  // U-21a / U-24 Invariant #2: Never clear active in-flight Promises!
+  const activeInFlightCount = countInFlightForScope(activeAccount, activeChainId);
+  if (activeInFlightCount > 0) {
+    playerLog("connLog", `目前仍有 ${activeInFlightCount} 筆交易正在錢包簽章或廣播中，禁止強制解除執行中的鎖定。`);
     return false;
   }
   if (typeof window !== "undefined" && typeof window.confirm === "function") {
@@ -1281,17 +1330,13 @@ function forceUnlockAllPendingTxLocks() {
   const cid = Number(activeChainId || activeDeployment?.chainId || 0);
   let cleared = 0;
   if (typeof window !== "undefined") {
-    const keys = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
-    }
+    const { keys } = listAllTxLockKeys();
     for (const k of keys) {
       const meta = parseTxLockStorageKey(k);
       if (!meta) continue;
       if (!meta.account || meta.account !== acc) continue;
       if (!meta.chainId || (cid && meta.chainId !== cid)) continue;
-      if (inFlightActions.has(meta.actionKey)) continue;
+      if (hasInFlightAction(meta.actionKey, meta.account, meta.chainId)) continue;
       const existing = readTxLock(meta.actionKey, meta.account, meta.chainId);
       if (!existing) continue;
       const lockFreshTs = Math.max(Number(existing.updatedAt || 0), Number(existing.timestamp || 0));
@@ -1305,7 +1350,7 @@ function forceUnlockAllPendingTxLocks() {
     }
   }
   for (const [actionKey, btn] of actionButtonRegistry.entries()) {
-    if (btn && !inFlightActions.has(actionKey)) btn.disabled = false;
+    if (btn && !hasInFlightAction(actionKey, activeAccount, activeChainId)) btn.disabled = false;
   }
   updateForceUnlockButtonVisibility();
   playerLog("connLog", cleared > 0 ? `已透過雙重確認手動解除 ${cleared} 筆卡住的交易鎖定。` : "目前沒有可解除的交易鎖定。");
@@ -1352,37 +1397,54 @@ function stopTxLockPoller() {
   }
 }
 
+function filterValidPendingLock(parsed, account, chainId) {
+  if (!parsed || typeof parsed !== "object") return null;
+  const targetAcc = account ? String(account).toLowerCase() : (activeAccount ? String(activeAccount).toLowerCase() : null);
+  if (parsed.account && targetAcc && parsed.account.toLowerCase() !== targetAcc) {
+    return null;
+  }
+  const targetChain = Number(chainId || activeChainId || 0);
+  if (parsed.chainId && targetChain && Number(parsed.chainId) !== targetChain) {
+    return null;
+  }
+  if (parsed.status === "confirmed" || parsed.status === "failed") {
+    return null;
+  }
+  return parsed;
+}
+
 function readTxLock(actionKey, account = activeAccount, chainId = activeChainId, options = null) {
+  const scopedKey = txLockStorageKey(actionKey, account, chainId);
+  const memCandidate = filterValidPendingLock(memoryTxLocks.get(scopedKey) || null, account, chainId);
   let raw = null;
   try {
-    const scopedKey = txLockStorageKey(actionKey, account, chainId);
     raw = window.localStorage.getItem(scopedKey);
   } catch (storageErr) {
+    playerLog("connLog", "讀取瀏覽器本機儲存（localStorage 異常）失敗，已改用記憶體交易鎖並維持阻擋保護（fail-closed）。");
     if (options?.failClosed) {
       const err = new Error("無法讀取瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
       err.isTxLockStorageError = true;
       err.cause = storageErr;
       throw err;
     }
-    return null;
+    return memCandidate;
   }
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed.account && activeAccount && parsed.account.toLowerCase() !== activeAccount.toLowerCase()) {
-      return null;
+  let lsCandidate = null;
+  if (raw) {
+    try {
+      lsCandidate = filterValidPendingLock(JSON.parse(raw), account, chainId);
+    } catch {
+      lsCandidate = null;
     }
-    const targetChain = Number(chainId || activeChainId || 0);
-    if (parsed.chainId && targetChain && Number(parsed.chainId) !== targetChain) {
-      return null;
-    }
-    if (parsed.status === "confirmed" || parsed.status === "failed") {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
   }
+  if (memCandidate && lsCandidate) {
+    const memVer = Number(memCandidate.lockVersion || 0);
+    const lsVer = Number(lsCandidate.lockVersion || 0);
+    if (memVer > lsVer) return memCandidate;
+    if (lsVer > memVer) return lsCandidate;
+    return Number(memCandidate.updatedAt || 0) >= Number(lsCandidate.updatedAt || 0) ? memCandidate : lsCandidate;
+  }
+  return lsCandidate || memCandidate || null;
 }
 
 function writeTxLock(record, options = null) {
@@ -1391,22 +1453,30 @@ function writeTxLock(record, options = null) {
   if (!scopedAcc) return false;
   const storageKeyStr = txLockStorageKey(record.actionKey, scopedAcc, scopedChain);
   let rawExisting = null;
+  let storageReadFailed = null;
   try {
     rawExisting = window.localStorage.getItem(storageKeyStr);
   } catch (storageErr) {
-    if (options?.failClosed) {
-      const err = new Error("無法存取瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
-      err.isTxLockStorageError = true;
-      err.cause = storageErr;
-      throw err;
-    }
-    return false;
+    storageReadFailed = storageErr;
   }
-  let existing = null;
+  let lsExisting = null;
   if (rawExisting) {
     try {
-      existing = JSON.parse(rawExisting);
+      lsExisting = JSON.parse(rawExisting);
     } catch {}
+  }
+  const memExisting = memoryTxLocks.get(storageKeyStr) || null;
+  let existing = lsExisting;
+  if (memExisting && (!existing || Number(memExisting.lockVersion || 0) >= Number(existing.lockVersion || 0))) {
+    existing = memExisting;
+  }
+  if (storageReadFailed && options?.failClosed) {
+    // U-24 P0 #4: Preserve existing memory lock & explicitly report storage error (fail-closed)
+    playerLog("connLog", "無法存取瀏覽器本機儲存（localStorage 異常），已保留記憶體交易鎖定並阻擋新交易。");
+    const err = new Error("無法存取瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
+    err.isTxLockStorageError = true;
+    err.cause = storageReadFailed;
+    throw err;
   }
   // U-23a Invariant #2: Re-read existing lock before every write and enforce monotonic lockVersion & timestamp guard
   if (existing && existing.status === "pending") {
@@ -1449,20 +1519,37 @@ function writeTxLock(record, options = null) {
     status: record.status === "confirmed" || record.status === "failed" ? record.status : "pending",
   };
   delete scoped.expectedLockVersion;
+  // U-24 P0 #4: ALWAYS persist in memoryTxLocks first so a localStorage write failure NEVER drops the lock!
+  if (scoped.status === "pending") {
+    memoryTxLocks.set(storageKeyStr, scoped);
+  } else {
+    memoryTxLocks.delete(storageKeyStr);
+  }
+  record.lockVersion = nextVersion;
   try {
     window.localStorage.setItem(storageKeyStr, JSON.stringify(scoped));
   } catch (storageErr) {
+    playerLog("connLog", "瀏覽器本機儲存（localStorage 異常）寫入失敗，已改由記憶體保留交易鎖定並報錯（fail-closed），請勿重新整理。");
+    updateForceUnlockButtonVisibility();
+    if (scoped.status === "pending" && (scoped.txHash || scoped.broadcastUnknown)) {
+      startTxLockPoller();
+    }
     if (options?.failClosed) {
-      const err = new Error("無法寫入交易鎖定至瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
+      // Remove tentative pre-broadcast memory lock ONLY if caller has not broadcast anything yet (no txHash & not broadcastUnknown)
+      if (!scoped.txHash && !scoped.broadcastUnknown && !existing) {
+        memoryTxLocks.delete(storageKeyStr);
+      } else if (existing) {
+        memoryTxLocks.set(storageKeyStr, existing);
+      }
+      const err = new Error("無法寫入交易鎖定至瀏覽器本機儲存（localStorage 異常），已保留既有記憶體鎖定並阻擋本次操作。");
       err.isTxLockStorageError = true;
       err.cause = storageErr;
       throw err;
     }
-    return false;
+    return true;
   }
-  record.lockVersion = nextVersion;
   txLockChannel?.postMessage({ type: "lock", record: scoped });
-  if (scoped.status === "pending" && scoped.txHash) {
+  if (scoped.status === "pending" && (scoped.txHash || scoped.broadcastUnknown)) {
     startTxLockPoller();
   }
   updateForceUnlockButtonVisibility();
@@ -1480,6 +1567,7 @@ function clearTxLock(
   try {
     const acc = txLockScopeAccount(account);
     const cid = Number(chainId || activeChainId || activeDeployment?.chainId || 0);
+    const scopedKey = txLockStorageKey(actionKey, acc, cid);
     const existing = readTxLock(actionKey, acc, cid);
     if (expectedOwnerToken && existing && existing.ownerToken && existing.ownerToken !== expectedOwnerToken) {
       debugLog("tx-lock-clear-owner-mismatch", { actionKey, expectedOwnerToken, actualOwnerToken: existing.ownerToken });
@@ -1489,7 +1577,10 @@ function clearTxLock(
       debugLog("tx-lock-clear-tab-mismatch", { actionKey, expectedTabId: options.requireTabId, actualTabId: existing.tabId });
       return false;
     }
-    window.localStorage.removeItem(txLockStorageKey(actionKey, acc, cid));
+    memoryTxLocks.delete(scopedKey);
+    try {
+      window.localStorage.removeItem(scopedKey);
+    } catch {}
     txLockChannel?.postMessage({
       type: "unlock",
       actionKey,
@@ -1515,11 +1606,7 @@ function startTxLockPoller() {
     const snapAccount = txLockScopeAccount(activeAccount);
     const snapChainId = Number(activeChainId || activeDeployment?.chainId || 0);
     try {
-      const keys = [];
-      for (let i = window.localStorage.length - 1; i >= 0; i--) {
-        const k = window.localStorage.key(i);
-        if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
-      }
+      const { keys } = listAllTxLockKeys();
       let pendingRemaining = 0;
       for (const k of keys) {
         if (boundGen !== txLockPollerGen) return;
@@ -1607,11 +1694,7 @@ async function reconcilePendingTxLocksOnLoad() {
   const snapAccount = txLockScopeAccount(activeAccount);
   const snapChainId = Number(activeChainId || activeDeployment?.chainId || 0);
   try {
-    const keys = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
-    }
+    const { keys } = listAllTxLockKeys();
     let resolvedAnyCount = 0;
     let stillPendingCount = 0;
     const notices = [];
@@ -1697,9 +1780,7 @@ async function tryResolvePendingTxLock(lock) {
     if (!receiptRpcOk) {
       return { resolved: false, outcome: "rpc_unavailable" };
     }
-    // U-22a Invariant #2: Removed 9s jitter automatic 'replaced' / 'dropped' unlock.
-    // Unlock ONLY on (a) confirmed receipt for lock.txHash above, (b) positive on-chain verification
-    // of a confirmed different tx at the same nonce (lock.replacementTxHash), or (c) double-confirmed force-unlock.
+    // U-22a Invariant #2: Unlock ONLY on confirmed receipt, positive replacement tx verification, or double-confirmed manual reconcile/force-unlock.
     if (lock.replacementTxHash && lock.replacementTxHash.toLowerCase() !== lock.txHash.toLowerCase() && typeof lock.nonce === "number") {
       try {
         const replReceipt = window.ethereum
@@ -1723,9 +1804,13 @@ async function tryResolvePendingTxLock(lock) {
     }
     return { resolved: false, outcome: "pending" };
   }
+  // U-24 P0 #1: Broadcast outcome unknown (no txHash) MUST NEVER auto-expire on stale timer!
+  if (lock.broadcastUnknown) {
+    return { resolved: false, outcome: "broadcast_unknown" };
+  }
   // Pre-broadcast lock without txHash: only expire if owned by this tab (or missing tabId), not inFlight, and past stale threshold
   if (
-    !inFlightActions.has(lock.actionKey) &&
+    !hasInFlightAction(lock.actionKey, lockAccount, lockChainId || curChainId) &&
     (!lock.tabId || lock.tabId === TX_LOCK_TAB_ID) &&
     Date.now() - Number(lock.timestamp || 0) > TX_LOCK_STALE_MS
   ) {
@@ -1757,6 +1842,20 @@ async function estimateGasWithBuffer(from, to, data, fallbackGasHex = "0x186a00"
   return fallbackGasHex;
 }
 
+function isDefinitePreBroadcastError(err) {
+  if (!err) return false;
+  const code = err.code ?? err.cause?.code;
+  if (code === 4001 || code === "ACTION_REJECTED") return true;
+  const msg = String(err.message || err.shortMessage || err || "");
+  if (/user rejected|user denied|rejected the request|denied transaction signature/i.test(msg)) {
+    return true;
+  }
+  if (/execution reverted|insufficient funds|nonce too low|intrinsic gas too low|gas required exceeds allowance/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
 async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   if (!deploymentsConfigValid) {
     throw new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
@@ -1774,26 +1873,65 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   if (!activeAccount) {
     throw new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
   }
-  const nonceBeforeSend = await fetchAccountNonce(activeAccount);
+  const senderAccount = activeAccount;
+  const nonceBeforeSend = await fetchAccountNonce(senderAccount);
   const resolvedGas =
     !gasLimit || gasLimit === "auto"
-      ? await estimateGasWithBuffer(activeAccount, to, data, "0x186a00")
+      ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00")
       : gasLimit;
-  const txHash = window.ethereum
-    ? await window.ethereum.request({
-        method: "eth_sendTransaction",
-        params: [{ from: activeAccount, to, data, gas: resolvedGas, chainId: chainIdHex }],
-      })
-    : await rpc("eth_sendTransaction", [{ from: activeAccount, to, data, gas: resolvedGas, chainId: chainIdHex }]);
+
+  // U-24 P0 #2: Strictly local explicitTxCtx — ZERO global shared-map fallback!
+  const parentCtx = explicitTxCtx || null;
+
+  let txHash;
+  try {
+    txHash = window.ethereum
+      ? await window.ethereum.request({
+          method: "eth_sendTransaction",
+          params: [{ from: senderAccount, to, data, gas: resolvedGas, chainId: chainIdHex }],
+        })
+      : await rpc("eth_sendTransaction", [{ from: senderAccount, to, data, gas: resolvedGas, chainId: chainIdHex }]);
+    if (!txHash || typeof txHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+      throw new Error(`交易廣播回傳無效雜湊（結果未知）：${String(txHash)}`);
+    }
+  } catch (sendErr) {
+    // U-24 P0 #1: If broadcast outcome is ambiguous/unknown (timeout, network error, RPC drop, etc.),
+    // KEEP tx_lock locked with broadcastUnknown=true so duplicate txs cannot be sent!
+    if (!isDefinitePreBroadcastError(sendErr)) {
+      if (sendErr && typeof sendErr === "object") {
+        sendErr.txBroadcastUnknown = true;
+        sendErr.txPendingLocked = true;
+        sendErr.nonce = nonceBeforeSend;
+      }
+      const lockActionKey =
+        parentCtx?.actionKey ||
+        `tx:${String(to || "0x").toLowerCase().slice(0, 10)}:${String(data || "0x").slice(0, 10)}:unknown`;
+      const lockOwnerToken = parentCtx?.ownerToken || `tx-unk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      if (parentCtx) {
+        parentCtx.broadcastUnknown = true;
+        parentCtx.nonce = nonceBeforeSend;
+        parentCtx.account = senderAccount;
+        parentCtx.chainId = targetChainId;
+      }
+      writeTxLock({
+        actionKey: lockActionKey,
+        ownerToken: lockOwnerToken,
+        txHash: null,
+        broadcastUnknown: true,
+        nonce: nonceBeforeSend,
+        account: senderAccount,
+        chainId: targetChainId,
+        timestamp: Date.now(),
+        status: "pending",
+      });
+      startTxLockPoller();
+      playerLog("connLog", "交易廣播結果未知（RPC 逾時或連線中斷），已維持交易鎖定（fail-closed）防止重複送出；請待確認後使用手動對帳解鎖。");
+    }
+    throw sendErr;
+  }
 
   if (txHash && to) {
     txTargetByHash.set(String(txHash).toLowerCase(), String(to).toLowerCase());
-  }
-  // U-18b: Always construct an independent per-tx context at the bottom layer so concurrent
-  // actions never cross-contaminate ctx and real txHash is always persisted in tx_lock.
-  let parentCtx = explicitTxCtx || null;
-  if (!parentCtx && activeTxContextsByAction.size === 1) {
-    parentCtx = activeTxContextsByAction.values().next().value;
   }
   const resolvedActionKey =
     parentCtx?.actionKey ||
@@ -1804,16 +1942,17 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
     ownerToken: resolvedOwnerToken,
     txHash,
     nonce: nonceBeforeSend,
-    account: activeAccount,
+    account: senderAccount,
     chainId: targetChainId,
     timedOut: false,
     confirmedOnChain: false,
+    broadcastUnknown: false,
     parentCtx,
   };
   if (parentCtx) {
     parentCtx.txHash = txHash;
     parentCtx.nonce = nonceBeforeSend;
-    parentCtx.account = activeAccount;
+    parentCtx.account = senderAccount;
     parentCtx.chainId = targetChainId;
     parentCtx.txCtx = txBound;
     if (!Array.isArray(parentCtx.txHashes)) parentCtx.txHashes = [];
@@ -1825,7 +1964,7 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
     ownerToken: txBound.ownerToken,
     txHash,
     nonce: nonceBeforeSend,
-    account: activeAccount,
+    account: senderAccount,
     chainId: targetChainId,
     timestamp: Date.now(),
     status: "pending",
@@ -1849,7 +1988,7 @@ function abiEventTopic(abi, eventName) {
 }
 
 async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
-  const targetCtx = txContextByHash.get(txHash);
+  const targetCtx = options.txCtx || txContextByHash.get(txHash);
   const markPendingAndStartPoller = (err) => {
     if (targetCtx) {
       targetCtx.timedOut = true;
@@ -1961,64 +2100,75 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
   throw err;
 }
 
-async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null) {
+async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAccount = activeAccount, scopeChainId = activeChainId, prevDisabledOverride = undefined) {
   if (!activeDeployment || !deploymentsConfigValid) {
     const msg = `合約部署設定無效或尚未通過校驗：${deploymentsConfigErrors.join("；") || "請切換至正確網路"}`;
     debugLog("tx-blocked-invalid-deployment", { actionKey, msg });
     throw new Error(msg);
   }
-  const liveCheck = validateDeploymentConfig(activeDeployment, activeChainId || activeDeployment.chainId);
+  const liveCheck = validateDeploymentConfig(activeDeployment, scopeChainId || activeDeployment.chainId);
   if (!liveCheck.ok) {
     deploymentsConfigValid = false;
     deploymentsConfigErrors = liveCheck.errors;
     const msg = `合約部署設定校驗失敗：${liveCheck.errors.join("；")}`;
     throw new Error(msg);
   }
-  inFlightActions.add(actionKey);
+  addInFlightAction(actionKey, scopeAccount, scopeChainId);
   const resolvedOwnerToken = ownerToken || `core-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  // U-24 P0 #2: Strictly local ctx — never stored in any shared/global map by actionKey
   const ctx = {
     actionKey,
     ownerToken: resolvedOwnerToken,
     txHash: null,
     txHashes: [],
     nonce: null,
-    account: activeAccount,
-    chainId: activeChainId,
+    account: scopeAccount,
+    chainId: scopeChainId,
     timedOut: false,
+    broadcastUnknown: false,
     confirmedOnChain: false,
     sendTx: (to, data, gasLimit = "0x186a00") => sendTx(to, data, gasLimit, ctx),
+    waitForReceipt: (txHash, timeoutMs = 45000, options = {}) => waitForReceipt(txHash, timeoutMs, { ...options, txCtx: ctx }),
   };
-  activeTxContextsByAction.set(actionKey, ctx);
   const coreLockRec = {
     actionKey,
     ownerToken: resolvedOwnerToken,
     txHash: null,
     nonce: null,
-    account: activeAccount,
-    chainId: activeChainId,
+    account: scopeAccount,
+    chainId: scopeChainId,
     timestamp: Date.now(),
     status: "pending",
   };
-  const coreLockOk = writeTxLock(coreLockRec, { failClosed: true });
+  let coreLockOk = false;
+  try {
+    coreLockOk = writeTxLock(coreLockRec, { failClosed: true });
+  } catch (storageErr) {
+    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
+    throw storageErr;
+  }
   if (!coreLockOk) {
-    activeTxContextsByAction.delete(actionKey);
-    inFlightActions.delete(actionKey);
+    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
     const msg = "偵測到較新的交易鎖定或本機儲存衝突，為防重複送出已阻擋本次操作。";
     playerLog("connLog", msg);
     throw new Error(msg);
   }
   ctx.lockVersion = coreLockRec.lockVersion;
-  const prevDisabled = btnEl ? btnEl.disabled : false;
+  const prevDisabled = prevDisabledOverride !== undefined ? Boolean(prevDisabledOverride) : (btnEl ? btnEl.disabled : false);
   if (btnEl) btnEl.disabled = true;
   let succeeded = false;
   try {
     const result = await fn(ctx);
-    succeeded = !ctx.timedOut;
+    succeeded = !ctx.timedOut && !ctx.broadcastUnknown;
     return result;
   } catch (err) {
     if (err?.isReceiptTimeout || err?.txPendingLocked) {
       ctx.timedOut = true;
       if (err.txHash && !ctx.txHash) ctx.txHash = err.txHash;
+    }
+    if (err?.txBroadcastUnknown) {
+      ctx.broadcastUnknown = true;
+      if (err.nonce !== undefined && ctx.nonce === null) ctx.nonce = err.nonce;
     }
     if (err?.isOnChainReceipt) {
       ctx.confirmedOnChain = true;
@@ -2029,26 +2179,26 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null) {
     if (Array.isArray(ctx.txHashes)) {
       for (const h of ctx.txHashes) txContextByHash.delete(h);
     }
-    if (activeTxContextsByAction.get(actionKey) === ctx) activeTxContextsByAction.delete(actionKey);
-    inFlightActions.delete(actionKey);
-    // U-18b: If a txHash was broadcast and not confirmed on-chain (e.g. waitForReceipt threw or timed out),
-    // NEVER clear tx_lock directly — keep locked with real txHash and delegate unlock to reconcile poller.
-    const mustKeepLocked = Boolean(ctx.txHash && !succeeded && !ctx.confirmedOnChain);
+    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
+    // U-18b / U-24 P0 #1: If a txHash was broadcast OR broadcast outcome is unknown and not confirmed on-chain,
+    // NEVER clear tx_lock — keep locked (in localStorage AND memoryTxLocks) and delegate unlock to reconcile!
+    const mustKeepLocked = Boolean((ctx.txHash || ctx.broadcastUnknown) && !succeeded && !ctx.confirmedOnChain);
     if (mustKeepLocked) {
       writeTxLock({
         actionKey,
         ownerToken: ctx.ownerToken,
-        txHash: ctx.txHash,
+        txHash: ctx.txHash || null,
+        broadcastUnknown: Boolean(ctx.broadcastUnknown),
         nonce: ctx.nonce,
-        account: ctx.account || activeAccount,
-        chainId: ctx.chainId || activeChainId,
+        account: ctx.account || scopeAccount,
+        chainId: ctx.chainId || scopeChainId,
         timestamp: Date.now(),
         status: "pending",
       });
       startTxLockPoller();
       if (btnEl) btnEl.disabled = true;
     } else {
-      clearTxLock(actionKey, succeeded ? "confirmed" : "failed", ctx.account || activeAccount, ctx.chainId || activeChainId, ctx.ownerToken);
+      clearTxLock(actionKey, succeeded ? "confirmed" : "failed", ctx.account || scopeAccount, ctx.chainId || scopeChainId, ctx.ownerToken);
       const sameContext =
         txLockScopeAccount(ctx.account) === txLockScopeAccount(activeAccount) &&
         Number(ctx.chainId || 0) === Number(activeChainId || 0);
@@ -2062,19 +2212,21 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null) {
 
 async function executeTx(actionKey, btnEl, fn) {
   if (btnEl) actionButtonRegistry.set(actionKey, btnEl);
-  if (inFlightActions.has(actionKey)) {
-    debugLog("tx-reentrancy-blocked", { actionKey });
+  const scopeAccount = activeAccount;
+  const scopeChainId = activeChainId;
+  if (hasInFlightAction(actionKey, scopeAccount, scopeChainId)) {
+    debugLog("tx-reentrancy-blocked", { actionKey, scopeAccount, scopeChainId });
     return null;
   }
-  // U-19b: Acquire BOTH synchronous inFlightActions AND localStorage tx_lock BEFORE the first await
-  inFlightActions.add(actionKey);
+  // U-19b / U-24: Acquire BOTH synchronous scoped inFlightActions AND tx_lock BEFORE the first await
+  addInFlightAction(actionKey, scopeAccount, scopeChainId);
   const preDisabled = btnEl ? btnEl.disabled : false;
   if (btnEl) btnEl.disabled = true;
   let syncExistingLock = null;
   try {
-    syncExistingLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
+    syncExistingLock = readTxLock(actionKey, scopeAccount, scopeChainId, { failClosed: true });
   } catch (storageErr) {
-    inFlightActions.delete(actionKey);
+    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
     if (btnEl) btnEl.disabled = preDisabled;
     playerLog("connLog", storageErr.message || "本機儲存異常，為防重複送出已阻擋操作。");
     throw storageErr;
@@ -2087,30 +2239,30 @@ async function executeTx(actionKey, btnEl, fn) {
         actionKey,
         txHash: null,
         nonce: null,
-        account: activeAccount,
-        chainId: activeChainId,
+        account: scopeAccount,
+        chainId: scopeChainId,
         timestamp: Date.now(),
         status: "pending",
         ownerToken: syncLockToken,
       };
       const wrote = writeTxLock(syncRec, { failClosed: true });
       if (!wrote) {
-        inFlightActions.delete(actionKey);
+        deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
         if (btnEl) btnEl.disabled = preDisabled;
         playerLog("connLog", "偵測到其他分頁已鎖定此操作，已阻擋重複送出。");
         return null;
       }
       // U-23a: Post-write ownerToken re-verification (guards double-broadcast when navigator.locks is unavailable)
-      const verifiedLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
+      const verifiedLock = readTxLock(actionKey, scopeAccount, scopeChainId, { failClosed: true });
       if (!verifiedLock || verifiedLock.ownerToken !== syncLockToken) {
-        inFlightActions.delete(actionKey);
+        deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
         if (btnEl) btnEl.disabled = preDisabled;
         playerLog("connLog", "交易鎖定擁有權驗證失敗（其他分頁搶先寫入），已阻擋重複送出。");
         return null;
       }
       wroteSyncLock = true;
     } catch (storageErr) {
-      inFlightActions.delete(actionKey);
+      deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
       if (btnEl) btnEl.disabled = preDisabled;
       playerLog("connLog", storageErr.message || "本機儲存寫入失敗，為防重複送出已阻擋操作。");
       throw storageErr;
@@ -2120,16 +2272,16 @@ async function executeTx(actionKey, btnEl, fn) {
   let keepDisabledOnExit = false;
   try {
     const useWebLocks = typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function";
-    const webLockName = `aether:tx:${txLockScopeChainId(activeChainId)}:${txLockScopeAccount(activeAccount)}:${actionKey}`;
+    const webLockName = `aether:tx:${txLockScopeChainId(scopeChainId)}:${txLockScopeAccount(scopeAccount)}:${actionKey}`;
     const checkExistingAndRun = async () => {
-      const existingLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
+      const existingLock = readTxLock(actionKey, scopeAccount, scopeChainId, { failClosed: true });
       if (existingLock && (!wroteSyncLock || existingLock.ownerToken !== syncLockToken)) {
         const res = await tryResolvePendingTxLock(existingLock);
         if (!res.resolved) {
           debugLog("tx-cross-tab-locked", { actionKey, existingLock });
           keepDisabledOnExit = true;
           startTxLockPoller();
-          const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : "";
+          const shortHash = existingLock.txHash ? `（${existingLock.txHash.slice(0, 10)}...）` : (existingLock.broadcastUnknown ? "（廣播結果未知）" : "");
           playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
           return null;
         }
@@ -2140,14 +2292,14 @@ async function executeTx(actionKey, btnEl, fn) {
           actionKey,
           txHash: null,
           nonce: null,
-          account: activeAccount,
-          chainId: activeChainId,
+          account: scopeAccount,
+          chainId: scopeChainId,
           timestamp: Date.now(),
           status: "pending",
           ownerToken: syncLockToken,
         };
         const fbWrote = writeTxLock(fallbackRec, { failClosed: true });
-        const fbVerified = fbWrote ? readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true }) : null;
+        const fbVerified = fbWrote ? readTxLock(actionKey, scopeAccount, scopeChainId, { failClosed: true }) : null;
         if (!fbWrote || !fbVerified || fbVerified.ownerToken !== syncLockToken) {
           keepDisabledOnExit = true;
           playerLog("connLog", "跨分頁交易鎖驗證未通過，已阻擋重複廣播。");
@@ -2156,7 +2308,7 @@ async function executeTx(actionKey, btnEl, fn) {
         wroteSyncLock = true;
       }
       handedOffToCore = true;
-      return await runExecuteTxCore(actionKey, btnEl, fn, syncLockToken);
+      return await runExecuteTxCore(actionKey, btnEl, fn, syncLockToken, scopeAccount, scopeChainId, preDisabled);
     };
     if (useWebLocks) {
       return await navigator.locks.request(webLockName, { ifAvailable: true }, async (lock) => {
@@ -2171,11 +2323,11 @@ async function executeTx(actionKey, btnEl, fn) {
     return await checkExistingAndRun();
   } finally {
     if (!handedOffToCore) {
-      inFlightActions.delete(actionKey);
+      deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
       if (wroteSyncLock) {
-        const cur = readTxLock(actionKey);
-        if (cur && cur.ownerToken === syncLockToken && !cur.txHash) {
-          clearTxLock(actionKey, "failed", activeAccount, activeChainId, syncLockToken);
+        const cur = readTxLock(actionKey, scopeAccount, scopeChainId);
+        if (cur && cur.ownerToken === syncLockToken && !cur.txHash && !cur.broadcastUnknown) {
+          clearTxLock(actionKey, "failed", scopeAccount, scopeChainId, syncLockToken);
         }
       }
       if (btnEl && !keepDisabledOnExit) btnEl.disabled = preDisabled;
@@ -2259,7 +2411,7 @@ function safeParseNonNegBigInt(raw, fallback = 0n) {
   }
 }
 
-async function ensureFuelAllowance(fuelAddr, owner, spender, neededWei) {
+async function ensureFuelAllowance(fuelAddr, owner, spender, neededWei, txCtx = null) {
   const allowData = encodeFunctionData({
     abi: FUEL_ABI,
     functionName: "allowance",
@@ -2274,8 +2426,8 @@ async function ensureFuelAllowance(fuelAddr, owner, spender, neededWei) {
     functionName: "approve",
     args: [spender, neededWei],
   });
-  const txHash = await sendTx(fuelAddr, approveData, "0x30d40");
-  const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(FUEL_ABI, "Approval") });
+  const txHash = await sendTx(fuelAddr, approveData, "0x30d40", txCtx);
+  const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(FUEL_ABI, "Approval"), txCtx });
   if (!isReceiptSuccess(receipt)) throw new Error("燃料核准交易失敗，請重試");
   const recheckRaw = await ethCall(fuelAddr, allowData);
   const rechecked = decodeFunctionResult({ abi: FUEL_ABI, functionName: "allowance", data: recheckRaw });
@@ -2875,7 +3027,7 @@ if (el("btnInitiateMove")) {
           proofRes.proofHex,
         ],
       });
-      const txHash = await sendTx(fsmAddr, calldata, "0x2dc6c0", ctx);
+      const txHash = await ctx.sendTx(fsmAddr, calldata, "0x2dc6c0");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") {
         throw new Error("深空移動交易未通過，請檢查燃料、三軸代幣與停泊狀態。");
@@ -3019,7 +3171,7 @@ el("btnProve").onclick = () => executeTx("provePing", el("btnProve"), async (ctx
         args: [pingId, proofRes.proofHex, proofRes.newCoordHash, BigInt(proofRes.dx), BigInt(proofRes.dy), BigInt(proofRes.dz)],
       });
 
-      const txHash = await sendTx(radarAddr, calldata);
+      const txHash = await ctx.sendTx(radarAddr, calldata);
       const receipt = await waitForReceipt(txHash);
       const txBlock = await rpc("eth_getBlockByNumber", [receipt.blockNumber, false]);
       const actualTs = BigInt(txBlock.timestamp);
@@ -3113,7 +3265,7 @@ function renderTransitStatusUi() {
   }
   if (cachedTransitState.ready) {
     if (btn) {
-      btn.disabled = !activeAccount || !deploymentsConfigValid || inFlightActions.has("completeMove");
+      btn.disabled = !activeAccount || !deploymentsConfigValid || hasInFlightAction("completeMove");
       btn.title = "艦隊已抵達目標星區，點擊完成航行結算";
     }
     if (banner) {
@@ -3203,7 +3355,7 @@ export async function syncTransitStateFromChain() {
 }
 
 if (el("btnCompleteMove")) {
-  el("btnCompleteMove").onclick = () => executeTx("completeMove", el("btnCompleteMove"), async () => {
+  el("btnCompleteMove").onclick = () => executeTx("completeMove", el("btnCompleteMove"), async (ctx) => {
     const log = el("proveLog");
     try {
       const fsmAddr = getContract("fsm");
@@ -3221,7 +3373,7 @@ if (el("btnCompleteMove")) {
       }
       const data = encodeFunctionData({ abi: FSM_ABI, functionName: "completeMove", args: [fleetId] });
       playerLog(log, `正在送出艦隊 #${fleetId} 完成航行結算交易...`);
-      const txHash = await sendTx(fsmAddr, data, "0x927c0");
+      const txHash = await ctx.sendTx(fsmAddr, data, "0x927c0");
       await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(FSM_ABI, "FleetTransitCompleted") });
       // U-19a: Sync new coordinates & salt immediately from coordWal (or move inputs) into memory, WAL, and UI fields
       try {
@@ -3530,7 +3682,7 @@ if (el("btnRetryExploreRefundQuery")) {
 }
 
 if (el("btnClaimExpiredExploreRefund")) {
-  el("btnClaimExpiredExploreRefund").onclick = () => executeTx("claimExpiredExploreRefund", el("btnClaimExpiredExploreRefund"), async () => {
+  el("btnClaimExpiredExploreRefund").onclick = () => executeTx("claimExpiredExploreRefund", el("btnClaimExpiredExploreRefund"), async (ctx) => {
     const log = el("exploreLog");
     try {
       const pendingKey = getPendingExploreStorageKey();
@@ -3547,7 +3699,7 @@ if (el("btnClaimExpiredExploreRefund")) {
         args: [chunkId],
       });
       playerLog(log, "正在領取過期探索退款（25 配給 FUEL）...");
-      const txHash = await sendTx(explorationAddr, data, "auto");
+      const txHash = await ctx.sendTx(explorationAddr, data, "auto");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") {
         throw new Error("過期探索退款交易未通過，請確認該探索是否尚未領取過退款。");
@@ -3592,7 +3744,7 @@ if (el("btnClearExpiredExplore")) {
   };
 }
 
-el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async () => {
+el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async (ctx) => {
   const log = el("exploreLog");
   try {
     const explorationAddr = getContract("exploration");
@@ -3678,14 +3830,14 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       }
       const exploreCost = 55n * 10n ** 18n;
       playerLog(log, [formatPlaintextExposureNotice("B"), t("copilot.exploreCheckingAuth")]);
-      await ensureFuelAllowance(fuelAddr, activeAccount, explorationAddr, exploreCost);
+      await ensureFuelAllowance(fuelAddr, activeAccount, explorationAddr, exploreCost, ctx);
 
       const exploreData = encodeFunctionData({
         abi: EXPLORATION_ABI,
         functionName: "exploreChunk",
         args: [fleetId, exploreCoordHash],
       });
-      exploreTxHash = await sendTx(explorationAddr, exploreData, "0x927c0");
+      exploreTxHash = await ctx.sendTx(explorationAddr, exploreData, "0x927c0");
       exploreReceipt = await waitForReceipt(exploreTxHash, 45000, { expectedTopic: abiEventTopic(EXPLORATION_ABI, "ChunkExploreStarted") });
       if (exploreReceipt.status !== "0x1") {
         debugLog("explore-reverted", { txHash: exploreTxHash });
@@ -3783,7 +3935,7 @@ el("btnExplore").onclick = () => executeTx("explore", el("btnExplore"), async ()
       functionName: "finalizeExplore",
       args: [chunkId, beaconProof],
     });
-    const finalizeTxHash = await sendTx(explorationAddr, finalizeData, "0x124f80");
+    const finalizeTxHash = await ctx.sendTx(explorationAddr, finalizeData, "0x124f80");
     const finalizeReceipt = await waitForReceipt(finalizeTxHash);
 
     let spawned = false;
@@ -3920,7 +4072,7 @@ async function checkPlanetInfra() {
 
 el("btnCheckInfra").onclick = checkPlanetInfra;
 
-el("btnUpgradeInfra").onclick = () => executeTx("upgradeInfra", el("btnUpgradeInfra"), async () => {
+el("btnUpgradeInfra").onclick = () => executeTx("upgradeInfra", el("btnUpgradeInfra"), async (ctx) => {
   const log = el("marketLog");
   try {
     const infraAddr = getContract("infra");
@@ -3930,7 +4082,7 @@ el("btnUpgradeInfra").onclick = () => executeTx("upgradeInfra", el("btnUpgradeIn
       functionName: "setInfraLevel",
       args: [planetId, 1],
     });
-    const txHash = await sendTx(infraAddr, data, "0x30d40");
+    const txHash = await ctx.sendTx(infraAddr, data, "0x30d40");
     const receipt = await waitForReceipt(txHash);
     debugLog("upgrade-infra", { planetId: planetId.toString(), txHash, status: receipt.status });
     playerLog(log, t("copilot.infraUpgraded", { planetId: planetId.toString() }));
@@ -3941,7 +4093,7 @@ el("btnUpgradeInfra").onclick = () => executeTx("upgradeInfra", el("btnUpgradeIn
   }
 });
 
-el("btnPlaceOrder").onclick = () => executeTx("placeOrder", el("btnPlaceOrder"), async () => {
+el("btnPlaceOrder").onclick = () => executeTx("placeOrder", el("btnPlaceOrder"), async (ctx) => {
   const log = el("marketLog");
   try {
     const marketAddr = getContract("market");
@@ -4004,7 +4156,7 @@ el("btnPlaceOrder").onclick = () => executeTx("placeOrder", el("btnPlaceOrder"),
       args: [planetId, resourceId, amount, pricePerUnitFuel, expiryBlock],
     });
     if (needTradableFeeWei > 0n) {
-      await ensureFuelAllowance(fuelAddr, activeAccount, marketAddr, needTradableFeeWei);
+      await ensureFuelAllowance(fuelAddr, activeAccount, marketAddr, needTradableFeeWei, ctx);
     }
     // Preflight eth_call simulation before sending tx so bound/missing resources fail cleanly without wasted tx
     try {
@@ -4012,7 +4164,7 @@ el("btnPlaceOrder").onclick = () => executeTx("placeOrder", el("btnPlaceOrder"),
     } catch (simErr) {
       throw new Error(`掛單前置檢查未通過（請確認持有足夠可交易 ERC-1155 物資，不可掛單配給物資）：${translateContractError(simErr)}`);
     }
-    const txHash = await sendTx(marketAddr, data, "0x927c0");
+    const txHash = await ctx.sendTx(marketAddr, data, "0x927c0");
     const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(ORDERBOOK_U08_ABI, "OrderPlaced") });
     debugLog("place-order", { txHash, status: receipt.status, gasUsed: parseInt(receipt.gasUsed, 16) });
     playerLog(log, t("copilot.orderPlaced", {
@@ -4197,12 +4349,12 @@ async function refreshTutorialProgress(options = {}) {
 
 el("btnRefreshTutorial").onclick = () => refreshTutorialProgress({ preserveLog: false });
 
-el("btnClaimStarter").onclick = () => executeTx("claimStarter", el("btnClaimStarter"), async () => {
+el("btnClaimStarter").onclick = () => executeTx("claimStarter", el("btnClaimStarter"), async (ctx) => {
   const log = el("tutorialLog");
   try {
     const pioneerAddr = getContract("pioneer");
     const data = encodeFunctionData({ abi: PIONEER_ABI, functionName: "claimStarterPack" });
-    const txHash = await sendTx(pioneerAddr, data, "0x493e0");
+    const txHash = await ctx.sendTx(pioneerAddr, data, "0x493e0");
     const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(PIONEER_ABI, "StarterPackClaimed") });
     debugLog("claim-starter", { txHash, status: receipt.status });
     await refreshTutorialProgress();
@@ -4226,7 +4378,7 @@ if (el("btnClearWal")) {
   };
 }
 
-el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer"), async () => {
+el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer"), async (ctx) => {
   const log = el("tutorialLog");
   try {
     const pioneerAddr = getContract("pioneer");
@@ -4287,7 +4439,7 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
       functionName: "mintPioneerShip",
       args: [0, ZERO_HASH],
     });
-    const txHash = await sendTx(pioneerAddr, data, "0x927c0");
+    const txHash = await ctx.sendTx(pioneerAddr, data, "0x927c0");
     coordWal.markSubmitted(mintWalEntry.id, txHash, mintWalSession);
     renderWalLog();
     const receipt = await waitForReceipt(txHash, 45000, {
@@ -4334,7 +4486,7 @@ el("btnMintPioneer").onclick = () => executeTx("mintPioneer", el("btnMintPioneer
   }
 });
 
-el("btnEnterStealth").onclick = () => executeTx("enterStealth", el("btnEnterStealth"), async () => {
+el("btnEnterStealth").onclick = () => executeTx("enterStealth", el("btnEnterStealth"), async (ctx) => {
   const log = el("tutorialLog");
   try {
     const radarAddr = getContract("radar");
@@ -4352,7 +4504,7 @@ el("btnEnterStealth").onclick = () => executeTx("enterStealth", el("btnEnterStea
       functionName: "registerStealth",
       args: [sectorId, fleetId],
     });
-    const txHash = await sendTx(radarAddr, data, "0x493e0");
+    const txHash = await ctx.sendTx(radarAddr, data, "0x493e0");
     const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(RADAR_ABI, "StealthRegistered") });
     debugLog("enter-stealth", { txHash, status: receipt.status, fleetId: fleetId.toString() });
     await refreshTutorialProgress();
@@ -4448,13 +4600,22 @@ function extractChainIdFromFleetSecretKey(k) {
   return 0;
 }
 
-function restoreInMemoryFleetSecrets(entries, expectedAccount = activeAccount) {
+function restoreInMemoryFleetSecrets(entries, expectedAccount = activeAccount, outerAccount = undefined) {
   const normExpected =
     expectedAccount && /^0x[0-9a-fA-F]{40}$/.test(String(expectedAccount).trim())
       ? String(expectedAccount).trim().toLowerCase()
       : null;
   if (!normExpected) {
     throw new Error("尚未連線有效錢包帳號，無法還原艦隊金鑰備份。");
+  }
+  if (outerAccount !== undefined) {
+    const normOuter =
+      typeof outerAccount === "string" && /^0x[0-9a-fA-F]{40}$/.test(outerAccount.trim())
+        ? outerAccount.trim().toLowerCase()
+        : null;
+    if (!normOuter || normOuter !== normExpected) {
+      throw new Error("備份檔外層帳號缺失或與目前連線錢包帳號不符，已拒絕還原。");
+    }
   }
 
   // U-23b Invariant #5: Strictly verify EVERY inner record's account === activeAccount (reject mismatch or missing account; NEVER re-bind!)
@@ -4572,6 +4733,9 @@ if (el("btnExportSalt")) {
   el("btnExportSalt").onclick = async () => {
     const log = el("saltVaultLog");
     try {
+      if (!activeAccount || !/^0x[0-9a-fA-F]{40}$/.test(activeAccount)) {
+        throw new Error("未連線有效錢包帳號，禁止匯出任何艦隊金鑰或座標備份。");
+      }
       const pass = el("saltPassphrase").value;
       const entries = collectInMemoryFleetSecrets();
       const count = Object.keys(entries).length;
@@ -4579,7 +4743,7 @@ if (el("btnExportSalt")) {
         log.textContent = "目前本地沒有可匯出的艦隊 salt 資料。";
         return;
       }
-      const backup = await exportEncryptedSaltVault(entries, pass, activeAccount || undefined);
+      const backup = await exportEncryptedSaltVault(entries, pass, activeAccount, { requireAccount: true });
       el("saltBackupJson").value = backup;
       const filename = buildSaltBackupFilename(activeChainId);
       triggerJsonDownload(filename, backup);
@@ -4594,6 +4758,10 @@ if (el("btnExportSalt")) {
 
 if (el("btnCopySalt")) {
   el("btnCopySalt").onclick = async () => {
+    if (!activeAccount || !/^0x[0-9a-fA-F]{40}$/.test(activeAccount)) {
+      el("saltVaultLog").textContent = "未連線有效錢包帳號，禁止複製或匯出任何金鑰備份。";
+      return;
+    }
     const text = el("saltBackupJson")?.value?.trim();
     if (!text) {
       el("saltVaultLog").textContent = "尚未產生備份 JSON，請先點擊「匯出並下載備份檔」。";
@@ -4652,8 +4820,14 @@ if (el("btnImportSalt")) {
       if (!activeAccount || !/^0x[0-9a-fA-F]{40}$/.test(activeAccount)) {
         throw new Error("請先連線錢包帳號後再還原加密備份。");
       }
+      let outerAcc;
+      try {
+        outerAcc = JSON.parse(backup)?.account;
+      } catch {
+        throw new Error("備份 JSON 格式無效，無法驗證外層帳號。");
+      }
       const entries = await importEncryptedSaltVault(backup, pass, activeAccount);
-      const restored = restoreInMemoryFleetSecrets(entries, activeAccount || undefined);
+      const restored = restoreInMemoryFleetSecrets(entries, activeAccount, outerAcc);
       hydrateLocalFleetFields();
       markSaltBackupCompleted(localStorage, restored);
       refreshSaltBackupUi();
@@ -4755,7 +4929,7 @@ if (el("btnSyncGameLens")) {
 }
 
 if (el("btnSettleHover")) {
-  el("btnSettleHover").onclick = () => executeTx("settleHover", el("btnSettleHover"), async () => {
+  el("btnSettleHover").onclick = () => executeTx("settleHover", el("btnSettleHover"), async (ctx) => {
     const log = el("lensYieldLog");
     try {
       const fsmAddr = getContract("fsm");
@@ -4767,7 +4941,7 @@ if (el("btnSettleHover")) {
         functionName: "settleHoverFuel",
         args: [targetFleet],
       });
-      const txHash = await sendTx(fsmAddr, data, "0x493e0");
+      const txHash = await ctx.sendTx(fsmAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("settle-hover", { fleetId: targetFleet.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.hoverSettled", { fleetId: targetFleet.toString() }));
@@ -4781,7 +4955,7 @@ if (el("btnSettleHover")) {
 
 // --- 6. PlanetDeedMarket (S-09d: listDeed / buyDeed / cancelListing / getListing) ---
 if (el("btnListDeed")) {
-  el("btnListDeed").onclick = () => executeTx("listDeed", el("btnListDeed"), async () => {
+  el("btnListDeed").onclick = () => executeTx("listDeed", el("btnListDeed"), async (ctx) => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
@@ -4797,7 +4971,7 @@ if (el("btnListDeed")) {
         functionName: "approve",
         args: [deedMarketAddr, deedTokenId],
       });
-      const appTx = await sendTx(deedNftAddr, approveData, "0x30d40");
+      const appTx = await ctx.sendTx(deedNftAddr, approveData, "0x30d40");
       const appRec = await waitForReceipt(appTx);
       if (appRec.status !== "0x1") throw new Error("星球開發特許狀授權失敗");
 
@@ -4807,7 +4981,7 @@ if (el("btnListDeed")) {
         functionName: "listDeed",
         args: [deedTokenId, priceFuel],
       });
-      const txHash = await sendTx(deedMarketAddr, listData, "0x61a80");
+      const txHash = await ctx.sendTx(deedMarketAddr, listData, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("list-deed", { deedTokenId: deedTokenId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.charterListed", { tokenId: deedTokenId.toString() }));
@@ -4851,7 +5025,7 @@ if (el("btnGetDeedListing")) {
 }
 
 if (el("btnBuyDeed")) {
-  el("btnBuyDeed").onclick = () => executeTx("buyDeed", el("btnBuyDeed"), async () => {
+  el("btnBuyDeed").onclick = () => executeTx("buyDeed", el("btnBuyDeed"), async (ctx) => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
@@ -4874,13 +5048,13 @@ if (el("btnBuyDeed")) {
       }
 
       playerLog(log, t("copilot.deedBuying", { price: formatFuelWei(l.priceFuel), listingId: listingId.toString() }));
-      await ensureFuelAllowance(fuelAddr, activeAccount, deedMarketAddr, l.priceFuel);
+      await ensureFuelAllowance(fuelAddr, activeAccount, deedMarketAddr, l.priceFuel, ctx);
       const buyData = encodeFunctionData({
         abi: DEED_MARKET_ABI,
         functionName: "buyDeed",
         args: [listingId],
       });
-      const txHash = await sendTx(deedMarketAddr, buyData, "0x927c0");
+      const txHash = await ctx.sendTx(deedMarketAddr, buyData, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("buy-deed", { listingId: listingId.toString(), deedTokenId: l.deedTokenId.toString(), txHash, status: receipt.status });
       playerLog(log, [formatPlaintextExposureNotice("H"), t("copilot.charterBought", { tokenId: l.deedTokenId.toString() })]);
@@ -4893,7 +5067,7 @@ if (el("btnBuyDeed")) {
 }
 
 if (el("btnCancelDeed")) {
-  el("btnCancelDeed").onclick = () => executeTx("cancelDeed", el("btnCancelDeed"), async () => {
+  el("btnCancelDeed").onclick = () => executeTx("cancelDeed", el("btnCancelDeed"), async (ctx) => {
     const log = el("deedMarketLog");
     try {
       const deedMarketAddr = getContract("deedMarket");
@@ -4904,7 +5078,7 @@ if (el("btnCancelDeed")) {
         functionName: "cancelListing",
         args: [listingId],
       });
-      const txHash = await sendTx(deedMarketAddr, data, "0x493e0");
+      const txHash = await ctx.sendTx(deedMarketAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("cancel-deed", { listingId: listingId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.charterCanceled", { listingId: listingId.toString() }));
@@ -4917,7 +5091,7 @@ if (el("btnCancelDeed")) {
 
 // --- 7. PaymentEscrow (S-09h: createEscrow / releaseEscrow / refundEscrow / getEscrow) ---
 if (el("btnCreateEscrow")) {
-  el("btnCreateEscrow").onclick = () => executeTx("createEscrow", el("btnCreateEscrow"), async () => {
+  el("btnCreateEscrow").onclick = () => executeTx("createEscrow", el("btnCreateEscrow"), async (ctx) => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
@@ -4937,13 +5111,13 @@ if (el("btnCreateEscrow")) {
       const deadline = latest.timestamp + deadlineOffsetSec;
 
       playerLog(log, t("copilot.escrowCreating", { price: formatFuelWei(amountFuel), planetId: targetPlanetId.toString() }));
-      await ensureFuelAllowance(fuelAddr, activeAccount, escrowAddr, amountFuel);
+      await ensureFuelAllowance(fuelAddr, activeAccount, escrowAddr, amountFuel, ctx);
       const data = encodeFunctionData({
         abi: PAYMENT_ESCROW_ABI,
         functionName: "createEscrow",
         args: [payee, targetPlanetId, amountFuel, deadline],
       });
-      const txHash = await sendTx(escrowAddr, data, "0x61a80");
+      const txHash = await ctx.sendTx(escrowAddr, data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("create-escrow", { targetPlanetId: targetPlanetId.toString(), txHash, status: receipt.status, deadline: deadline.toString() });
       playerLog(log, [formatPlaintextExposureNotice("E"), t("copilot.escrowCreated", { planetId: targetPlanetId.toString() })]);
@@ -4987,7 +5161,7 @@ if (el("btnGetEscrow")) {
 }
 
 if (el("btnReleaseEscrow")) {
-  el("btnReleaseEscrow").onclick = () => executeTx("releaseEscrow", el("btnReleaseEscrow"), async () => {
+  el("btnReleaseEscrow").onclick = () => executeTx("releaseEscrow", el("btnReleaseEscrow"), async (ctx) => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
@@ -4999,7 +5173,7 @@ if (el("btnReleaseEscrow")) {
         functionName: "releaseEscrow",
         args: [escrowId, payeeFleetId],
       });
-      const txHash = await sendTx(escrowAddr, data, "0x493e0");
+      const txHash = await ctx.sendTx(escrowAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("release-escrow", { escrowId: escrowId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.escrowReleased", { escrowId: escrowId.toString() }));
@@ -5011,7 +5185,7 @@ if (el("btnReleaseEscrow")) {
 }
 
 if (el("btnRefundEscrow")) {
-  el("btnRefundEscrow").onclick = () => executeTx("refundEscrow", el("btnRefundEscrow"), async () => {
+  el("btnRefundEscrow").onclick = () => executeTx("refundEscrow", el("btnRefundEscrow"), async (ctx) => {
     const log = el("escrowLog");
     try {
       const escrowAddr = getContract("escrow");
@@ -5022,7 +5196,7 @@ if (el("btnRefundEscrow")) {
         functionName: "refundEscrow",
         args: [escrowId],
       });
-      const txHash = await sendTx(escrowAddr, data, "0x493e0");
+      const txHash = await ctx.sendTx(escrowAddr, data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("refund-escrow", { escrowId: escrowId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.escrowRefunded", { escrowId: escrowId.toString() }));
@@ -5110,8 +5284,8 @@ if (el("btnExportCliDaemon")) {
       if (out) out.textContent = "請先於備份密碼欄位輸入至少 4 字元密碼（禁止使用預設密碼）。";
       return;
     }
-    if (!activeAccount) {
-      if (out) out.textContent = "請先連接錢包後再匯出 CLI 快照（需綁定目前連線帳號）。";
+    if (!activeAccount || !/^0x[0-9a-fA-F]{40}$/.test(activeAccount)) {
+      if (out) out.textContent = "未連線有效錢包帳號，禁止匯出 CLI 快照（需綁定目前連線帳號）。";
       return;
     }
     const normActiveAcc = activeAccount.toLowerCase();
@@ -5479,7 +5653,7 @@ if (el("btnSyncEconomy")) {
 }
 
 if (el("btnDockMainPlanet")) {
-  el("btnDockMainPlanet").onclick = () => executeTx("dockMainPlanet", el("btnDockMainPlanet"), async () => {
+  el("btnDockMainPlanet").onclick = () => executeTx("dockMainPlanet", el("btnDockMainPlanet"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5574,7 +5748,7 @@ if (el("btnDockMainPlanet")) {
         functionName: "dockAtPlanet",
         args: [fleetId, 1n, 24n, parseFuel("10")],
       });
-      const txHash = await sendTx(dockingAddr, data, "auto");
+      const txHash = await ctx.sendTx(dockingAddr, data, "auto");
       const receipt = await waitForReceipt(txHash);
       debugLog("dock-silent-harbor", { fleetId: fleetId.toString(), txHash, status: receipt.status });
       updateBridgeHud({ fleetId: `#${fleetId}`, dockStatus: "停泊寂靜港" });
@@ -5592,14 +5766,14 @@ if (el("btnDockMainPlanet")) {
 }
 
 if (el("btnUndockFleet")) {
-  el("btnUndockFleet").onclick = () => executeTx("undockFleet", el("btnUndockFleet"), async () => {
+  el("btnUndockFleet").onclick = () => executeTx("undockFleet", el("btnUndockFleet"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
       const dockingAddr = getContract("docking");
       const data = encodeFunctionData({ abi: DOCKING_U08_ABI, functionName: "undock", args: [fleetId] });
       playerLog(log, `正在送出艦隊 #${fleetId} 主動離港交易（將結算實停時長並退還未用預繳 FUEL）...`);
-      const txHash = await sendTx(dockingAddr, data, "auto");
+      const txHash = await ctx.sendTx(dockingAddr, data, "auto");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("主動離港交易未通過，請確認艦隊是否已停泊且未被鎖定。");
       updateBridgeHud({ fleetId: `#${fleetId}`, dockStatus: "已離港（深空）" });
@@ -5613,14 +5787,14 @@ if (el("btnUndockFleet")) {
 }
 
 if (el("btnDetachGraduatedBerth")) {
-  el("btnDetachGraduatedBerth").onclick = () => executeTx("detachGraduatedBerth", el("btnDetachGraduatedBerth"), async () => {
+  el("btnDetachGraduatedBerth").onclick = () => executeTx("detachGraduatedBerth", el("btnDetachGraduatedBerth"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
       const dockingAddr = getContract("docking");
       const data = encodeFunctionData({ abi: DOCKING_U08_ABI, functionName: "detachGraduatedVirtualBerth", args: [fleetId] });
       playerLog(log, `正在切離艦隊 #${fleetId} 已畢業之新手虛擬泊位...`);
-      const txHash = await sendTx(dockingAddr, data, "auto");
+      const txHash = await ctx.sendTx(dockingAddr, data, "auto");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("切離虛擬泊位交易未通過，請確認艦隊是否處於已畢業虛擬泊位。");
       updateBridgeHud({ fleetId: `#${fleetId}`, dockStatus: "已切離虛擬泊位" });
@@ -5634,7 +5808,7 @@ if (el("btnDetachGraduatedBerth")) {
 }
 
 if (el("btnStartMainPool")) {
-  el("btnStartMainPool").onclick = () => executeTx("startMainPool", el("btnStartMainPool"), async () => {
+  el("btnStartMainPool").onclick = () => executeTx("startMainPool", el("btnStartMainPool"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5646,7 +5820,7 @@ if (el("btnStartMainPool")) {
         }
       } catch {}
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "startMining", args: [fleetId] });
-      const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
+      const txHash = await ctx.sendTx(getContract("mainPool"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("start-main-pool", { fleetId: fleetId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.mainPoolStarted", { fleetId: fleetId.toString() }));
@@ -5658,7 +5832,7 @@ if (el("btnStartMainPool")) {
 }
 
 if (el("btnClaimMainPool")) {
-  el("btnClaimMainPool").onclick = () => executeTx("claimMainPool", el("btnClaimMainPool"), async () => {
+  el("btnClaimMainPool").onclick = () => executeTx("claimMainPool", el("btnClaimMainPool"), async (ctx) => {
     const log = el("economyLog");
     try {
       const mpAddr = getContract("mainPool");
@@ -5675,7 +5849,7 @@ if (el("btnClaimMainPool")) {
         if (String(preErr?.message || "").includes("靜默狀態")) throw preErr;
       }
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "claimTriSplitReward" });
-      const txHash = await sendTx(mpAddr, data, "0x927c0");
+      const txHash = await ctx.sendTx(mpAddr, data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       let detailLine = "";
       for (const l of receipt.logs || []) {
@@ -5712,7 +5886,7 @@ if (el("btnClaimMainPool")) {
 }
 
 if (el("btnStopMainPool")) {
-  el("btnStopMainPool").onclick = () => executeTx("stopMainPool", el("btnStopMainPool"), async () => {
+  el("btnStopMainPool").onclick = () => executeTx("stopMainPool", el("btnStopMainPool"), async (ctx) => {
     const log = el("economyLog");
     try {
       if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.__AETHER_SKIP_CONFIRM__) {
@@ -5720,7 +5894,7 @@ if (el("btnStopMainPool")) {
         if (!ok) return;
       }
       const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "stopMining" });
-      const txHash = await sendTx(getContract("mainPool"), data, "0x61a80");
+      const txHash = await ctx.sendTx(getContract("mainPool"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("stop-main-pool", { txHash, status: receipt.status });
       playerLog(log, t("copilot.mainPoolStopped"));
@@ -5845,7 +6019,7 @@ if (el("btnMaxRefine")) {
 }
 
 if (el("btnOneClickUnload")) {
-  el("btnOneClickUnload").onclick = () => executeTx("unloadCargo", el("btnOneClickUnload"), async () => {
+  el("btnOneClickUnload").onclick = () => executeTx("unloadCargo", el("btnOneClickUnload"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5856,7 +6030,7 @@ if (el("btnOneClickUnload")) {
         functionName: "unloadCargo",
         args: [fleetId, 1n, resourceId, amount],
       });
-      const txHash = await sendTx(getContract("ledger"), data, "0x61a80");
+      const txHash = await ctx.sendTx(getContract("ledger"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("一鍵卸貨交易未通過，請確認停泊狀態與貨艙餘額。");
       debugLog("unload-cargo", { fleetId: fleetId.toString(), resourceId, amount: amount.toString(), txHash, status: receipt.status });
@@ -5870,7 +6044,7 @@ if (el("btnOneClickUnload")) {
 }
 
 if (el("btnExecuteRefine")) {
-  el("btnExecuteRefine").onclick = () => executeTx("refine", el("btnExecuteRefine"), async () => {
+  el("btnExecuteRefine").onclick = () => executeTx("refine", el("btnExecuteRefine"), async (ctx) => {
     const log = el("economyLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5881,7 +6055,7 @@ if (el("btnExecuteRefine")) {
         functionName: "craft",
         args: [recipeId, fleetId, batch, false],
       });
-      const txHash = await sendTx(getContract("recipeEngine"), data, "0x927c0");
+      const txHash = await ctx.sendTx(getContract("recipeEngine"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("配方精煉交易未通過，請確認停泊狀態與原料餘額。");
       debugLog("craft", { fleetId: fleetId.toString(), recipeId, batch: batch.toString(), txHash, status: receipt.status });
@@ -5895,7 +6069,7 @@ if (el("btnExecuteRefine")) {
 }
 
 if (el("btnStartOuterHarvest")) {
-  el("btnStartOuterHarvest").onclick = () => executeTx("startOuterHarvest", el("btnStartOuterHarvest"), async () => {
+  el("btnStartOuterHarvest").onclick = () => executeTx("startOuterHarvest", el("btnStartOuterHarvest"), async (ctx) => {
     const log = el("outerHarvestLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5905,7 +6079,7 @@ if (el("btnStartOuterHarvest")) {
         functionName: "startDockedHarvest",
         args: [fleetId],
       });
-      const txHash = await sendTx(getContract("docking"), data, "0x61a80");
+      const txHash = await ctx.sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("start-outer-harvest", { fleetId: fleetId.toString(), planetId: planetId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.outerHarvestStarted", { fleetId: fleetId.toString(), planetId: planetId.toString() }));
@@ -5917,7 +6091,7 @@ if (el("btnStartOuterHarvest")) {
 }
 
 if (el("btnClaimOuterHarvest")) {
-  el("btnClaimOuterHarvest").onclick = () => executeTx("claimOuterHarvest", el("btnClaimOuterHarvest"), async () => {
+  el("btnClaimOuterHarvest").onclick = () => executeTx("claimOuterHarvest", el("btnClaimOuterHarvest"), async (ctx) => {
     const log = el("outerHarvestLog");
     try {
       const fleetId = parseStrictPositiveInt(el("econFleetId")?.value, "艦隊編號");
@@ -5927,7 +6101,7 @@ if (el("btnClaimOuterHarvest")) {
         functionName: "claimDockedHarvest",
         args: [fleetId],
       });
-      const txHash = await sendTx(getContract("docking"), data, "0x61a80");
+      const txHash = await ctx.sendTx(getContract("docking"), data, "0x61a80");
       const receipt = await waitForReceipt(txHash);
       debugLog("claim-outer-harvest", { fleetId: fleetId.toString(), planetId: planetId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.outerHarvestClaimed", { planetId: planetId.toString() }));
@@ -6350,7 +6524,7 @@ export function refreshAllActionGuards(overrides = {}) {
       "btnExplore", "btnDockMainPlanet", "btnUndockFleet", "btnDetachGraduatedBerth", "btnStartMainPool", "btnClaimMainPool", "btnStopMainPool",
       "btnSyncEconomy", "btnUnloadCargo", "btnRefineRecipe", "btnSyncFleet",
     ]) {
-      if (el(id) && !inFlightActions.has(id)) el(id).disabled = false;
+      if (el(id) && !hasInFlightAction(id)) el(id).disabled = false;
     }
   }
   const coordsValid = checkMoveCoordInputsBounds();
@@ -6358,7 +6532,7 @@ export function refreshAllActionGuards(overrides = {}) {
     const btn = el(id);
     if (btn) {
       const blockedByBounds = id === "btnInitiateMove" && !coordsValid;
-      btn.disabled = !isConnected || !deploymentsConfigValid || !srsReady || inFlightActions.has(id === "btnInitiateMove" ? "initiateMove" : "prove") || blockedByBounds;
+      btn.disabled = !isConnected || !deploymentsConfigValid || !srsReady || hasInFlightAction(id === "btnInitiateMove" ? "initiateMove" : "prove") || blockedByBounds;
       if (!srsReady) btn.title = "航行證明參數載入完成後即可產生證明";
       else if (blockedByBounds) btn.title = "目標座標超出世界邊界（-10000 ～ 10000）";
       else btn.title = "";
@@ -6371,7 +6545,7 @@ export function refreshAllActionGuards(overrides = {}) {
       el("btnExplore").disabled = true;
       el("btnExplore").title = "請先離港移動至深空座標再執行探索";
       if (el("reasonExplore")) el("reasonExplore").textContent = "請先離港移動至深空座標再執行探索";
-    } else if (isConnected && deploymentsConfigValid && !inFlightActions.has("explore")) {
+    } else if (isConnected && deploymentsConfigValid && !hasInFlightAction("explore")) {
       el("btnExplore").disabled = false;
       el("btnExplore").title = "";
       if (el("reasonExplore")) el("reasonExplore").textContent = "";
@@ -6475,13 +6649,13 @@ export function refreshAllActionGuards(overrides = {}) {
 }
 
 if (el("btnTogglePlanetPublic")) {
-  el("btnTogglePlanetPublic").onclick = () => executeTx("togglePlanetPublic", el("btnTogglePlanetPublic"), async () => {
+  el("btnTogglePlanetPublic").onclick = () => executeTx("togglePlanetPublic", el("btnTogglePlanetPublic"), async (ctx) => {
     const log = el("industryLog");
     try {
       const planetId = parseStrictPositiveInt(el("indPlanetId")?.value, "星球編號");
       const isPublic = el("indTargetPublic").value === "true";
       const data = encodeFunctionData({ abi: INFRA_VIS_U08_ABI, functionName: "setPlanetCoordsPublic", args: [planetId, isPublic] });
-      const txHash = await sendTx(getContract("infra"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("infra"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("toggle-planet-public", { planetId: planetId.toString(), isPublic, txHash, status: receipt.status });
       const lines = [];
@@ -6496,13 +6670,13 @@ if (el("btnTogglePlanetPublic")) {
 }
 
 if (el("btnBuildOrUpgradeShipyard")) {
-  el("btnBuildOrUpgradeShipyard").onclick = () => executeTx("buildOrUpgradeShipyard", el("btnBuildOrUpgradeShipyard"), async () => {
+  el("btnBuildOrUpgradeShipyard").onclick = () => executeTx("buildOrUpgradeShipyard", el("btnBuildOrUpgradeShipyard"), async (ctx) => {
     const log = el("industryLog");
     try {
       const planetId = parseStrictPositiveInt(el("indPlanetId")?.value, "星球編號");
       const tier = Number(parseStrictPositiveInt(el("shipyardTargetTier")?.value, "船廠等級"));
       const data = encodeFunctionData({ abi: SHIPYARD_ABI, functionName: "buildOrUpgradeProShipyard", args: [planetId, tier] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const txHash = await ctx.sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("專業船廠建造或升級交易未通過，請確認星球所有權與材料餘額。");
       debugLog("shipyard-upgrade", { planetId: planetId.toString(), tier, txHash, status: receipt.status });
@@ -6515,13 +6689,13 @@ if (el("btnBuildOrUpgradeShipyard")) {
 }
 
 if (el("btnShipyardBuildShip")) {
-  el("btnShipyardBuildShip").onclick = () => executeTx("shipyardBuildShip", el("btnShipyardBuildShip"), async () => {
+  el("btnShipyardBuildShip").onclick = () => executeTx("shipyardBuildShip", el("btnShipyardBuildShip"), async (ctx) => {
     const log = el("industryLog");
     try {
       const fleetId = parseStrictPositiveInt(el("shipBuildFleetId")?.value || el("fleetId")?.value, "艦隊編號");
       const hullModelId = Number(parseStrictPositiveInt(el("shipHullModelSelect")?.value, "艦體型號"));
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buildShip", args: [fleetId, hullModelId] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x124f80");
+      const txHash = await ctx.sendTx(getContract("shipyard"), data, "0x124f80");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("船廠造船交易未通過，請確認停泊狀態與建造材料餘額。");
       debugLog("shipyard-build", { fleetId: fleetId.toString(), hullModelId, txHash, status: receipt.status });
@@ -6546,14 +6720,14 @@ if (el("shipMarketListingId")) {
 }
 
 if (el("btnDismantleShip")) {
-  el("btnDismantleShip").onclick = () => executeTx("dismantleShip", el("btnDismantleShip"), async () => {
+  el("btnDismantleShip").onclick = () => executeTx("dismantleShip", el("btnDismantleShip"), async (ctx) => {
     const log = el("industryLog");
     try {
       const fleetId = parseStrictPositiveInt(el("dismantleFleetId")?.value, "艦隊編號");
       const shipIndexInput = el("dismantleShipIndex") || el("dismantleUnitId");
       const shipIndex = parseStrictNonNegativeInt(shipIndexInput?.value, "艦船索引");
       const data = encodeFunctionData({ abi: SHIPYARD_ABI, functionName: "dismantleShip", args: [fleetId, shipIndex] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x927c0");
+      const txHash = await ctx.sendTx(getContract("shipyard"), data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       if (receipt.status !== "0x1") throw new Error("拆解船艦交易未通過，請確認艦船索引與停泊狀態。");
       debugLog("dismantle-ship", { fleetId: fleetId.toString(), shipIndex: shipIndex.toString(), txHash, status: receipt.status });
@@ -6567,12 +6741,12 @@ if (el("btnDismantleShip")) {
 }
 
 if (el("btnMothballFleet")) {
-  el("btnMothballFleet").onclick = () => executeTx("mothballFleet", el("btnMothballFleet"), async () => {
+  el("btnMothballFleet").onclick = () => executeTx("mothballFleet", el("btnMothballFleet"), async (ctx) => {
     const log = el("industryLog");
     try {
       const fleetId = parseStrictPositiveInt(el("mothballFleetId")?.value, "艦隊編號");
       const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "mothballFleet", args: [fleetId] });
-      const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("mothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
       await syncMothballGuardFromChain();
@@ -6586,12 +6760,12 @@ if (el("btnMothballFleet")) {
 }
 
 if (el("btnUnmothballFleet")) {
-  el("btnUnmothballFleet").onclick = () => executeTx("unmothballFleet", el("btnUnmothballFleet"), async () => {
+  el("btnUnmothballFleet").onclick = () => executeTx("unmothballFleet", el("btnUnmothballFleet"), async (ctx) => {
     const log = el("industryLog");
     try {
       const fleetId = parseStrictPositiveInt(el("mothballFleetId")?.value, "艦隊編號");
       const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "unmothballFleet", args: [fleetId] });
-      const txHash = await sendTx(getContract("fsm"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("fsm"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("unmothball-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
       await syncMothballGuardFromChain();
@@ -6694,7 +6868,7 @@ if (el("btnOpenAbandonModal")) el("btnOpenAbandonModal").onclick = () => openAba
 if (el("btnOpenResetModal")) el("btnOpenResetModal").onclick = () => openAbandonModal("resetAccount");
 if (el("btnCancelAbandonAction")) el("btnCancelAbandonAction").onclick = closeAbandonModal;
 if (el("btnConfirmAbandonAction")) {
-  el("btnConfirmAbandonAction").onclick = () => executeTx("confirmAbandon", el("btnConfirmAbandonAction"), async () => {
+  el("btnConfirmAbandonAction").onclick = () => executeTx("confirmAbandon", el("btnConfirmAbandonAction"), async (ctx) => {
     const mode = pendingAbandonAction;
     closeAbandonModal();
     const log = el("industryLog");
@@ -6702,7 +6876,7 @@ if (el("btnConfirmAbandonAction")) {
       try {
         const fleetId = parseStrictPositiveInt(el("abandonFleetId")?.value, "艦隊編號");
         const data = encodeFunctionData({ abi: FSM_MOTH_U08_ABI, functionName: "abandonFleet", args: [fleetId] });
-        const txHash = await sendTx(getContract("fsm"), data, "0x927c0");
+        const txHash = await ctx.sendTx(getContract("fsm"), data, "0x927c0");
         const receipt = await waitForReceipt(txHash);
         debugLog("abandon-fleet", { fleetId: fleetId.toString(), txHash, status: receipt.status });
         syncBridgeHudFromChain().catch(() => {});
@@ -6715,7 +6889,7 @@ if (el("btnConfirmAbandonAction")) {
     } else if (mode === "resetAccount") {
       try {
         const data = encodeFunctionData({ abi: MAIN_POOL_U08_ABI, functionName: "abandonAndResetAccount" });
-        const txHash = await sendTx(getContract("mainPool"), data, "0x927c0");
+        const txHash = await ctx.sendTx(getContract("mainPool"), data, "0x927c0");
         const receipt = await waitForReceipt(txHash);
         debugLog("account-reset", { txHash, status: receipt.status });
         syncBridgeHudFromChain().catch(() => {});
@@ -6904,7 +7078,7 @@ if (el("btnRefreshOrderbook")) {
 }
 
 if (el("btnFillOrder")) {
-  el("btnFillOrder").onclick = () => executeTx("fillOrder", el("btnFillOrder"), async () => {
+  el("btnFillOrder").onclick = () => executeTx("fillOrder", el("btnFillOrder"), async (ctx) => {
     const log = el("marketLog");
     try {
       const marketAddr = getContract("market");
@@ -6944,11 +7118,11 @@ if (el("btnFillOrder")) {
         : 0n;
       const totalBuyerPayWei = grossFuelWei + buyerTaxWei;
       if (totalBuyerPayWei > 0n) {
-        await ensureFuelAllowance(fuelAddr, activeAccount, marketAddr, totalBuyerPayWei);
+        await ensureFuelAllowance(fuelAddr, activeAccount, marketAddr, totalBuyerPayWei, ctx);
       }
       const maxBuyerTaxBps = Number(currentTaxBps);
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "fillOrder", args: [orderId, fillAmt, maxBuyerTaxBps] });
-      const txHash = await sendTx(marketAddr, data, "0x927c0");
+      const txHash = await ctx.sendTx(marketAddr, data, "0x927c0");
       const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(ORDERBOOK_U08_ABI, "OrderFilled") });
       debugLog("fill-order", { orderId: orderId.toString(), fillAmt: fillAmt.toString(), txHash, status: receipt.status });
       syncBridgeHudFromChain().catch(() => {});
@@ -6962,12 +7136,12 @@ if (el("btnFillOrder")) {
 }
 
 if (el("btnCancelOrder")) {
-  el("btnCancelOrder").onclick = () => executeTx("cancelOrder", el("btnCancelOrder"), async () => {
+  el("btnCancelOrder").onclick = () => executeTx("cancelOrder", el("btnCancelOrder"), async (ctx) => {
     const log = el("marketLog");
     try {
       const orderId = parseStrictPositiveInt(el("orderFillId")?.value, "掛單編號");
       const data = encodeFunctionData({ abi: ORDERBOOK_U08_ABI, functionName: "cancelOrder", args: [orderId] });
-      const txHash = await sendTx(getContract("market"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("market"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash, 45000, { expectedTopic: abiEventTopic(ORDERBOOK_U08_ABI, "OrderCancelled") });
       debugLog("cancel-order", { orderId: orderId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.orderCanceled", { orderId: orderId.toString() }));
@@ -6979,14 +7153,14 @@ if (el("btnCancelOrder")) {
 }
 
 if (el("btnListShip")) {
-  el("btnListShip").onclick = () => executeTx("listShip", el("btnListShip"), async () => {
+  el("btnListShip").onclick = () => executeTx("listShip", el("btnListShip"), async (ctx) => {
     const log = el("shipMarketLog");
     try {
       const fleetId = parseStrictPositiveInt(el("shipListFleetId")?.value, "艦隊編號");
       const unitId = parseStrictNonNegativeInt(el("shipListUnitId")?.value, "艦船索引");
       const priceWei = parseStrictPositiveFuel(el("shipListPriceFuel")?.value, "船艦售價");
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "listShipForSale", args: [fleetId, unitId, priceWei] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x7a120");
+      const txHash = await ctx.sendTx(getContract("shipyard"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
       debugLog("list-ship", { fleetId: fleetId.toString(), unitId: unitId.toString(), price: formatFuel(priceWei), txHash, status: receipt.status });
       playerLog(log, t("copilot.shipListed", { shipNo: unitId.toString(), price: formatFuel(priceWei) }));
@@ -6998,7 +7172,7 @@ if (el("btnListShip")) {
 }
 
 if (el("btnBuyShip")) {
-  el("btnBuyShip").onclick = () => executeTx("buyShip", el("btnBuyShip"), async () => {
+  el("btnBuyShip").onclick = () => executeTx("buyShip", el("btnBuyShip"), async (ctx) => {
     const log = el("shipMarketLog");
     try {
       const listingId = parseStrictPositiveInt(el("shipMarketListingId")?.value, "船艦掛單編號");
@@ -7013,7 +7187,7 @@ if (el("btnBuyShip")) {
       }
       const priceFuel = BigInt(listing.priceFuel ?? 0n);
       if (priceFuel > 0n && fuelAddr && activeAccount) {
-        await ensureFuelAllowance(fuelAddr, activeAccount, shipyardAddr, priceFuel);
+        await ensureFuelAllowance(fuelAddr, activeAccount, shipyardAddr, priceFuel, ctx);
       }
       // U-20b: Verify buyerFleetId is owned and docked on-chain before buyListedShip, and use dynamic gas estimation
       const fsmAddr = getContract("fsm");
@@ -7028,7 +7202,7 @@ if (el("btnBuyShip")) {
         }
       }
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "buyListedShip", args: [listingId, buyerFleetId] });
-      const txHash = await sendTx(shipyardAddr, data, "auto");
+      const txHash = await ctx.sendTx(shipyardAddr, data, "auto");
       const receipt = await waitForReceipt(txHash);
       debugLog("buy-ship", { listingId: listingId.toString(), buyerFleetId: buyerFleetId.toString(), txHash, status: receipt.status });
       syncBridgeHudFromChain().catch(() => {});
@@ -7041,12 +7215,12 @@ if (el("btnBuyShip")) {
 }
 
 if (el("btnCancelShipListing")) {
-  el("btnCancelShipListing").onclick = () => executeTx("cancelShipListing", el("btnCancelShipListing"), async () => {
+  el("btnCancelShipListing").onclick = () => executeTx("cancelShipListing", el("btnCancelShipListing"), async (ctx) => {
     const log = el("shipMarketLog");
     try {
       const listingId = parseStrictPositiveInt(el("shipMarketListingId")?.value, "船艦掛單編號");
       const data = encodeFunctionData({ abi: SHIPYARD_U08_ABI, functionName: "cancelShipListing", args: [listingId] });
-      const txHash = await sendTx(getContract("shipyard"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("shipyard"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("cancel-ship-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.shipListingCanceled", { listingId: listingId.toString() }));
@@ -7058,13 +7232,13 @@ if (el("btnCancelShipListing")) {
 }
 
 if (el("btnListPlanet")) {
-  el("btnListPlanet").onclick = () => executeTx("listPlanet", el("btnListPlanet"), async () => {
+  el("btnListPlanet").onclick = () => executeTx("listPlanet", el("btnListPlanet"), async (ctx) => {
     const log = el("planetMarketLog");
     try {
       const planetId = parseStrictPositiveInt(el("pmPlanetId")?.value, "星球編號");
       const priceWei = parseStrictPositiveFuel(el("pmPriceFuel")?.value, "星球售價");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "listPlanet", args: [planetId, priceWei] });
-      const txHash = await sendTx(getContract("planetMarket"), data, "0x7a120");
+      const txHash = await ctx.sendTx(getContract("planetMarket"), data, "0x7a120");
       const receipt = await waitForReceipt(txHash);
       debugLog("list-planet", { planetId: planetId.toString(), price: formatFuel(priceWei), txHash, status: receipt.status });
       playerLog(log, t("copilot.planetListed", { planetId: planetId.toString(), price: formatFuel(priceWei) }));
@@ -7076,7 +7250,7 @@ if (el("btnListPlanet")) {
 }
 
 if (el("btnBuyPlanet")) {
-  el("btnBuyPlanet").onclick = () => executeTx("buyPlanet", el("btnBuyPlanet"), async () => {
+  el("btnBuyPlanet").onclick = () => executeTx("buyPlanet", el("btnBuyPlanet"), async (ctx) => {
     const log = el("planetMarketLog");
     try {
       const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
@@ -7091,10 +7265,10 @@ if (el("btnBuyPlanet")) {
       }
       const priceFuel = BigInt(listing.priceFuel ?? 0n);
       if (priceFuel > 0n && fuelAddr && activeAccount) {
-        await ensureFuelAllowance(fuelAddr, activeAccount, pmAddr, priceFuel);
+        await ensureFuelAllowance(fuelAddr, activeAccount, pmAddr, priceFuel, ctx);
       }
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "buyPlanet", args: [listingId, minLevel] });
-      const txHash = await sendTx(pmAddr, data, "0x927c0");
+      const txHash = await ctx.sendTx(pmAddr, data, "0x927c0");
       const receipt = await waitForReceipt(txHash);
       debugLog("buy-planet", { listingId: listingId.toString(), minLevel, txHash, status: receipt.status });
       playerLog(log, t("copilot.planetBought", { listingId: listingId.toString(), minLevel }));
@@ -7106,12 +7280,12 @@ if (el("btnBuyPlanet")) {
 }
 
 if (el("btnCancelPlanetListing")) {
-  el("btnCancelPlanetListing").onclick = () => executeTx("cancelPlanetListing", el("btnCancelPlanetListing"), async () => {
+  el("btnCancelPlanetListing").onclick = () => executeTx("cancelPlanetListing", el("btnCancelPlanetListing"), async (ctx) => {
     const log = el("planetMarketLog");
     try {
       const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "cancelPlanetListing", args: [listingId] });
-      const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("cancel-planet-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
       playerLog(log, t("copilot.planetListingCanceled", { listingId: listingId.toString() }));
@@ -7123,12 +7297,12 @@ if (el("btnCancelPlanetListing")) {
 }
 
 if (el("btnPrunePlanetListing")) {
-  el("btnPrunePlanetListing").onclick = () => executeTx("prunePlanetListing", el("btnPrunePlanetListing"), async () => {
+  el("btnPrunePlanetListing").onclick = () => executeTx("prunePlanetListing", el("btnPrunePlanetListing"), async (ctx) => {
     const log = el("planetMarketLog");
     try {
       const listingId = parseStrictPositiveInt(el("pmListingId")?.value, "星球掛單編號");
       const data = encodeFunctionData({ abi: PLANET_MARKET_U08_ABI, functionName: "pruneListing", args: [listingId] });
-      const txHash = await sendTx(getContract("planetMarket"), data, "0x493e0");
+      const txHash = await ctx.sendTx(getContract("planetMarket"), data, "0x493e0");
       const receipt = await waitForReceipt(txHash);
       debugLog("prune-planet-listing", { listingId: listingId.toString(), txHash, status: receipt.status });
       playerLog(log, formatCopilotNotice("copilot.zombiePruned", { listingId: listingId.toString() }));

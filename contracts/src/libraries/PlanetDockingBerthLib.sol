@@ -118,9 +118,13 @@ library PlanetDockingBerthLib {
             d.fleetState.setImmunity(candidateId, finalImmune);
         }
 
-        if (planetId != 1 && st.lockedFeePerHour < 1e15) {
-            s.freeOuterRedockAvailableAt[cand.owner][planetId] = uint64(block.timestamp) + 24 hours;
+        if (planetId != 1 && (st.lockedFeePerHour < 1e15 || s.fleetHadFreeOuterStay[candidateId])) {
+            uint64 cdUntil = uint64(block.timestamp) + 24 hours;
+            if (cdUntil > s.freeOuterRedockAvailableAt[cand.owner][planetId]) {
+                s.freeOuterRedockAvailableAt[cand.owner][planetId] = cdUntil;
+            }
         }
+        delete s.fleetHadFreeOuterStay[candidateId];
         st.planetId = 0;
         st.isDocked = false;
         st.inOrbitalSafeZone = true;
@@ -271,9 +275,13 @@ library PlanetDockingBerthLib {
         if (pid == 0 && idxPlusOne == 0) return (0, false, false);
 
         wasMainPaid = (pid == 1 && s.mainPaidDockExpiry[fleetId] != 0);
-        if (pid != 1 && st.lockedFeePerHour < 1e15) {
-            s.freeOuterRedockAvailableAt[info.owner][pid] = uint64(block.timestamp) + 24 hours;
+        if (pid != 1 && (st.lockedFeePerHour < 1e15 || s.fleetHadFreeOuterStay[fleetId])) {
+            uint64 cdUntil = uint64(block.timestamp) + 24 hours;
+            if (cdUntil > s.freeOuterRedockAvailableAt[info.owner][pid]) {
+                s.freeOuterRedockAvailableAt[info.owner][pid] = cdUntil;
+            }
         }
+        delete s.fleetHadFreeOuterStay[fleetId];
         PlanetDockingHarvestLib.clearHarvestSession(s, d, fleetId);
         IFleetStateLockGuard(address(d.fleetState)).forceClearMothball(fleetId);
         delete s.mainPaidDockExpiry[fleetId];
@@ -381,6 +389,7 @@ library PlanetDockingBerthLib {
             revert DockingFeeExceedsMax(planetId, feePerHour, maxFeePerHour);
         }
         if (planetId != 1 && (isOwner || feePerHour < 1e15)) {
+            s.fleetHadFreeOuterStay[fleetId] = true;
             uint256 totalSec = w.paidUntil > w.dockAnchorAt ? uint256(w.paidUntil) - uint256(w.dockAnchorAt) : 0;
             if (totalSec > 168 hours) {
                 revert ZeroFeeOuterDockCapExceeded(planetId, (totalSec + 1 hours - 1) / 1 hours, 168);

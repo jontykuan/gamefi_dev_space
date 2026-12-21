@@ -118,14 +118,7 @@ function createTabSandbox(
     deploymentsConfigErrors: [],
     validateDeploymentConfig: () => ({ ok: true, errors: [] }),
     ensureWalletChainMatchesDeployment: async () => {},
-    inFlightActions: new Set<string>(),
-    actionButtonRegistry: new Map<string, unknown>(),
-    activeTxContextsByAction: new Map<string, unknown>(),
-    txContextByHash: new Map<string, unknown>(),
-    txTargetByHash: new Map<string, unknown>(),
-    TX_LOCK_STALE_MS: 30_000,
-    MAX_PENDING_RELOAD_NOTICES: 5,
-    TX_LOCK_TAB_ID: `tab-${Math.random().toString(36).slice(2, 8)}`,
+    requireActiveChainId: () => opts.chainId,
     el: (id: string) => btnEls[id] ?? null,
     playerLog: (_id: string, msg: unknown) => logs.push(Array.isArray(msg) ? msg.join(" | ") : String(msg)),
     debugLog: () => {},
@@ -133,7 +126,6 @@ function createTabSandbox(
     rpc: (method: string, params: unknown[]) =>
       opts.rpcHandler ? opts.rpcHandler(method, params) : Promise.reject(new Error("no rpc")),
     t: (k: string) => k,
-    sendTx: async () => "0x" + "ab".repeat(32),
   };
 
   const wrapped =
@@ -146,6 +138,8 @@ function createTabSandbox(
       writeTxLock,
       clearTxLock,
       executeTx,
+      sendTx,
+      memoryTxLocks,
       manualReconcileUnlockPendingTxLocks,
       forceUnlockAllPendingTxLocks,
       updateForceUnlockButtonVisibility,
@@ -364,6 +358,32 @@ async function main() {
     }
 
     console.log("[U-23a] 3. Manual reconcile unlock (RPC fail-closed / replaced / dropped / pending) PASS");
+  }
+
+  // 4. Real sendTx inside executeTx persists actual eth_sendTransaction hash (no stubbed sendTx)
+  {
+    const storage = createSharedStorage();
+    const realHash = "0x" + "cd".repeat(32);
+    const tab = createTabSandbox(slice, storage, {
+      account: acc,
+      chainId: 31337,
+      rpcHandler: async (method) => {
+        if (method === "eth_requestAccounts") return [acc];
+        if (method === "eth_getTransactionCount") return "0x3";
+        if (method === "eth_sendTransaction") return realHash;
+        return null;
+      },
+    });
+    let observedHash = "";
+    let observedLockedHash = "";
+    await tab.exports.executeTx("realSend", null, async (ctx: any) => {
+      observedHash = await ctx.sendTx("0x" + "12".repeat(20), "0xdeadbeef", "0x5208");
+      observedLockedHash = tab.exports.readTxLock("realSend")?.txHash || "";
+    });
+    assert.equal(observedHash, realHash, "Real sendTx must return hash from eth_sendTransaction");
+    assert.equal(observedLockedHash, realHash, "Real sendTx must persist txHash in tx_lock while in-flight");
+    assert.equal(tab.exports.readTxLock("realSend"), null, "Completed executeTx must clear tx_lock");
+    console.log("[U-23a] 4. Real sendTx inside executeTx (no stub) PASS");
   }
 
   console.log("ALL U-23a TESTS PASSED");

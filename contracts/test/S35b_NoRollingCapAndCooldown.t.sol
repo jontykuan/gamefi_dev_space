@@ -87,14 +87,11 @@ contract S35b_NoRollingCapAndCooldown is Test {
         vm.expectRevert(PlanetDocking.InvalidDockingDuration.selector);
         docking.extendDocking(fid, 1, 1e15);
 
-        // After warping 5 days, cannot extend beyond block.timestamp + 30 days (121h reverts, 120h succeeds)
+        // S-36: Fixed dockAnchor + 30d cap applies unconditionally (even at fee=1e15); warping 5d does NOT unlock rolling extension
         vm.warp(block.timestamp + 5 days);
         vm.prank(alice);
         vm.expectRevert(PlanetDocking.InvalidDockingDuration.selector);
-        docking.extendDocking(fid, 121, 1e15);
-
-        vm.prank(alice);
-        docking.extendDocking(fid, 120, 1e15);
+        docking.extendDocking(fid, 1, 1e15);
     }
 
     function test_S35b_2_ZeroFeeAndDustOuterPlanet24hUndockRedockCooldown() public {
@@ -161,10 +158,19 @@ contract S35b_NoRollingCapAndCooldown is Test {
         );
         docking.dockAtPlanet(fid1, outerPid, 24, 1e15);
 
-        // If planet raises fee to real paid tier (>= 1e15), paid docking is allowed immediately!
+        // S-36: Fee-flip to >= 1e15 MUST NOT bypass or reset active 24h cooldown
         vm.startPrank(bob);
         deploy.infra().setPlanetDockingFeePerHour(outerPid, 1e15);
         vm.stopPrank();
+        vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PlanetDocking.OuterFreeRedockCooldownActive.selector, alice, outerPid, expectedAvailDust
+            )
+        );
+        docking.dockAtPlanet(fid1, outerPid, 24, 1e15);
+        // After cooldown expires, docking succeeds
+        vm.warp(expectedAvailDust);
         vm.prank(alice);
         docking.dockAtPlanet(fid1, outerPid, 24, 1e15);
     }

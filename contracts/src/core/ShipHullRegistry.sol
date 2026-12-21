@@ -227,6 +227,8 @@ contract ShipHullRegistry is Ownable {
         if (hull.salvageRecoveryBps == 0) hull.salvageRecoveryBps = DEFAULT_BONUS_BPS;
         if (!_hulls[hull.hullModelId].exists) {
             _registeredHullIds.push(hull.hullModelId);
+        } else if (_hulls[hull.hullModelId].fuelBurnBps != hull.fuelBurnBps) {
+            revert InvalidHullStats(hull.hullModelId);
         }
         hull.exists = true;
         _hulls[hull.hullModelId] = hull;

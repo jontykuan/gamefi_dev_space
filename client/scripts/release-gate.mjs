@@ -68,6 +68,23 @@ const PROBE_ABIS = {
   planets: parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]),
 };
 
+export const PINNED_84532_FROM_BLOCK = 72481997;
+
+export const PINNED_84532_CORE_ANCHORS = Object.freeze({
+  fsm: "0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e",
+  fuel: "0x47b1ca340c2c932e20091bd382e80989501091e2",
+  planets: "0xe0b6600f5fbb44c7f4e1ef3fbe32e88a233f9df3",
+  docking: "0x1c23a6d89f95ef3148bcda8e242cab145bf9c0e4",
+  mainPool: "0x0c8b5822b6e02cda722174f19a1439a7495a3fa6",
+  exploration: "0x8f8058cfae2fa14b16620e3d130445390c1cf1c1",
+  pioneer: "0x978e3286eb805934215a88694d80b09aded68d90",
+  radar: "0x1aa0558d85a0d734fd051e17ed0d29c6e01ac09c",
+  hasher: "0x608fc878f19cd281509339df37aa607036e4d4b8",
+  infra: "0xbc9337c815525c89ebb5b7990e7422ba17eb40f2",
+  market: "0x8fc705522756cfd4e1e72a83c770b31bc9edb497",
+  ledger: "0x416c42991d05b31e9a6dc209e91ad22b79d87ae6",
+});
+
 export const ALLOWED_BASE_SEPOLIA_RPC_HOSTS = [
   "sepolia.base.org",
   "base-sepolia.g.alchemy.com",
@@ -321,6 +338,41 @@ export async function verifyReleaseGate(options = {}) {
     throw new Error(
       `[${stage}] Release gate blocked: duplicate contract address across distinct keys on chain ${targetChainId}: ${duplicateAddrs.slice(0, 6).join(", ")}`
     );
+  }
+
+  // U-24: Enforce positive integer fromBlock and pinned 84532 coreAddressAnchors
+  const fromBlockNum = Number(net.fromBlock);
+  if (!Number.isInteger(fromBlockNum) || fromBlockNum < 1) {
+    throw new Error(
+      `[${stage}] Release gate blocked: chain ${targetChainId} requires a real positive integer fromBlock (got ${String(net.fromBlock ?? "<missing>")}).`
+    );
+  }
+  if (targetChainId === 84532 && !isDevOnly) {
+    if (fromBlockNum < PINNED_84532_FROM_BLOCK) {
+      throw new Error(
+        `[${stage}] Release gate blocked: chain 84532 fromBlock (${fromBlockNum}) is below pinned anchor (${PINNED_84532_FROM_BLOCK}).`
+      );
+    }
+    const manifestAnchors = net.coreAddressAnchors;
+    if (!manifestAnchors || typeof manifestAnchors !== "object") {
+      throw new Error(
+        `[${stage}] Release gate blocked: chain 84532 deployments.json is missing coreAddressAnchors.`
+      );
+    }
+    for (const [k, pinnedAddr] of Object.entries(PINNED_84532_CORE_ANCHORS)) {
+      const mAnchor = String(manifestAnchors[k] || "").toLowerCase();
+      const cAddr = String(contracts[k] || "").toLowerCase();
+      if (mAnchor !== pinnedAddr) {
+        throw new Error(
+          `[${stage}] Release gate blocked: chain 84532 coreAddressAnchors.${k} (${mAnchor || "<missing>"}) does not match pinned anchor (${pinnedAddr}).`
+        );
+      }
+      if (cAddr !== pinnedAddr) {
+        throw new Error(
+          `[${stage}] Release gate blocked: chain 84532 contracts.${k} (${cAddr || "<missing>"}) does not match pinned core anchor (${pinnedAddr}).`
+        );
+      }
+    }
   }
 
   let onChainProof = null;

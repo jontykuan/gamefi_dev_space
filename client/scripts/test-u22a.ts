@@ -408,12 +408,22 @@ await runTest("test_U22a_Inv5c_ReleaseGateRejectsWrongChainIdAndDuplicateAddress
     assert.ok(live31337 && live31337.contracts?.planets, "Live 31337 manifest must exist");
 
     // Wrong eth_chainId for 84532
+    const live84532 = liveManifest.networks?.["84532"];
     const wrongChainManifest = path.join(tmpDir, "wrong-chain.json");
     fs.writeFileSync(
       wrongChainManifest,
       JSON.stringify({
         defaultChainId: 84532,
-        networks: { "84532": { ...live31337, chainId: 84532, rpc: "https://sepolia.base.org" } },
+        networks: {
+          "84532": {
+            ...live31337,
+            chainId: 84532,
+            rpc: "https://sepolia.base.org",
+            fromBlock: live84532.fromBlock,
+            coreAddressAnchors: { ...live84532.coreAddressAnchors },
+            contracts: { ...live31337.contracts, ...live84532.coreAddressAnchors },
+          },
+        },
       }, null, 2)
     );
     await assert.rejects(

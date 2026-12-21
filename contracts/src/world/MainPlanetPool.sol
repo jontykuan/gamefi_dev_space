@@ -379,23 +379,31 @@ contract MainPlanetPool is Ownable {
         if (!s.active || s.fleetId != fleetId) return;
 
         if (prevPlanetId == mainPlanetId && newPlanetId != mainPlanetId) {
-            uint256 delta = _computeElapsedReward(info.owner, s.lastClaimAt, currentPoolReserve());
-            bool inNewbie = _isSessionNewbieEligible(info.owner)
-                || (accountFirstSeenAt[info.owner] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(info.owner));
-            if (inNewbie) {
-                accruedBound[info.owner] += delta;
-            } else {
-                accruedTradable[info.owner] += delta;
+            _syncPool();
+            uint256 delta = _computeElapsedRewardTo(info.owner, s.lastClaimAt, uint64(block.timestamp), poolReserve);
+            if (delta > 0) {
+                poolReserve -= delta;
+                bool inNewbie = _isSessionNewbieEligible(info.owner)
+                    || (accountFirstSeenAt[info.owner] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(info.owner));
+                if (inNewbie) {
+                    accruedBound[info.owner] += delta;
+                } else {
+                    accruedTradable[info.owner] += delta;
+                }
+                s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
             }
-            s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
             s.lastClaimAt = uint64(block.timestamp);
         } else if (prevPlanetId != mainPlanetId && newPlanetId == mainPlanetId) {
-            bool inNewbie = _isSessionNewbieEligible(info.owner)
-                || (accountFirstSeenAt[info.owner] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(info.owner));
-            if (inNewbie && block.timestamp > s.lastClaimAt) {
-                uint256 delta = _computeElapsedReward(info.owner, s.lastClaimAt, currentPoolReserve());
-                accruedBound[info.owner] += delta;
-                s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
+            uint256 newbieEnd = _effectiveNewbieEndAt(info.owner);
+            if (newbieEnd > s.lastClaimAt && accountTotalClaimed[info.owner] < newbieOrbitFuelCap && block.timestamp > s.lastClaimAt) {
+                _syncPool();
+                uint64 clampedTo = block.timestamp < newbieEnd ? uint64(block.timestamp) : uint64(newbieEnd);
+                uint256 delta = _computeElapsedRewardTo(info.owner, s.lastClaimAt, clampedTo, poolReserve);
+                if (delta > 0) {
+                    poolReserve -= delta;
+                    accruedBound[info.owner] += delta;
+                    s.accruedReward = accruedBound[info.owner] + accruedTradable[info.owner];
+                }
             }
             s.lastClaimAt = uint64(block.timestamp);
         }
@@ -471,23 +479,42 @@ contract MainPlanetPool is Ownable {
         return halfLife * BPS_DENOMINATOR >= (halfLife + ageBlocks) * effMinBps;
     }
 
+    function _computeBerthClampedElapsed(address player, uint256 fleetId, uint64 fromTs, uint256 reserveCap)
+        internal
+        view
+        returns (uint256)
+    {
+        if (block.timestamp <= fromTs || reserveCap == 0) return 0;
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fleetId);
+        if (info.dockedPlanetId == mainPlanetId) {
+            return _computeElapsedRewardTo(player, fromTs, uint64(block.timestamp), reserveCap);
+        }
+        uint256 newbieEnd = _effectiveNewbieEndAt(player);
+        if (newbieEnd > fromTs && accountTotalClaimed[player] < newbieOrbitFuelCap) {
+            uint64 clampedTo = block.timestamp < newbieEnd ? uint64(block.timestamp) : uint64(newbieEnd);
+            return _computeElapsedRewardTo(player, fromTs, clampedTo, reserveCap);
+        }
+        return 0;
+    }
+
     function pendingMainPoolReward(address player) public view returns (uint256) {
         MinerSession memory s = miners[player];
         if (!s.active) return 0;
-        uint256 liveReserve = currentPoolReserve();
-        uint256 total = s.accruedReward;
-        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(s.fleetId);
-        bool berthSatisfied = _isSessionNewbieEligible(player) || info.dockedPlanetId == mainPlanetId;
-        if (berthSatisfied && block.timestamp > s.lastClaimAt) {
-            total += _computeElapsedReward(player, s.lastClaimAt, liveReserve);
+        if (hardAgeCutoffEnabled) {
+            uint64 firstSeen = accountFirstSeenAt[player];
+            if (firstSeen > 0 && block.timestamp > uint256(firstSeen) + _effectiveMaxAgeSeconds(player)) {
+                return 0;
+            }
+            if (!_isRateEligibleNonRetroactive(player, s.lastClaimAt)) return 0;
         }
-        return Math.min(total, liveReserve);
+        uint256 liveReserve = currentPoolReserve();
+        uint256 live = _computeBerthClampedElapsed(player, s.fleetId, s.lastClaimAt, liveReserve);
+        return s.accruedReward + live;
     }
 
-    function _computeElapsedReward(address player, uint64 fromTs, uint256 reserveCap) internal view returns (uint256) {
-        if (block.timestamp <= fromTs || reserveCap == 0) return 0;
+    function _computeElapsedRewardTo(address player, uint64 fromTs, uint64 toTs, uint256 reserveCap) internal view returns (uint256) {
+        if (toTs <= fromTs || reserveCap == 0) return 0;
         if (!_isRateEligibleNonRetroactive(player, fromTs)) return 0;
-        uint64 toTs = uint64(block.timestamp);
         if (hardAgeCutoffEnabled) {
             uint64 firstSeen = accountFirstSeenAt[player];
             if (firstSeen > 0) {
@@ -618,8 +645,11 @@ contract MainPlanetPool is Ownable {
         if (canCredit && pendingMainPoolReward(msg.sender) > 0) {
             (settled,,,) = _claimCore(msg.sender);
         } else {
-            // S-35a: Never dump pending into dead accruedBound/accruedTradable IOU; settle & credit directly.
+            // S-36: Settle only already-reserved saved accrual + berth-clamped pre-graduation elapsed (never undocked post-graduation time)
             (settled,,,) = _settleAndCreditDirect(msg.sender, fid, inNewbie);
+            if (!isInNewbieOrbit(msg.sender) && planetDocking != address(0)) {
+                IPlanetDockingBerthReleaseMPP(planetDocking).detachGraduatedVirtualBerth(fid);
+            }
         }
         delete accruedBound[msg.sender];
         delete accruedTradable[msg.sender];
@@ -636,18 +666,24 @@ contract MainPlanetPool is Ownable {
         _syncPool();
         uint256 boundPart;
         uint256 tradablePart;
-        (boundPart, tradablePart) = _consumeClaimAccrual(player, inNewbie);
+        (boundPart, tradablePart) = _consumeClaimAccrual(player, fleetId, inNewbie);
         reward = boundPart + tradablePart;
         miners[player].lastClaimAt = uint64(block.timestamp);
         if (reward > 0) {
-            poolReserve -= reward;
             if (triSplitBoundEnabled) {
                 bool truncated;
                 (fuelBound, siliconBound, crystalBound, truncated) =
                     _creditTriSplit(player, fleetId, reward, tradablePart);
                 if (truncated) {
                     uint256 creditedSum = fuelBound + (siliconBound + crystalBound) * 1e18;
-                    accountTotalClaimed[player] += creditedSum < reward ? creditedSum : reward;
+                    uint256 actualCredited = creditedSum < reward ? creditedSum : reward;
+                    accountTotalClaimed[player] += actualCredited;
+                    // S-36: Return uncredited truncation delta back to poolReserve (no reserve deletion)
+                    uint256 uncredited = reward - actualCredited;
+                    if (uncredited > 0) {
+                        uint256 cap = gameConfig.mainPoolTotalCapacity();
+                        poolReserve = poolReserve + uncredited > cap ? cap : poolReserve + uncredited;
+                    }
                 } else {
                     accountTotalClaimed[player] += reward;
                 }
@@ -690,6 +726,11 @@ contract MainPlanetPool is Ownable {
         uint256 forfeited = pendingMainPoolReward(msg.sender);
         if (miners[msg.sender].active) {
             _syncPool();
+            uint256 reserved = miners[msg.sender].accruedReward;
+            if (reserved > 0) {
+                uint256 cap = gameConfig.mainPoolTotalCapacity();
+                poolReserve = poolReserve + reserved > cap ? cap : poolReserve + reserved;
+            }
             delete miners[msg.sender];
             delete accruedBound[msg.sender];
             delete accruedTradable[msg.sender];
@@ -704,26 +745,24 @@ contract MainPlanetPool is Ownable {
     }
 
 
-    function _consumeClaimAccrual(address player, bool inNewbie)
+    function _consumeClaimAccrual(address player, uint256 fleetId, bool inNewbie)
         internal
         returns (uint256 boundPart, uint256 tradablePart)
     {
         MinerSession storage s = miners[player];
         bool forceBound = inNewbie
             || (accountFirstSeenAt[player] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(player));
-        uint256 totalBound = accruedBound[player];
-        uint256 totalTrad = accruedTradable[player];
-        uint256 elapsedDelta = _computeElapsedReward(player, s.lastClaimAt, type(uint256).max);
-        if (forceBound) {
-            totalBound += elapsedDelta;
-        } else {
-            totalTrad += elapsedDelta;
+        uint256 savedBound = accruedBound[player];
+        uint256 savedTrad = accruedTradable[player];
+        uint256 liveDelta = _computeBerthClampedElapsed(player, fleetId, s.lastClaimAt, poolReserve);
+        if (liveDelta > 0) {
+            poolReserve -= liveDelta;
         }
-        boundPart = Math.min(totalBound, poolReserve);
-        tradablePart = Math.min(totalTrad, poolReserve - boundPart);
-        accruedBound[player] = totalBound - boundPart;
-        accruedTradable[player] = totalTrad - tradablePart;
-        s.accruedReward = accruedBound[player] + accruedTradable[player];
+        boundPart = savedBound + (forceBound ? liveDelta : 0);
+        tradablePart = savedTrad + (forceBound ? 0 : liveDelta);
+        accruedBound[player] = 0;
+        accruedTradable[player] = 0;
+        s.accruedReward = 0;
     }
 
     function _claimCore(address player)

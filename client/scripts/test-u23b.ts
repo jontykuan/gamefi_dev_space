@@ -29,6 +29,7 @@ async function testReleaseGateWhitelistAndCrossWiring() {
   const tmpDeploy = path.join(ROOT, "client/dist/tmp-u23b-deployments.json");
   const realManifest = JSON.parse(fs.readFileSync(DEPLOYMENTS_PATH, "utf8"));
   const localNet = realManifest.networks["31337"];
+  const real84532 = realManifest.networks["84532"];
   const fake84532Manifest = {
     defaultChainId: 84532,
     networks: {
@@ -36,6 +37,9 @@ async function testReleaseGateWhitelistAndCrossWiring() {
         ...localNet,
         chainId: 84532,
         rpc: "http://127.0.0.1:8545",
+        fromBlock: real84532.fromBlock,
+        coreAddressAnchors: { ...real84532.coreAddressAnchors },
+        contracts: { ...localNet.contracts, ...real84532.coreAddressAnchors },
       },
     },
   };

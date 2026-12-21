@@ -94,19 +94,32 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: nu
 export async function exportEncryptedSaltVault(
   entries: Record<string, FleetSecretRecord>,
   passphrase: string,
-  account?: string
+  account?: string,
+  options?: { requireAccount?: boolean }
 ): Promise<string> {
+  if (options?.requireAccount && (!account || !ETH_ADDR_RE.test(String(account).trim()))) {
+    throw new Error("未連線有效錢包帳號，禁止匯出任何艦隊金鑰或座標備份。");
+  }
+  if (account !== undefined && !ETH_ADDR_RE.test(String(account).trim())) {
+    throw new Error("無效的錢包帳號格式，無法匯出加密備份。");
+  }
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);
   globalThis.crypto.getRandomValues(salt);
   globalThis.crypto.getRandomValues(iv);
 
-  if (account !== undefined && !ETH_ADDR_RE.test(String(account).trim())) {
-    throw new Error("無效的錢包帳號格式，無法匯出加密備份。");
-  }
   const normalizedAccount = account ? account.trim().toLowerCase() : undefined;
   const stampedEntries: Record<string, FleetSecretRecord> = {};
   for (const [k, rec] of Object.entries(entries)) {
+    if (normalizedAccount) {
+      const keyAcc = extractAccountFromFleetKey(k);
+      if (keyAcc && keyAcc !== normalizedAccount) {
+        throw new Error(`匯出資料含跨帳號艦隊金鑰（${k}），已拒絕匯出。`);
+      }
+      if (rec?.account && ETH_ADDR_RE.test(String(rec.account).trim()) && rec.account.trim().toLowerCase() !== normalizedAccount) {
+        throw new Error(`匯出資料內層帳號與目前連線帳號不符（${k}），已拒絕匯出。`);
+      }
+    }
     stampedEntries[k] = normalizedAccount ? { ...rec, account: normalizedAccount } : { ...rec };
   }
   const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
@@ -199,10 +212,22 @@ export async function importEncryptedSaltVault(
     if (enforceAccountBinding && (!keyAccount || !ETH_ADDR_RE.test(keyAccount))) {
       throw new Error(`備份檔內含非有效位址之艦隊金鑰鍵名（${k}），已拒絕還原。`);
     }
+    const normOuter = parsed.account ? parsed.account.trim().toLowerCase() : null;
+    if (normOuter) {
+      if (!innerRecAccount || innerRecAccount.toLowerCase() !== normOuter) {
+        throw new Error("備份檔外層帳號與內層帳號不一致或缺失，已拒絕還原。");
+      }
+      if (!keyAccount || keyAccount !== normOuter) {
+        throw new Error("備份檔外層帳號與鍵名位址不一致，已拒絕還原。");
+      }
+    }
     if (keyAccount && innerRecAccount && innerRecAccount.toLowerCase() !== keyAccount) {
       throw new Error("備份檔內層帳號與鍵名位址不一致，已拒絕還原。");
     }
     if (normExpected) {
+      if (!normOuter || normOuter !== normExpected) {
+        throw new Error("備份檔外層帳號缺失或與目前連線帳號不符，已拒絕還原。");
+      }
       if (!innerRecAccount || !ETH_ADDR_RE.test(innerRecAccount) || innerRecAccount.toLowerCase() !== normExpected) {
         throw new Error("備份檔內含缺失、無效或跨帳號之艦隊金鑰，與目前連線帳號不符，已拒絕還原。");
       }
@@ -256,20 +281,51 @@ export function clearAetherSecretsFromStorage(storage: KeyValueStorageLike): num
 export function restoreAetherSecretsToStorage(
   storage: KeyValueStorageLike,
   entries: Record<string, FleetSecretRecord>,
-  expectedAccount?: string
+  expectedAccount?: string,
+  outerAccount?: string
 ): number {
+  if (expectedAccount !== undefined && !ETH_ADDR_RE.test(String(expectedAccount).trim())) {
+    throw new Error("目前連線錢包帳號格式無效，已中止還原寫入。");
+  }
+  if (outerAccount !== undefined && !ETH_ADDR_RE.test(String(outerAccount).trim())) {
+    throw new Error("備份檔外層帳號格式無效，已中止還原寫入。");
+  }
   const normExpected =
     expectedAccount && ETH_ADDR_RE.test(expectedAccount.trim())
       ? expectedAccount.trim().toLowerCase()
       : null;
-  let count = 0;
+  const normOuter =
+    outerAccount && ETH_ADDR_RE.test(outerAccount.trim())
+      ? outerAccount.trim().toLowerCase()
+      : null;
+  if (normExpected && normOuter && normOuter !== normExpected) {
+    throw new Error("備份檔外層帳號與目前連線錢包帳號不符，已中止還原寫入。");
+  }
+  // Pre-validate ALL entries atomically before writing anything
+  const validated: Array<[string, FleetSecretRecord, string | null]> = [];
   for (const [k, rec] of Object.entries(entries)) {
     const keyAccount = extractAccountFromFleetKey(k);
+    const innerAccount =
+      rec && typeof rec.account === "string" && ETH_ADDR_RE.test(rec.account.trim())
+        ? rec.account.trim().toLowerCase()
+        : null;
     if (normExpected) {
       if (!keyAccount || !ETH_ADDR_RE.test(keyAccount) || keyAccount !== normExpected) {
         throw new Error(`還原金鑰含非有效位址或跨帳號鍵名（${k}），已中止寫入。`);
       }
+      if (!innerAccount || innerAccount !== normExpected) {
+        throw new Error(`還原金鑰內層帳號缺失或與目前連線帳號不符（${k}），已中止寫入。`);
+      }
     }
+    if (normOuter) {
+      if (!innerAccount || innerAccount !== normOuter) {
+        throw new Error(`還原金鑰內層帳號與外層帳號不符（${k}），已中止寫入。`);
+      }
+    }
+    validated.push([k, rec, innerAccount]);
+  }
+  let count = 0;
+  for (const [k, rec, innerAccount] of validated) {
     storage.setItem(
       k,
       JSON.stringify({
@@ -277,6 +333,7 @@ export function restoreAetherSecretsToStorage(
         y: String(rec.y),
         z: String(rec.z),
         salt: String(rec.salt),
+        ...(innerAccount ? { account: innerAccount } : {}),
       })
     );
     count++;

@@ -82,6 +82,7 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => uint256) fleetLockedMiningTaxBps;
         mapping(uint256 => uint64) mainPaidDockExpiry;
         mapping(address => mapping(uint256 => uint64)) freeOuterRedockAvailableAt;
+        mapping(uint256 => bool) fleetHadFreeOuterStay;
         mapping(uint256 => uint64) fleetLockedIdleEvictionAge;
         mapping(address => uint256) mainPhysicalBerthCount;
         uint256 maxMainBerthsPerAccount;

@@ -242,6 +242,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setFuelBurnProviders(address _fleetRoster, address _shipHullRegistry) external onlyOwner {
+        if (fleetRoster != address(0) || shipHullRegistry != address(0) || nextFleetId > 1) revert ParamLocked();
         fleetRoster = _fleetRoster;
         shipHullRegistry = _shipHullRegistry;
     }

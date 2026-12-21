@@ -192,7 +192,7 @@ export async function exportEncryptedCoordSnapshotB64(
   if (!passphrase || passphrase.trim().length < 4) {
     throw new Error("請輸入至少 4 字元的備份加密密碼（系統禁止使用預設密碼）。");
   }
-  const payload = await exportEncryptedSaltVault(records, passphrase, account);
+  const payload = await exportEncryptedSaltVault(records, passphrase, account, { requireAccount: true });
   return utf8ToB64(typeof payload === "string" ? payload : JSON.stringify(payload));
 }
 

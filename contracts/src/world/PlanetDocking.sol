@@ -426,8 +426,8 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             ? st.paidUntilTimestamp
             : uint64(block.timestamp);
         uint64 newPaidUntil = uint64(uint256(baseTs) + additionalHours * 1 hours);
-        if (newPaidUntil > uint64(block.timestamp + MAX_PREPAID_HORIZON)) revert InvalidDockingDuration();
         uint64 dockAnchor = st.dockedAt > 0 ? st.dockedAt : uint64(block.timestamp);
+        if (newPaidUntil > uint64(uint256(dockAnchor) + MAX_PREPAID_HORIZON)) revert InvalidDockingDuration();
         if (planetId == 1) {
             uint64 mainCap = _ext.mainPaidDockExpiry[fleetId] != 0
                 ? _ext.mainPaidDockExpiry[fleetId]
@@ -596,7 +596,7 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         if (planetId == 1 && mainBerthRedockAvailableAt[info.owner] > block.timestamp) {
             revert MainBerthRedockCooldownActive(info.owner, mainBerthRedockAvailableAt[info.owner]);
         }
-        if (planetId != 1 && lockedFeePerHour < 1e15) {
+        if (planetId != 1) {
             uint64 outerAvailAt = _ext.freeOuterRedockAvailableAt[info.owner][planetId];
             if (outerAvailAt > block.timestamp) {
                 revert OuterFreeRedockCooldownActive(info.owner, planetId, outerAvailAt);
@@ -671,9 +671,13 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         PlanetDockingBerthLib.releaseMainBerthTrack(_ext, _planetBerths, _berthIndexPlusOne, planetId, fleetId, fleetOwner);
         fleetState.setDockedPlanet(fleetId, 0);
         DockingStatus storage st = _dockingStatus[fleetId];
-        if (planetId != 1 && st.lockedFeePerHour < 1e15) {
-            _ext.freeOuterRedockAvailableAt[fleetOwner][planetId] = uint64(block.timestamp) + FREE_OUTER_REDOCK_COOLDOWN;
+        if (planetId != 1 && (st.lockedFeePerHour < 1e15 || _ext.fleetHadFreeOuterStay[fleetId])) {
+            uint64 cdUntil = uint64(block.timestamp) + FREE_OUTER_REDOCK_COOLDOWN;
+            if (cdUntil > _ext.freeOuterRedockAvailableAt[fleetOwner][planetId]) {
+                _ext.freeOuterRedockAvailableAt[fleetOwner][planetId] = cdUntil;
+            }
         }
+        delete _ext.fleetHadFreeOuterStay[fleetId];
         st.planetId = 0;
         st.isDocked = false;
         st.paidUntilTimestamp = 0;

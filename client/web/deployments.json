@@ -57,6 +57,21 @@
         "docking": "0x1c23A6d89F95ef3148BCDA8E242cAb145bf9c0E4",
         "mainPool": "0x0c8b5822b6e02CDa722174F19A1439A7495a3fA6",
         "ledger": "0x416C42991d05b31E9A6dC209e91AD22b79D87Ae6"
+      },
+      "fromBlock": 72481997,
+      "coreAddressAnchors": {
+        "fsm": "0x78a70e1ca4Bf68284bc616ebCf34a6A06fA8274e",
+        "fuel": "0x47B1CA340C2c932E20091BD382e80989501091e2",
+        "planets": "0xe0B6600F5FBb44c7f4E1Ef3FbE32e88A233f9Df3",
+        "docking": "0x1c23A6d89F95ef3148BCDA8E242cAb145bf9c0E4",
+        "mainPool": "0x0c8b5822b6e02CDa722174F19A1439A7495a3fA6",
+        "exploration": "0x8F8058cFae2FA14b16620e3d130445390C1CF1c1",
+        "pioneer": "0x978e3286EB805934215a88694d80b09aDed68D90",
+        "radar": "0x1aA0558d85a0D734fd051e17eD0d29c6e01ac09c",
+        "hasher": "0x608fC878F19Cd281509339DF37aA607036E4d4b8",
+        "infra": "0xbc9337c815525C89EbB5b7990E7422ba17EB40f2",
+        "market": "0x8Fc705522756cFD4e1e72A83C770b31bc9EDb497",
+        "ledger": "0x416C42991d05b31E9A6dC209e91AD22b79D87Ae6"
       }
     }
   }

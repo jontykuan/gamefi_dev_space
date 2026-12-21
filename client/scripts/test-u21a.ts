@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { EncryptedIndexedDbWal } from "../src/u01/pending-wal.ts";
 import { UnifiedEip712SaltSession } from "../src/u08/deployments-config.ts";
 import { exportEncryptedCoordSnapshotB64 } from "../src/u01/eip712-vault.ts";
@@ -279,6 +280,7 @@ await runTest("test_U21a_Inv5_ReleaseGate84532OnChainIdentityAndDevOnlyHeader", 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aether-u21a-gate-"));
   const fakeManifestPath = path.join(tmpDir, "deployments.json");
   const realManifest = JSON.parse(fs.readFileSync(deploymentsPath, "utf8"));
+  const real84532 = realManifest.networks["84532"];
   const fake84532 = {
     defaultChainId: 84532,
     networks: {
@@ -286,7 +288,9 @@ await runTest("test_U21a_Inv5_ReleaseGate84532OnChainIdentityAndDevOnlyHeader", 
         chainId: 84532,
         name: "Base Sepolia",
         rpc: "https://sepolia.base.org",
-        contracts: { ...realManifest.networks["31337"].contracts },
+        fromBlock: real84532.fromBlock,
+        coreAddressAnchors: { ...real84532.coreAddressAnchors },
+        contracts: { ...realManifest.networks["31337"].contracts, ...real84532.coreAddressAnchors },
       },
     },
   };
@@ -341,17 +345,91 @@ await runTest("test_U21a_Inv5_ReleaseGate84532OnChainIdentityAndDevOnlyHeader", 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-// 5. Invariant #2: Verify app.js tx_lock fail-closed, monotonic version, double-confirm + inFlight guard, disconnected boot
+// 5. Invariant #2 (U-24 rewritten from static string checks to REAL vm runtime execution):
+//    tx_lock RPC fail-closed, monotonic lockVersion, double-confirm + inFlight guard, disconnected boot isolation
 await runTest("test_U21a_Inv2_TxLockFailClosedMonotonicDoubleConfirmAndDisconnectedBoot", async () => {
   const appSrc = fs.readFileSync(path.resolve("web/app.js"), "utf8");
-  // Static + structural invariants check + isolated execution of tx_lock logic
-  assert.ok(appSrc.includes('outcome: "rpc_unavailable"'), "RPC failure must return rpc_unavailable (fail-closed)");
   assert.ok(!appSrc.includes("已安全解除鎖定"), "Must never claim '已安全解除鎖定'");
-  assert.ok(appSrc.includes("if (!activeAccount) return;"), "reconcilePendingTxLocksOnLoad must guard disconnected boot");
-  assert.ok(appSrc.includes("if (inFlightActions.size > 0)"), "forceUnlockAllPendingTxLocks must block while inFlightActions active");
-  assert.ok(appSrc.includes("第 2/2 次確認"), "forceUnlockAllPendingTxLocks must require double confirmation");
-  assert.ok(appSrc.includes("existingVer > incomingVer"), "writeTxLock must enforce monotonic lockVersion");
-  assert.ok(appSrc.includes("if (!recAcc || recAcc !== normActiveAcc) continue;"), "CLI export must strictly filter by activeAccount");
+  const start = appSrc.indexOf('const TX_LOCK_PREFIX = "aether:u11:tx_lock:";');
+  const end = appSrc.indexOf("function parseStrictSignedInt(");
+  assert.ok(start >= 0 && end > start, "Could not locate tx_lock slice in app.js");
+  const slice = appSrc.slice(start, end);
+
+  const store = new Map<string, string>();
+  const ls = {
+    get length() { return store.size; },
+    key(i: number) { return Array.from(store.keys())[i] ?? null; },
+    getItem(k: string) { return store.has(k) ? store.get(k)! : null; },
+    setItem(k: string, v: string) { store.set(k, String(v)); },
+    removeItem(k: string) { store.delete(k); },
+  };
+  let confirms: boolean[] = [];
+  const logs: string[] = [];
+  const ctxObj: any = {
+    window: {
+      localStorage: ls,
+      addEventListener: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      confirm: () => (confirms.length > 0 ? confirms.shift()! : true),
+      ethereum: {
+        request: async () => { throw new Error("RPC_DOWN"); },
+      },
+    },
+    navigator: {},
+    console, Date, Math, Number, String, Boolean, BigInt, Array, Object, Map, Set, Error, Promise, JSON, parseInt, setTimeout, clearTimeout,
+    activeAccount: ACC_A,
+    activeChainId: 31337,
+    activeDeployment: { chainId: 31337 },
+    deploymentsConfigValid: true,
+    deploymentsConfigErrors: [],
+    validateDeploymentConfig: () => ({ ok: true, errors: [] }),
+    ensureWalletChainMatchesDeployment: async () => {},
+    requireActiveChainId: () => 31337,
+    el: () => null,
+    playerLog: (_id: string, m: any) => logs.push(Array.isArray(m) ? m.join(" ") : String(m)),
+    debugLog: () => {},
+    refreshAllHuds: async () => {},
+    rpc: async () => { throw new Error("RPC_DOWN"); },
+    t: (k: string) => k,
+  };
+  vm.createContext(ctxObj);
+  vm.runInContext(
+    slice +
+      `\nthis.__api = { writeTxLock, readTxLock, tryResolvePendingTxLock, reconcilePendingTxLocksOnLoad, forceUnlockAllPendingTxLocks, addInFlightAction, deleteInFlightAction, setAccount: (a) => { activeAccount = a; } };`,
+    ctxObj
+  );
+  const api = ctxObj.__api;
+
+  // 5a. Monotonic lockVersion: older version cannot overwrite newer
+  const txHash = "0x" + "aa".repeat(32);
+  assert.equal(api.writeTxLock({ actionKey: "dock", ownerToken: "o1", txHash, nonce: 1, account: ACC_A, chainId: 31337, lockVersion: 3, status: "pending" }), true);
+  assert.equal(api.writeTxLock({ actionKey: "dock", ownerToken: "o2", txHash: "0x" + "bb".repeat(32), nonce: 2, account: ACC_A, chainId: 31337, lockVersion: 2, status: "pending" }), false);
+  assert.equal(api.readTxLock("dock", ACC_A, 31337).txHash, txHash);
+
+  // 5b. RPC unreachable -> fail-closed (outcome: rpc_unavailable, lock preserved)
+  const rpcRes = await api.tryResolvePendingTxLock(api.readTxLock("dock", ACC_A, 31337));
+  assert.equal(rpcRes.resolved, false);
+  assert.equal(rpcRes.outcome, "rpc_unavailable");
+  assert.ok(api.readTxLock("dock", ACC_A, 31337), "Lock must persist on RPC outage");
+
+  // 5c. Disconnected boot (activeAccount=null) MUST NOT touch ACC_A's lock
+  api.setAccount(null);
+  await api.reconcilePendingTxLocksOnLoad();
+  assert.ok(api.readTxLock("dock", ACC_A, 31337), "Disconnected boot must not clear ACC_A lock");
+
+  // 5d. forceUnlock blocks when inFlight is active, and requires double confirm when idle
+  api.setAccount(ACC_A);
+  api.addInFlightAction("dock", ACC_A, 31337);
+  confirms = [true, true];
+  assert.equal(api.forceUnlockAllPendingTxLocks(), false, "Must block forceUnlock while inFlight");
+  api.deleteInFlightAction("dock", ACC_A, 31337);
+  confirms = [true, false];
+  assert.equal(api.forceUnlockAllPendingTxLocks(), false, "Must abort if 2nd confirm declined");
+  assert.ok(api.readTxLock("dock", ACC_A, 31337));
+  confirms = [true, true];
+  assert.equal(api.forceUnlockAllPendingTxLocks(), true, "Double confirm clears idle lock");
+  assert.equal(api.readTxLock("dock", ACC_A, 31337), null);
 });
 
 console.log(`\n[U-21a] All ${results.length}/${results.length} tests PASSED.`);
