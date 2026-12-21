@@ -878,16 +878,19 @@ export async function initDeploymentsConfig(preferredChainId = null) {
       ]);
       if (typeof chainHex === "string" && chainHex.startsWith("0x")) {
         const walletCid = parseInt(chainHex, 16);
-        if (walletCid > 0 && deploymentsManifest?.networks?.[String(walletCid)]) {
-          resolvedPreferred = walletCid;
+        if (walletCid > 0) {
           activeChainId = walletCid;
+          if (deploymentsManifest?.networks?.[String(walletCid)]) {
+            resolvedPreferred = walletCid;
+          }
         }
       }
     } catch {}
   }
   activeDeployment = selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
   if (activeDeployment) lastValidDeployment = activeDeployment;
-  applyDeploymentsValidation(activeDeployment, preferredChainId);
+  const observedExpectedCid = activeChainId || preferredChainId;
+  applyDeploymentsValidation(activeDeployment, observedExpectedCid);
   renderDeploymentsTable();
   renderWalLog();
   reconcilePendingTxLocksOnLoad().catch(() => {});
@@ -1911,17 +1914,23 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
       ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00")
       : gasLimit;
 
-  // Re-check account/chain right before invoking wallet/RPC eth_sendTransaction
+  // Re-check account/chain synchronously right before invoking wallet/RPC eth_sendTransaction (U-24c)
   const liveAccCheck = String(activeAccount || "").trim().toLowerCase();
   const liveChainCheck = Number(activeChainId || targetChainId);
   if (expectedChainId && liveChainCheck !== expectedChainId) {
-    const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播。`);
+    if (parentCtx?.actionKey) {
+      clearTxLock(parentCtx.actionKey, "failed", parentCtx.account || senderAccount, expectedChainId, parentCtx.ownerToken || null);
+    }
+    const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播並釋放鎖定。`);
     chainSwErr.isChainSwitched = true;
     chainSwErr.isDefinitePreBroadcast = true;
     throw chainSwErr;
   }
   if (expectedAccount && liveAccCheck !== expectedAccount) {
-    const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
+    if (parentCtx?.actionKey) {
+      clearTxLock(parentCtx.actionKey, "failed", parentCtx.account || senderAccount, expectedChainId || targetChainId, parentCtx.ownerToken || null);
+    }
+    const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作並釋放鎖定。`);
     accSwErr.isAccountSwitched = true;
     accSwErr.isDefinitePreBroadcast = true;
     throw accSwErr;

@@ -197,14 +197,18 @@ library PlanetDockingHarvestLib {
         IPlanetDockingTypes.PlanetHarvestPool storage pool = s.planetPools[planetId];
         uint256 owed = pool.ownerPendingYield;
         if (owed == 0) revert NoOwnerPriorityYield(planetId);
-        pool.ownerPendingYield = 0;
 
         (, uint16 resourceId,,) = d.planets.planetData(planetId);
         if (address(d.facilityRegistry) != address(0)) {
-            claimed = d.facilityRegistry.consumeVeinReserve(planetId, resourceId, owed);
+            uint256 rem = d.facilityRegistry.getVeinRemaining(planetId, resourceId);
+            uint256 toClaim = owed < rem ? owed : rem;
+            claimed = toClaim > 0
+                ? d.facilityRegistry.consumeVeinReserve(planetId, resourceId, toClaim)
+                : 0;
         } else {
             claimed = owed;
         }
+        pool.ownerPendingYield = owed - claimed;
         if (claimed > 0) {
             if (d.planets.isBoundPlanet(planetId)) {
                 if (address(d.cargoLedger) == address(0)) revert HarvestModulesNotConfigured();

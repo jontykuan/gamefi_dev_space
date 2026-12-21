@@ -178,8 +178,12 @@ export function validateDeploymentConfig(
       errors.push(`無效的部署起始區塊 fromBlock=${String(dep.fromBlock)}（必須為正整數）`);
     }
   }
-  // U-24b: Strict pinned fromBlock & coreAddressAnchors validation at runtime startup/connect for 84532
-  if (cid === 84532) {
+  // U-24b / U-24c: Decide 84532 anchor enforcement by ACTUAL connected/target chainId, NEVER trusting manifest-declared chainId alone
+  const expectedCidNum = expectedChainId !== undefined && expectedChainId !== null ? Number(expectedChainId) : null;
+  if (expectedCidNum === 84532 || cid === 84532) {
+    if (cid !== 84532) {
+      errors.push(`實際目標鏈為 Base Sepolia (84532)，但設定檔 chainId 為 ${String(cid)}（禁止降級竄改繞過錨點校驗）`);
+    }
     if (Number(dep.fromBlock) !== PINNED_84532_FROM_BLOCK) {
       errors.push(`Base Sepolia (84532) fromBlock (${String(dep.fromBlock ?? "missing")}) 必須嚴格等於錨點 ${PINNED_84532_FROM_BLOCK}`);
     }

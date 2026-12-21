@@ -96,9 +96,14 @@ export async function exportEncryptedSaltVault(
   passphrase: string,
   account: string
 ): Promise<string> {
-  // U-24b: Fail-closed by default — anonymous/disconnected export is strictly forbidden
-  if (!account || !ETH_ADDR_RE.test(String(account).trim())) {
-    throw new Error("未連線有效錢包帳號，禁止匯出任何艦隊金鑰或座標備份。");
+  // U-24b / U-24c: Fail-closed by default — anonymous, disconnected, or zero-address export is strictly forbidden
+  const trimmedAccount = account ? String(account).trim() : "";
+  if (
+    !trimmedAccount ||
+    !ETH_ADDR_RE.test(trimmedAccount) ||
+    trimmedAccount.toLowerCase() === "0x0000000000000000000000000000000000000000"
+  ) {
+    throw new Error("未連線有效錢包帳號（禁止零地址或無效位址），禁止匯出任何艦隊金鑰或座標備份。");
   }
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);
