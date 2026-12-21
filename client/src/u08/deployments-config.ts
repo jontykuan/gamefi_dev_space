@@ -64,6 +64,23 @@ export const REQUIRED_DEPLOYMENT_CONTRACT_KEYS: readonly (keyof DeploymentContra
   "combat",
 ] as const;
 
+export const PINNED_84532_FROM_BLOCK = 72481997;
+
+export const PINNED_84532_CORE_ANCHORS: Readonly<Record<string, `0x${string}`>> = Object.freeze({
+  fsm: "0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e",
+  fuel: "0x47b1ca340c2c932e20091bd382e80989501091e2",
+  planets: "0xe0b6600f5fbb44c7f4e1ef3fbe32e88a233f9df3",
+  docking: "0x1c23a6d89f95ef3148bcda8e242cab145bf9c0e4",
+  mainPool: "0x0c8b5822b6e02cda722174f19a1439a7495a3fa6",
+  exploration: "0x8f8058cfae2fa14b16620e3d130445390c1cf1c1",
+  pioneer: "0x978e3286eb805934215a88694d80b09aded68d90",
+  radar: "0x1aa0558d85a0d734fd051e17ed0d29c6e01ac09c",
+  hasher: "0x608fc878f19cd281509339df37aa607036e4d4b8",
+  infra: "0xbc9337c815525c89ebb5b7990e7422ba17eb40f2",
+  market: "0x8fc705522756cfd4e1e72a83c770b31bc9edb497",
+  ledger: "0x416c42991d05b31e9a6dc209e91ad22b79d87ae6",
+});
+
 export interface NetworkDeployment {
   chainId: number;
   name: string;
@@ -161,7 +178,27 @@ export function validateDeploymentConfig(
       errors.push(`無效的部署起始區塊 fromBlock=${String(dep.fromBlock)}（必須為正整數）`);
     }
   }
-  if (dep.coreAddressAnchors && typeof dep.coreAddressAnchors === "object") {
+  // U-24b: Strict pinned fromBlock & coreAddressAnchors validation at runtime startup/connect for 84532
+  if (cid === 84532) {
+    if (Number(dep.fromBlock) !== PINNED_84532_FROM_BLOCK) {
+      errors.push(`Base Sepolia (84532) fromBlock (${String(dep.fromBlock ?? "missing")}) 必須嚴格等於錨點 ${PINNED_84532_FROM_BLOCK}`);
+    }
+    const anchors = dep.coreAddressAnchors;
+    if (!anchors || typeof anchors !== "object") {
+      errors.push("Base Sepolia (84532) 缺少 coreAddressAnchors 錨點設定");
+    } else {
+      for (const [k, pinnedAddr] of Object.entries(PINNED_84532_CORE_ANCHORS)) {
+        const mAnchor = String(anchors[k] || "").toLowerCase();
+        const curAddr = String(contracts[k] || "").toLowerCase();
+        if (mAnchor !== pinnedAddr) {
+          errors.push(`設定檔核心地址錨點不符：${k} 為 ${mAnchor || "(missing)"}，預期 ${pinnedAddr}`);
+        }
+        if (curAddr !== pinnedAddr) {
+          errors.push(`核心合約地址遭竄改或與錨點不符：${k} 為 ${curAddr || "(missing)"}，預期 ${pinnedAddr}`);
+        }
+      }
+    }
+  } else if (dep.coreAddressAnchors && typeof dep.coreAddressAnchors === "object") {
     for (const [k, anchorAddr] of Object.entries(dep.coreAddressAnchors)) {
       if (!isValidNonZeroAddress(anchorAddr)) {
         errors.push(`核心地址錨點無效：${k}=${String(anchorAddr)}`);

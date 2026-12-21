@@ -348,9 +348,9 @@ export async function verifyReleaseGate(options = {}) {
     );
   }
   if (targetChainId === 84532 && !isDevOnly) {
-    if (fromBlockNum < PINNED_84532_FROM_BLOCK) {
+    if (fromBlockNum !== PINNED_84532_FROM_BLOCK) {
       throw new Error(
-        `[${stage}] Release gate blocked: chain 84532 fromBlock (${fromBlockNum}) is below pinned anchor (${PINNED_84532_FROM_BLOCK}).`
+        `[${stage}] Release gate blocked: chain 84532 fromBlock (${fromBlockNum}) must strictly equal pinned anchor (${PINNED_84532_FROM_BLOCK}).`
       );
     }
     const manifestAnchors = net.coreAddressAnchors;

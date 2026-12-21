@@ -94,14 +94,11 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array, iterations: nu
 export async function exportEncryptedSaltVault(
   entries: Record<string, FleetSecretRecord>,
   passphrase: string,
-  account?: string,
-  options?: { requireAccount?: boolean }
+  account: string
 ): Promise<string> {
-  if (options?.requireAccount && (!account || !ETH_ADDR_RE.test(String(account).trim()))) {
+  // U-24b: Fail-closed by default — anonymous/disconnected export is strictly forbidden
+  if (!account || !ETH_ADDR_RE.test(String(account).trim())) {
     throw new Error("未連線有效錢包帳號，禁止匯出任何艦隊金鑰或座標備份。");
-  }
-  if (account !== undefined && !ETH_ADDR_RE.test(String(account).trim())) {
-    throw new Error("無效的錢包帳號格式，無法匯出加密備份。");
   }
   const salt = new Uint8Array(16);
   const iv = new Uint8Array(12);

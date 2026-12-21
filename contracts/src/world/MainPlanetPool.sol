@@ -497,16 +497,21 @@ contract MainPlanetPool is Ownable {
         return 0;
     }
 
+    function _isHardCutoffReached(address player, uint64 fromTs) internal view returns (bool) {
+        if (!hardAgeCutoffEnabled) return false;
+        uint64 firstSeen = accountFirstSeenAt[player];
+        if (firstSeen > 0) {
+            uint256 cutoff = uint256(firstSeen) + _effectiveMaxAgeSeconds(player);
+            if (hardCutoffEnabledAt > cutoff) cutoff = uint256(hardCutoffEnabledAt);
+            if (block.timestamp > cutoff) return true;
+        }
+        return !_isRateEligibleNonRetroactive(player, fromTs);
+    }
+
     function pendingMainPoolReward(address player) public view returns (uint256) {
         MinerSession memory s = miners[player];
         if (!s.active) return 0;
-        if (hardAgeCutoffEnabled) {
-            uint64 firstSeen = accountFirstSeenAt[player];
-            if (firstSeen > 0 && block.timestamp > uint256(firstSeen) + _effectiveMaxAgeSeconds(player)) {
-                return 0;
-            }
-            if (!_isRateEligibleNonRetroactive(player, s.lastClaimAt)) return 0;
-        }
+        if (_isHardCutoffReached(player, s.lastClaimAt)) return 0;
         uint256 liveReserve = currentPoolReserve();
         uint256 live = _computeBerthClampedElapsed(player, s.fleetId, s.lastClaimAt, liveReserve);
         return s.accruedReward + live;
@@ -656,7 +661,7 @@ contract MainPlanetPool is Ownable {
         delete miners[msg.sender];
         delete sessionLockedNewbieEndAt[msg.sender];
         if (activeMinerCount > 0) activeMinerCount -= 1;
-        emit MainPoolMiningStopped(msg.sender, fid, 0);
+        emit MainPoolMiningStopped(msg.sender, fid, settled);
     }
 
     function _settleAndCreditDirect(address player, uint256 fleetId, bool inNewbie)
@@ -750,6 +755,17 @@ contract MainPlanetPool is Ownable {
         returns (uint256 boundPart, uint256 tradablePart)
     {
         MinerSession storage s = miners[player];
+        if (_isHardCutoffReached(player, s.lastClaimAt)) {
+            uint256 voided = accruedBound[player] + accruedTradable[player];
+            if (voided > 0) {
+                uint256 cap = gameConfig.mainPoolTotalCapacity();
+                poolReserve = poolReserve + voided > cap ? cap : poolReserve + voided;
+            }
+            accruedBound[player] = 0;
+            accruedTradable[player] = 0;
+            s.accruedReward = 0;
+            return (0, 0);
+        }
         bool forceBound = inNewbie
             || (accountFirstSeenAt[player] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(player));
         uint256 savedBound = accruedBound[player];

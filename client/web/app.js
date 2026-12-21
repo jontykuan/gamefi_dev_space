@@ -1844,6 +1844,9 @@ async function estimateGasWithBuffer(from, to, data, fallbackGasHex = "0x186a00"
 
 function isDefinitePreBroadcastError(err) {
   if (!err) return false;
+  if (err.isDefinitePreBroadcast === true || err.isAccountSwitched === true || err.isChainSwitched === true) {
+    return true;
+  }
   const code = err.code ?? err.cause?.code;
   if (code === 4001 || code === "ACTION_REJECTED") return true;
   const msg = String(err.message || err.shortMessage || err || "");
@@ -1873,15 +1876,56 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   if (!activeAccount) {
     throw new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
   }
+  // U-24 P0 #2: Strictly local explicitTxCtx — ZERO global shared-map fallback!
+  const parentCtx = explicitTxCtx || null;
+
+  // U-24b P0 #4: Bind (chainId, account) to action start; force-verify BEFORE every sendTx!
+  const expectedAccount = parentCtx?.account ? String(parentCtx.account).trim().toLowerCase() : null;
+  const expectedChainId = parentCtx?.chainId != null ? Number(parentCtx.chainId) : null;
   const senderAccount = activeAccount;
+  if (expectedChainId && Number(targetChainId) !== expectedChainId) {
+    const chainSwErr = new Error(`偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${targetChainId}），已中止廣播以防誤送至錯誤網路。`);
+    chainSwErr.isChainSwitched = true;
+    chainSwErr.isDefinitePreBroadcast = true;
+    throw chainSwErr;
+  }
+  if (expectedAccount && String(senderAccount).trim().toLowerCase() !== expectedAccount) {
+    const accSwErr = new Error(`偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
+    accSwErr.isAccountSwitched = true;
+    accSwErr.isDefinitePreBroadcast = true;
+    throw accSwErr;
+  }
+
+  // U-24b P0 #3: Reset per-tx flags on parentCtx at the start of every new tx in a multi-tx action
+  // so a previously confirmed approve tx NEVER masks a subsequent main tx's broadcastUnknown/timedOut!
+  if (parentCtx) {
+    parentCtx.confirmedOnChain = false;
+    parentCtx.broadcastUnknown = false;
+    parentCtx.timedOut = false;
+    parentCtx.txHash = null;
+  }
+
   const nonceBeforeSend = await fetchAccountNonce(senderAccount);
   const resolvedGas =
     !gasLimit || gasLimit === "auto"
       ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00")
       : gasLimit;
 
-  // U-24 P0 #2: Strictly local explicitTxCtx — ZERO global shared-map fallback!
-  const parentCtx = explicitTxCtx || null;
+  // Re-check account/chain right before invoking wallet/RPC eth_sendTransaction
+  const liveAccCheck = String(activeAccount || "").trim().toLowerCase();
+  const liveChainCheck = Number(activeChainId || targetChainId);
+  if (expectedChainId && liveChainCheck !== expectedChainId) {
+    const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播。`);
+    chainSwErr.isChainSwitched = true;
+    chainSwErr.isDefinitePreBroadcast = true;
+    throw chainSwErr;
+  }
+  if (expectedAccount && liveAccCheck !== expectedAccount) {
+    const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
+    accSwErr.isAccountSwitched = true;
+    accSwErr.isDefinitePreBroadcast = true;
+    throw accSwErr;
+  }
 
   let txHash;
   try {
@@ -2182,7 +2226,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAc
     deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
     // U-18b / U-24 P0 #1: If a txHash was broadcast OR broadcast outcome is unknown and not confirmed on-chain,
     // NEVER clear tx_lock — keep locked (in localStorage AND memoryTxLocks) and delegate unlock to reconcile!
-    const mustKeepLocked = Boolean((ctx.txHash || ctx.broadcastUnknown) && !succeeded && !ctx.confirmedOnChain);
+    const mustKeepLocked = Boolean(ctx.broadcastUnknown || ctx.timedOut || (ctx.txHash && !succeeded && !ctx.confirmedOnChain));
     if (mustKeepLocked) {
       writeTxLock({
         actionKey,
@@ -4743,7 +4787,7 @@ if (el("btnExportSalt")) {
         log.textContent = "目前本地沒有可匯出的艦隊 salt 資料。";
         return;
       }
-      const backup = await exportEncryptedSaltVault(entries, pass, activeAccount, { requireAccount: true });
+      const backup = await exportEncryptedSaltVault(entries, pass, activeAccount);
       el("saltBackupJson").value = backup;
       const filename = buildSaltBackupFilename(activeChainId);
       triggerJsonDownload(filename, backup);

@@ -403,7 +403,7 @@ async function main() {
 
     // 5a. exportEncryptedSaltVault with requireAccount: true rejects when disconnected
     await assert.rejects(
-      () => exportEncryptedSaltVault(recA, "pass1234", null, { requireAccount: true }),
+      () => exportEncryptedSaltVault(recA, "pass1234", null),
       /未連線有效錢包帳號/
     );
     await assert.rejects(
@@ -424,12 +424,12 @@ async function main() {
       },
     };
     await assert.rejects(
-      () => exportEncryptedSaltVault(mixedRecs, "pass1234", ACC_A, { requireAccount: true }),
+      () => exportEncryptedSaltVault(mixedRecs, "pass1234", ACC_A),
       /跨帳號/
     );
 
     // 5c. Valid export succeeds when connected
-    const vaultJson = await exportEncryptedSaltVault(recA, "pass1234", ACC_A, { requireAccount: true });
+    const vaultJson = await exportEncryptedSaltVault(recA, "pass1234", ACC_A);
 
     // 5d. Tampered outer account rejected by importEncryptedSaltVault
     const tamperedOuter = JSON.parse(vaultJson);

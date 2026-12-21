@@ -95,7 +95,7 @@ contract S32a1_GovernanceAndExploreRefundTest is Test {
 
         uint256 boundBeforeStop = deploy.ledger().boundBalance(alice, 0);
         vm.expectEmit(true, true, false, true, address(pool));
-        emit MainPlanetPool.MainPoolMiningStopped(alice, fid, 0);
+        emit MainPlanetPool.MainPoolMiningStopped(alice, fid, expectedPending);
         vm.prank(alice);
         pool.stopMining();
         assertGt(deploy.ledger().boundBalance(alice, 0), boundBeforeStop, "S-34a: stopMining must settle accrued pending, never confiscate");

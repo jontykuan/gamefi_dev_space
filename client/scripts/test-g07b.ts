@@ -79,14 +79,14 @@ async function main() {
 
   console.log("=== G-07b Test 2: Encrypted Salt Export -> Clear Cache -> Import -> Real UltraHonk Proof ===");
   const storage = new MemoryStorage();
-  const fleetKey = "aether:fleet:84532:0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e:1";
+  const fleetKey = "aether:fleet:0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e:84532:0x0000000000000000000000000000000000000001:1";
   storage.setItem(
     fleetKey,
     JSON.stringify({ x: "10", y: "20", z: "30", salt: "12345678901234567890" })
   );
 
   const exported = collectAetherSecretsFromStorage(storage);
-  const backupJson = await exportEncryptedSaltVault(exported, "aether-beta-secret-pass");
+  const backupJson = await exportEncryptedSaltVault(exported, "aether-beta-secret-pass", "0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e");
 
   // Clear cache completely
   const removed = clearAetherSecretsFromStorage(storage);

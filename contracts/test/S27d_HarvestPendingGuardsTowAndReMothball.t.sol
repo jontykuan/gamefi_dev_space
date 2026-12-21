@@ -72,9 +72,9 @@ contract S27d_HarvestPendingGuardsTowAndReMothballTest is Test {
         // Remainder preserved in fleetPendingSaved (NOT deleted!)
         uint256 saved = docking.fleetPendingSaved(fAlice);
         assertGt(saved, 0);
-        // Vein only consumed small gross corresponding to 5 net (not full 5h yield!)
+        // S-36b: veinRemaining immediately deducts both credited gross AND fleetPendingSaved for strict conservation
         uint256 veinUsed = veinBefore - fac.getVeinRemaining(pid, 1);
-        assertLe(veinUsed, 8);
+        assertGe(veinUsed, saved + credited);
 
         // Unload cargo and claim again -> saved remainder is delivered!
         vm.startPrank(alice);

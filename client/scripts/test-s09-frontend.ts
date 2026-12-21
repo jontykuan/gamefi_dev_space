@@ -361,22 +361,22 @@ async function main() {
   const store = new MemoryStorage();
   assert.equal(getSaltBackupStatus(store).needsBackup, false);
 
-  store.setItem("aether:fleet:1", JSON.stringify({ x: "0", y: "0", z: "0", salt: "987654321" }));
+  store.setItem("aether:fleet:0x1111111111111111111111111111111111111111:84532:0x0000000000000000000000000000000000000001:1", JSON.stringify({ x: "0", y: "0", z: "0", salt: "987654321" }));
   const beforeBackup = getSaltBackupStatus(store);
   assert.equal(beforeBackup.secretCount, 1);
   assert.equal(beforeBackup.needsBackup, true);
 
   const secrets = collectAetherSecretsFromStorage(store);
-  const encrypted = await exportEncryptedSaltVault(secrets, "aether-s09-pass");
+  const encrypted = await exportEncryptedSaltVault(secrets, "aether-s09-pass", "0x1111111111111111111111111111111111111111");
   markSaltBackupCompleted(store, Object.keys(secrets).length);
   assert.equal(getSaltBackupStatus(store).needsBackup, false);
   assert.equal(buildSaltBackupFilename(84532), "aether-salt-backup-chain84532.json");
 
   // Simulate cache clear + restore
-  store.removeItem("aether:fleet:1");
+  store.removeItem("aether:fleet:0x1111111111111111111111111111111111111111:84532:0x0000000000000000000000000000000000000001:1");
   assert.equal(getSaltBackupStatus(store).secretCount, 0);
   const restored = await importEncryptedSaltVault(encrypted, "aether-s09-pass");
-  assert.equal(restored["aether:fleet:1"].salt, "987654321");
+  assert.equal(restored["aether:fleet:0x1111111111111111111111111111111111111111:84532:0x0000000000000000000000000000000000000001:1"].salt, "987654321");
   console.log("[PASS] 5. Salt backup UX lifecycle (needsBackup alert, encrypted export, markBackedUp, restore) verified.");
 
   console.log("=== ALL S-09 FRONTEND TESTS PASSED ===");
