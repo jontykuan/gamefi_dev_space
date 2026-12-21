@@ -86,8 +86,9 @@ contract S27c_EpochPruningAndEscrowBoundariesTest is Test {
         cfg.setMainPoolParams(18e18, 1_000e18, 1_000);
         assertEq(pool.currentPoolReserve(), beforeReserve);
 
-        // Set newbieOrbitDuration = 0 -> Alice's active session snapshot still lets her claim without FleetNotDockedAtMainPlanet revert
+        // S-34a: mutating newbie/cutoff params while active miners exist reverts ParamLocked
         vm.prank(deployer);
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
         pool.setNewbieAndCutoffParams(1 days, 800e18, 45 days, 1_000);
         vm.prank(alice);
         uint256 reward = pool.claimMainPoolReward();

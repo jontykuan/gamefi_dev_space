@@ -37,7 +37,7 @@ contract S25b2_BerthHarvestSettlementAndRecallTest is Test {
     function setUp() public {
         vm.warp(1_700_000_000);
         deploy = new DeployAether();
-        deploy.run(deployer);
+        deploy.runWithVerifier(deployer, address(new MockAcceptVerifierS25b2()));
 
         fsm = deploy.fsm();
         roster = deploy.roster();
@@ -54,8 +54,6 @@ contract S25b2_BerthHarvestSettlementAndRecallTest is Test {
         cargo.setAuthorizedModule(address(this), true);
         roster.setAuthorizedModule(address(this), true);
         planets.setMinter(address(this), true);
-        // Disable ZK move verifier for unit testing initiateMove berth release
-        fsm.setMoveVerifier(address(new MockAcceptVerifierS25b2()));
         vm.stopPrank();
 
         fuel.mint(alice, 100_000e18);

@@ -448,6 +448,12 @@ library PlanetDockingBerthLib {
         return (true, 0, idleExp, 0);
     }
 
+    struct FeeWindow {
+        uint64 dockAnchorAt;
+        uint64 segStartAt;
+        uint64 paidUntil;
+    }
+
     function collectDockingFee(
         PlanetDockingHarvestLib.ExtStorage storage s,
         PlanetDockingHarvestLib.Deps memory d,
@@ -456,22 +462,21 @@ library PlanetDockingBerthLib {
         uint256 planetId,
         uint256 durationHours,
         uint256 maxFeePerHour,
-        uint64 segStartAt,
-        uint64 paidUntil
+        FeeWindow memory w
     ) external returns (uint256 feePerHour, uint256 totalFee) {
         bool isOwner = address(d.planets) != address(0) && d.planets.ownerOf(planetId) == msg.sender;
-        if (isOwner) {
-            return (0, 0);
-        }
-        feePerHour = address(d.planetInfra) != address(0) ? d.planetInfra.planetDockingFeePerHour(planetId) : 0;
-        if (feePerHour > maxFeePerHour) {
+        feePerHour = isOwner ? 0 : (address(d.planetInfra) != address(0) ? d.planetInfra.planetDockingFeePerHour(planetId) : 0);
+        if (!isOwner && feePerHour > maxFeePerHour) {
             revert DockingFeeExceedsMax(planetId, feePerHour, maxFeePerHour);
         }
-        if (planetId != 1 && feePerHour < 1e15 && paidUntil > block.timestamp) {
-            uint256 remSec = uint256(paidUntil) - block.timestamp;
-            if (remSec > 168 hours) {
-                revert ZeroFeeOuterDockCapExceeded(planetId, (remSec + 1 hours - 1) / 1 hours, 168);
+        if (planetId != 1 && (isOwner || feePerHour < 1e15)) {
+            uint256 totalSec = w.paidUntil > w.dockAnchorAt ? uint256(w.paidUntil) - uint256(w.dockAnchorAt) : 0;
+            if (totalSec > 168 hours) {
+                revert ZeroFeeOuterDockCapExceeded(planetId, (totalSec + 1 hours - 1) / 1 hours, 168);
             }
+        }
+        if (isOwner) {
+            return (0, 0);
         }
         totalFee = feePerHour * durationHours;
         if (totalFee > 0) {
@@ -500,11 +505,11 @@ library PlanetDockingBerthLib {
             {
                 IPlanetDockingTypes.PrepaidEscrow storage esc = prepaidEscrows[fleetId];
                 if (esc.paidStartAt == 0) {
-                    esc.paidStartAt = segStartAt;
+                    esc.paidStartAt = w.segStartAt;
                 }
                 esc.remainingFuel += usedUnbound;
                 esc.remainingBound += usedBound;
-                esc.paidUntilAt = paidUntil;
+                esc.paidUntilAt = w.paidUntil;
                 esc.payer = msg.sender;
                 esc.planetOwner = planetOwner;
                 esc.isBoundPlanet = address(d.planets) != address(0) && d.planets.isBoundPlanet(planetId);
@@ -513,8 +518,8 @@ library PlanetDockingBerthLib {
                 s,
                 fleetId,
                 PlanetDockingHarvestLib.PrepaidSegment({
-                    startAt: segStartAt,
-                    endAt: paidUntil,
+                    startAt: w.segStartAt,
+                    endAt: w.paidUntil,
                     remainingFuel: usedUnbound,
                     remainingBound: usedBound
                 })

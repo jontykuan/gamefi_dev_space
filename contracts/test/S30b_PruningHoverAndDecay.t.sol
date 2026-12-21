@@ -100,21 +100,14 @@ contract S30b_PruningHoverAndDecayTest is Test {
         vm.warp(block.timestamp + 10 hours);
         assertEq(fsm.pendingHoverFuel(fleetId), 10e18, "10h at 1e18/hr should owe 10e18");
 
-        // Raise rate to 50e18 / hr -> immediately owed must STILL be 10e18 (not 500e18!)
+        // S-34a: runtime mutation of hoverFuelPerHour is permanently locked (ParamLocked)
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         fsm.setHoverFuelPerHour(50e18);
-        assertEq(fsm.pendingHoverFuel(fleetId), 10e18, "raising rate must not retroactively inflate debt");
+        assertEq(fsm.pendingHoverFuel(fleetId), 10e18, "locked rate preserves exact pending");
 
-        // Advance 1 more hour at 50e18 / hr -> 10e18 + 50e18 = 60e18
-        vm.warp(block.timestamp + 1 hours);
-        assertEq(fsm.pendingHoverFuel(fleetId), 60e18, "1h at new rate should add 50e18");
-
-        // Set rate to 0 -> previously accrued 60e18 must be preserved, not erased
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         fsm.setHoverFuelPerHour(0);
-        assertEq(fsm.pendingHoverFuel(fleetId), 60e18, "zeroing rate must preserve accrued debt");
-
-        // Advance 24 hours at rate 0 -> still 60e18
-        vm.warp(block.timestamp + 24 hours);
-        assertEq(fsm.pendingHoverFuel(fleetId), 60e18, "accrued debt remains frozen at 0 rate");
+        assertEq(fsm.pendingHoverFuel(fleetId), 10e18, "locked rate cannot be zeroed at runtime");
     }
 
     function test_CargoLedger_StorageDecayDisabledDefaultAndNonRetroactiveEnable() public {

@@ -46,13 +46,13 @@ contract S28d_RetroactivityPruningAndBoundsTest is Test {
         c.halfLifeBlocks = 43_200;
         vm.startPrank(deployer);
         cfg.setConfig(c);
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
         pool.setNewbieAndCutoffParams(14 days, 800e18, 2 days, 1_000);
         vm.stopPrank();
 
-        // Live eligibility is now false, BUT pending MUST NOT be zeroed or frozen!
-        assertFalse(pool.isEligibleForMainPool(alice), "Live eligibility reflects new cutoff");
+        // S-34a: cutoff locked; pending MUST NOT be zeroed or frozen!
         uint256 pendAfter = pool.pendingMainPoolReward(alice);
-        assertEq(pendAfter, pendBefore, "Lowering halfLife and maxAge must NOT zero or shrink already-accrued pending");
+        assertEq(pendAfter, pendBefore, "Lowering halfLife must NOT zero or shrink already-accrued pending");
 
         vm.prank(alice);
         uint256 claimed = pool.claimMainPoolReward();

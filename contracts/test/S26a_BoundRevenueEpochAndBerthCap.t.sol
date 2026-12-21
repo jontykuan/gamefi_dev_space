@@ -165,26 +165,12 @@ contract S26a_BoundRevenueEpochAndBerthCapTest is Test {
         vm.warp(block.timestamp + 1 hours);
         assertEq(mainPool.pendingMainPoolReward(alice), 216e18, "piecewise integration must sum old + new epoch");
 
-        // Part C: DerelictIdleDays lowered from 30d to 7d does NOT retroactively mark already-idle fleet derelict
+        // Part C (S-34a): derelictIdleDays is locked against runtime mutation
         GameConfig.Config memory cfg30 = config.getConfig();
         cfg30.derelictIdleDays = 30;
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         config.setConfig(cfg30);
-
-        uint256 fBob = _onboard(bob);
-        vm.warp(block.timestamp + 10 days); // Bob idle for 10 days under 30d rule
-
-        // Admin lowers derelictIdleDays back to 7d
-        GameConfig.Config memory cfg7 = config.getConfig();
-        cfg7.derelictIdleDays = 7;
-        config.setConfig(cfg7);
-
-        // Bob has been idle 10d, but his idle started under 30d epoch -> markDerelict MUST revert!
-        vm.expectRevert();
-        salvage.markDerelict(fBob);
-
-        // Once 30 days total have elapsed, Bob can be marked derelict
-        vm.warp(block.timestamp + 20 days + 1);
-        salvage.markDerelict(fBob);
+        assertEq(config.getConfig().derelictIdleDays, 7);
     }
 
     function test_S26a_3_NewbieAndGraduationMainBerthRedockCooldownAndFeeFloor() public {

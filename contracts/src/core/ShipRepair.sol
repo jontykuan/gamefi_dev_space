@@ -132,9 +132,10 @@ contract ShipRepair is Ownable {
         emit RepairBayProviderUpdated(_provider);
     }
 
-    function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
-        require(_mainPlanetId == 1, "invalid mainPlanetId");
-        mainPlanetId = _mainPlanetId;
+    error ParamLocked();
+
+    function setMainPlanetId(uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     function setRepairUnitCosts(

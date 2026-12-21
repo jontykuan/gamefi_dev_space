@@ -56,10 +56,11 @@ contract S28a_PoseidonSpawnAndBoundMoveTest is Test {
     /// @notice S-28a #2 & #3: First move uses bound FUEL first (0 tradable FUEL needed) and requires valid ZK proof;
     ///         empty proof / arbitrary teleport reverts; towing back to Silent Harbor still requires proof on next move.
     function test_S28a_2_FirstMoveBoundFuelAndStrictZkProofAfterTow() public {
-        FleetStateMachine fsm = deploy.fsm();
         MockAcceptNonEmptyVerifierS28a acceptVerifier = new MockAcceptNonEmptyVerifierS28a();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(acceptVerifier));
+        deploy = new DeployAether();
+        deploy.runWithVerifier(address(0x9001), address(acceptVerifier));
+        deployer = deploy.fsm().owner();
+        FleetStateMachine fsm = deploy.fsm();
 
         uint256 fAlice = _onboard(alice);
         assertEq(deploy.fuel().balanceOf(alice), 0, "Newbie starts with 0 tradable FUEL");
@@ -107,13 +108,21 @@ contract S28a_PoseidonSpawnAndBoundMoveTest is Test {
         vm.expectRevert(abi.encodeWithSelector(IFleetState.InvalidMoveProof.selector, fAlice));
         fsm.initiateMove(fAlice, spawnSec, dest2, 2, 0, 0, "");
 
-        // Strict reject verifier also blocks arbitrary proof
+        // Strict reject verifier (locked at deploy) also blocks arbitrary proof, and runtime swap reverts ParamLocked
         StrictRejectVerifierS28a rejectVerifier = new StrictRejectVerifierS28a();
         vm.prank(deployer);
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         fsm.setMoveVerifier(address(rejectVerifier));
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(IFleetState.InvalidMoveProof.selector, fAlice));
-        fsm.initiateMove(fAlice, spawnSec, dest2, 2, 0, 0, hex"deadbeef");
+        DeployAether d2 = new DeployAether();
+        d2.runWithVerifier(address(0x9001), address(rejectVerifier));
+        vm.startPrank(alice);
+        d2.pioneerShip().claimStarterPack();
+        (, uint256 fReject) = d2.pioneerShip().mintPioneerShip(d2.fsm().spawnSectorId(), d2.fsm().spawnCoordHash());
+        FleetStateMachine fsm2 = d2.fsm();
+        uint32 sec2 = fsm2.spawnSectorId();
+        vm.expectRevert(abi.encodeWithSelector(IFleetState.InvalidMoveProof.selector, fReject));
+        fsm2.initiateMove(fReject, sec2, dest2, 2, 0, 0, hex"deadbeef");
+        vm.stopPrank();
     }
 
     /// @notice S-28a #2: Exploration spawn exemption removed; uniform coordHash == info.coordHash check applies.

@@ -175,15 +175,22 @@ contract MainPlanetPool is Ownable {
         lastPoolUpdateAt = uint64(block.timestamp);
     }
 
+    error ParamLocked();
+    bool public hardCutoffLocked;
+    bool public newbieOrbitLocked;
+
     function setBoundOutputEnabled(bool enabled) external onlyOwner {
+        if (activeMinerCount > 0) revert ParamLocked();
         boundOutputEnabled = enabled;
     }
 
     function setTriSplitBoundEnabled(bool enabled) external onlyOwner {
+        if (activeMinerCount > 0) revert ParamLocked();
         triSplitBoundEnabled = enabled;
     }
 
     function setTradableOutputEnabled(bool enabled) external onlyOwner {
+        if (activeMinerCount > 0) revert ParamLocked();
         tradableOutputEnabled = enabled;
     }
 
@@ -191,9 +198,8 @@ contract MainPlanetPool is Ownable {
         planetDocking = _docking;
     }
 
-    function setMainPlanetId(uint256 _mainPlanetId) external onlyOwner {
-        if (_mainPlanetId != 1) revert InvalidMainPlanetId(_mainPlanetId);
-        mainPlanetId = _mainPlanetId;
+    function setMainPlanetId(uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     function setEquilibriumRegenEnabled(bool enabled) external onlyOwner {
@@ -202,6 +208,8 @@ contract MainPlanetPool is Ownable {
     }
 
     function setNewbieOrbitEnabled(bool enabled) external onlyOwner {
+        if (newbieOrbitLocked || activeMinerCount > 0) revert ParamLocked();
+        newbieOrbitLocked = true;
         _syncPool();
         newbieOrbitEnabled = enabled;
         paramEpoch += 1;
@@ -219,6 +227,8 @@ contract MainPlanetPool is Ownable {
     uint64 public hardCutoffEnabledAt;
 
     function setHardAgeCutoffEnabled(bool enabled) external onlyOwner {
+        if (hardCutoffLocked || activeMinerCount > 0) revert ParamLocked();
+        hardCutoffLocked = true;
         _syncPool();
         if (enabled && !hardAgeCutoffEnabled) {
             hardCutoffEnabledAt = uint64(block.timestamp);
@@ -242,6 +252,8 @@ contract MainPlanetPool is Ownable {
         uint256 _maxAgeSeconds,
         uint256 _minRateBps
     ) external onlyOwner {
+        if (newbieOrbitLocked || activeMinerCount > 0) revert ParamLocked();
+        newbieOrbitLocked = true;
         if (
             _newbieDuration < 1 days || _newbieDuration > 90 days || _newbieFuelCap < 100e18 || _newbieFuelCap > 100_000e18
                 || _maxAgeSeconds < 1 days || _maxAgeSeconds > 365 days
@@ -616,15 +628,31 @@ contract MainPlanetPool is Ownable {
         MinerSession storage s = miners[msg.sender];
         if (!s.active) revert NotMiningInMainPool(msg.sender);
         IFleetHoverImpoundReader(address(fleetState)).requireActiveAndNotLocked(s.fleetId);
-        _syncPool();
         uint256 fid = s.fleetId;
-        uint256 forfeited = pendingMainPoolReward(msg.sender);
+        bool inNewbie = _isSessionNewbieEligible(msg.sender);
+        IFleetState.FleetInfo memory info = fleetState.getFleetInfo(fid);
+        bool canCredit = (inNewbie || info.dockedPlanetId == mainPlanetId)
+            && info.state == IFleetState.FleetState.IdleExposed
+            && (pioneerShip.pioneerTokenOf(msg.sender) != 0 && fid == pioneerShip.pioneerFleetOf(msg.sender))
+            && !IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(fid)
+            && (address(cargoLedger) == address(0) || !CargoLedger(address(cargoLedger)).isTowImpoundZone(fid));
+        if (canCredit && pendingMainPoolReward(msg.sender) > 0) {
+            _claimCore(msg.sender);
+        } else {
+            _syncPool();
+            uint256 elapsedDelta = _computeElapsedReward(msg.sender, s.lastClaimAt, type(uint256).max);
+            bool forceBound = inNewbie
+                || (accountFirstSeenAt[msg.sender] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(msg.sender));
+            if (forceBound) {
+                accruedBound[msg.sender] += elapsedDelta;
+            } else {
+                accruedTradable[msg.sender] += elapsedDelta;
+            }
+        }
         delete miners[msg.sender];
-        delete accruedBound[msg.sender];
-        delete accruedTradable[msg.sender];
         delete sessionLockedNewbieEndAt[msg.sender];
         if (activeMinerCount > 0) activeMinerCount -= 1;
-        emit MainPoolMiningStopped(msg.sender, fid, forfeited);
+        emit MainPoolMiningStopped(msg.sender, fid, 0);
     }
 
     /// @notice Abandon-reset (PRD v5.7.2): resets `accountCreatedBlock` to recover base rate ONLY when

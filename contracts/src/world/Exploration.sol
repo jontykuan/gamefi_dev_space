@@ -223,21 +223,7 @@ contract Exploration {
         if (spawned) {
             zonePlanetCount[c.zoneId] += 1;
             sectorPlanetCount[c.sectorId] = sectorN + 1;
-            uint16 resourceId = uint16((uint256(rand) % 16) + 1);
-            uint256 reserves = 10_000 + (uint256(rand >> 16) % 90_000);
-            uint8 maxScale = uint8((uint256(rand >> 32) % 3) + 1);
-            planetId = planets.mintPlanetWithCoordHash(
-                c.explorer,
-                c.zoneId,
-                c.sectorId,
-                resourceId,
-                reserves,
-                maxScale,
-                c.coordHash
-            );
-            if (commitPaidWithBound[chunkId]) {
-                planets.markBoundPlanet(planetId);
-            }
+            planetId = _mintExploredPlanet(chunkId, c, rand);
             if (!firstDiscoveryBonusPaid[planetId]) {
                 firstDiscoveryBonusPaid[planetId] = true;
                 uint256 bonus = computeFirstDiscoveryBonus();
@@ -254,6 +240,19 @@ contract Exploration {
         }
 
         emit ChunkExploreFinalized(chunkId, c.explorer, spawned, planetId);
+    }
+
+    function _mintExploredPlanet(bytes32 chunkId, ExploreCommit storage c, bytes32 rand) internal returns (uint256) {
+        return planets.mintPlanetWithCoordHashAndBound(
+            c.explorer,
+            c.zoneId,
+            c.sectorId,
+            uint16((uint256(rand) % 16) + 1),
+            10_000 + (uint256(rand >> 16) % 90_000),
+            uint8((uint256(rand >> 32) % 3) + 1),
+            c.coordHash,
+            commitPaidWithBound[chunkId]
+        );
     }
 
     /// @notice S-32a1: Refunds 25 bound FUEL (retaining 30 FUEL sunk penalty) once an unfinalized explore commit expires.

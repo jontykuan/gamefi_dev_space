@@ -26,13 +26,9 @@ contract S32a2_DetachRollingAndHarvestVeinTest is Test {
     function setUp() public {
         deploy = new DeployAether();
         vm.warp(1_700_000_000);
-        deploy.run(address(0x9001));
-        deployer = deploy.fsm().owner();
-
         MockAcceptVerifierS32a2 verifier = new MockAcceptVerifierS32a2();
-        FleetStateMachine fsm = deploy.fsm();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(verifier));
+        deploy.runWithVerifier(address(0x9001), address(verifier));
+        deployer = deploy.fsm().owner();
     }
 
     function test_DetachGraduatedUsesLockedCfgNotGlobalChanges() public {

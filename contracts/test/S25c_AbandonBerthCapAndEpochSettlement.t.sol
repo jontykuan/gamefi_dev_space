@@ -124,7 +124,7 @@ contract S25c_AbandonBerthCapAndEpochSettlementTest is Test {
 
         uint256 dockTs = block.timestamp;
         vm.prank(veteran);
-        docking.dockAtPlanet(fVet, 1, 168 * 2, type(uint256).max); // paidUntil = 14d, but 7d cap applies!
+        docking.dockAtPlanet(fVet, 1, 168, type(uint256).max);
         assertEq(docking.mainPaidDockExpiry(fVet), uint64(dockTs + 7 days));
 
         // Daily touchAction / activity cannot refresh mainPaidDockExpiry

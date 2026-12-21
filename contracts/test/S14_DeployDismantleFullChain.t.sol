@@ -219,7 +219,6 @@ contract S14_DeployDismantleFullChainTest is Test {
         sy.setRepairBayProvider(address(new MockBayS14()));
 
         uint256 p1 = planets.mintPlanet(makeAddr("treasury"), 1, 1, 1_000_000, 3);
-        sy.setMainPlanetId(p1);
 
         uint256 fId = fsm.createFleet(player, 1, keccak256("s14_adv"));
         fuel.mint(player, 5_000e18);

@@ -139,6 +139,32 @@ contract PlanetNFT is ERC721, Ownable {
         uint8 maxScale,
         bytes32 coordHash
     ) external returns (uint256 planetId) {
+        return _mintPlanetWithCoordHash(to, zoneId, sectorId, resourceId, totalReserves, maxScale, coordHash, false);
+    }
+
+    function mintPlanetWithCoordHashAndBound(
+        address to,
+        uint32 zoneId,
+        uint32 sectorId,
+        uint16 resourceId,
+        uint256 totalReserves,
+        uint8 maxScale,
+        bytes32 coordHash,
+        bool bound
+    ) external returns (uint256 planetId) {
+        return _mintPlanetWithCoordHash(to, zoneId, sectorId, resourceId, totalReserves, maxScale, coordHash, bound);
+    }
+
+    function _mintPlanetWithCoordHash(
+        address to,
+        uint32 zoneId,
+        uint32 sectorId,
+        uint16 resourceId,
+        uint256 totalReserves,
+        uint8 maxScale,
+        bytes32 coordHash,
+        bool bound
+    ) internal returns (uint256 planetId) {
         if (msg.sender != owner() && !minters[msg.sender]) revert UnauthorizedMinter(msg.sender);
         if (coordHash == bytes32(0)) revert InvalidCoordHash();
         if (occupiedCoordHash[coordHash]) revert CoordHashAlreadyOccupied(coordHash);
@@ -146,7 +172,6 @@ contract PlanetNFT is ERC721, Ownable {
         if (maxScale > MAX_PLANET_SCALE) maxScale = MAX_PLANET_SCALE;
         occupiedCoordHash[coordHash] = true;
         planetId = nextPlanetId++;
-        _safeMint(to, planetId);
         planetData[planetId] = PlanetData({
             zoneId: zoneId,
             resourceId: resourceId,
@@ -155,6 +180,10 @@ contract PlanetNFT is ERC721, Ownable {
         });
         planetCoord[planetId].sectorId = sectorId;
         planetCoordHash[planetId] = coordHash;
+        if (bound) {
+            isBoundPlanet[planetId] = true;
+        }
+        _safeMint(to, planetId);
 
         emit PlanetMintedWithCoordHash(planetId, to, zoneId, sectorId, coordHash);
     }

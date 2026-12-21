@@ -643,6 +643,9 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
     }
 
+    error ParamLocked();
+    bool public storageDecayLocked;
+    bool public vaultDecayLocked;
     uint256 public cumStorageDecayBpsSec;
     uint64 public lastStorageDecayUpdateAt;
     mapping(uint256 => mapping(uint16 => uint256)) public cargoDecayCumSnap;
@@ -657,7 +660,9 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     /// @notice S-11e / S-33a: Non-retroactive storage decay configuration via cumulative bps-second integrator.
     function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
+        if (storageDecayLocked) revert ParamLocked();
         require(bpsPerDay < 10_000, "invalid decay bps");
+        storageDecayLocked = true;
         cumStorageDecayBpsSec = currentCumStorageDecayBpsSec();
         lastStorageDecayUpdateAt = uint64(block.timestamp);
         if (enabled && !storageDecayEnabled) {
@@ -692,7 +697,9 @@ contract CargoLedger is ICargoLedger, Ownable {
     /// @notice S-11e: Settles accrued storage decay on a cargo slot (no-op when `storageDecayEnabled == false`).
     /// @notice S-12f: Owner updates planet vault storage decay reduction in bps (50%-95%, default 80%).
     function setPlanetVaultDecayReductionBps(uint256 reductionBps) external onlyOwner {
+        if (vaultDecayLocked) revert ParamLocked();
         require(reductionBps >= 5_000 && reductionBps <= 9_500, "invalid vault reduction bps");
+        vaultDecayLocked = true;
         planetVaultDecayReductionBps = reductionBps;
     }
 

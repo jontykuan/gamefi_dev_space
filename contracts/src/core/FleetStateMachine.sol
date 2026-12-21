@@ -81,9 +81,8 @@ contract FleetStateMachine is IFleetState, Ownable {
     /// @notice S-09a/S-30b: configurable hover fuel per hour (default 1 FUEL = 1e18, hard cap 100 FUEL/hr).
     uint256 public constant MAX_HOVER_FUEL_PER_HOUR = 100e18;
     uint256 public hoverFuelPerHour = DEFAULT_HOVER_FUEL_PER_HOUR;
-    uint256 public cumHoverRateSec;
-    uint64 public lastHoverRateUpdateAt;
-    mapping(uint256 => uint256) public fleetHoverCumSnap;
+    bool public hoverRateLocked;
+    bool public hoverScaleLocked;
     uint256 public fleetScaleMidBps = 15_000; // 4-7 ships: 1.5x
     uint256 public fleetScaleHighBps = 25_000; // 8-10 ships: 2.5x
     address public fleetRoster;
@@ -130,16 +129,26 @@ contract FleetStateMachine is IFleetState, Ownable {
     event HoverFuelDebtRepaid(uint256 indexed fleetId, address indexed payer, uint256 amount);
     error NoHoverFuelDebt(uint256 fleetId);
     error HoverFuelRateTooHigh(uint256 rate, uint256 maxRate);
+    error ParamLocked();
 
-    constructor() Ownable(msg.sender) {
-        lastHoverRateUpdateAt = uint64(block.timestamp);
-    }
+    constructor() Ownable(msg.sender) {}
+
+    error InvalidParam();
 
     modifier onlyModuleOrOwner() {
+        _checkModuleOrOwner();
+        _;
+    }
+
+    function _checkModuleOrOwner() internal view {
         if (msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedFleetCaller(msg.sender);
         }
-        _;
+    }
+
+    function _requireFleet(uint256 fleetId) internal view returns (FleetInfo storage f) {
+        f = _fleets[fleetId];
+        if (f.owner == address(0)) revert FleetNotFound(fleetId);
     }
 
     function setAuthorizedModule(address module, bool allowed) external onlyOwner {
@@ -176,11 +185,11 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setMoveVerifier(address _moveVerifier) external onlyOwner {
-        require(_moveVerifier != address(0), "zero verifier");
-        require(_moveVerifier.code.length > 0, "eoa verifier");
+        if (address(moveVerifier) != address(0)) revert ParamLocked();
+        if (_moveVerifier == address(0) || _moveVerifier.code.length == 0) revert InvalidParam();
         bytes32[] memory dummy = new bytes32[](7);
         try IMoveVerifier(_moveVerifier).verify(hex"00", dummy) returns (bool ok) {
-            require(!ok, "always-true verifier");
+            if (ok) revert InvalidParam();
         } catch {}
         moveVerifier = IMoveVerifier(_moveVerifier);
         emit MoveVerifierUpdated(_moveVerifier);
@@ -196,47 +205,14 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit MoveFuelPerUnitUpdated(newCost);
     }
 
-    uint256 private _cumHoverMidRateSec;
-    uint256 private _cumHoverHighRateSec;
-    mapping(uint256 => uint8) private _fleetHoverTierSnap;
-
-    function currentCumHoverRateSec() public view returns (uint256) {
-        uint64 lastUpd = lastHoverRateUpdateAt;
-        if (block.timestamp <= lastUpd) return cumHoverRateSec;
-        return cumHoverRateSec + hoverFuelPerHour * (block.timestamp - uint256(lastUpd));
-    }
-
-    function _tierOfFleet(uint256 fleetId) internal view returns (uint8) {
-        uint256 ships = getFleetShipCount(fleetId);
-        if (ships <= SCALE_TIER1_MAX_SHIPS) return 1;
-        if (ships <= SCALE_TIER2_MAX_SHIPS) return 2;
-        return 3;
-    }
-
-    function _currentTierCumHover(uint8 tier) internal view returns (uint256) {
-        uint256 dt = block.timestamp > lastHoverRateUpdateAt ? block.timestamp - uint256(lastHoverRateUpdateAt) : 0;
-        if (tier <= 1) return cumHoverRateSec + hoverFuelPerHour * dt;
-        if (tier == 2) return _cumHoverMidRateSec + Math.mulDiv(hoverFuelPerHour * dt, fleetScaleMidBps, BPS_DENOMINATOR);
-        return _cumHoverHighRateSec + Math.mulDiv(hoverFuelPerHour * dt, fleetScaleHighBps, BPS_DENOMINATOR);
-    }
-
-    function _flushHoverIntegrators() internal {
-        cumHoverRateSec = _currentTierCumHover(1);
-        _cumHoverMidRateSec = _currentTierCumHover(2);
-        _cumHoverHighRateSec = _currentTierCumHover(3);
-        lastHoverRateUpdateAt = uint64(block.timestamp);
-    }
-
     function _syncHoverSnap(uint256 fleetId) internal {
-        uint8 tier = _tierOfFleet(fleetId);
         lastHoverSettleAt[fleetId] = uint64(block.timestamp);
-        _fleetHoverTierSnap[fleetId] = tier;
-        fleetHoverCumSnap[fleetId] = _currentTierCumHover(tier);
     }
 
     function setHoverFuelPerHour(uint256 newRate) external onlyOwner {
+        if (hoverRateLocked || nextFleetId > 1) revert ParamLocked();
         if (newRate > MAX_HOVER_FUEL_PER_HOUR) revert HoverFuelRateTooHigh(newRate, MAX_HOVER_FUEL_PER_HOUR);
-        _flushHoverIntegrators();
+        hoverRateLocked = true;
         hoverFuelPerHour = newRate;
         emit HoverFuelPerHourUpdated(newRate);
     }
@@ -244,8 +220,9 @@ contract FleetStateMachine is IFleetState, Ownable {
     uint256 public constant MAX_SCALE_MAINTENANCE_BPS = 30_000;
 
     function setFleetScaleMaintenanceBps(uint256 midBps, uint256 highBps) external onlyOwner {
-        require(midBps >= BPS_DENOMINATOR && highBps >= midBps && highBps <= MAX_SCALE_MAINTENANCE_BPS, "invalid scale bps");
-        _flushHoverIntegrators();
+        if (hoverScaleLocked || nextFleetId > 1) revert ParamLocked();
+        if (midBps < BPS_DENOMINATOR || highBps < midBps || highBps > MAX_SCALE_MAINTENANCE_BPS) revert InvalidParam();
+        hoverScaleLocked = true;
         fleetScaleMidBps = midBps;
         fleetScaleHighBps = highBps;
     }
@@ -305,8 +282,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function requireActiveAndNotLocked(uint256 fleetId) public view {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (f.state != FleetState.IdleExposed && f.state != FleetState.Stealth) {
             revert FleetStateLocked(fleetId, f.state);
         }
@@ -454,28 +430,17 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
         uint64 lastTs = lastHoverSettleAt[fleetId];
         if (lastTs == 0 || block.timestamp <= lastTs) return 0;
-        uint8 curTier = _tierOfFleet(fleetId);
-        uint8 snapTier = _fleetHoverTierSnap[fleetId];
-        if (snapTier == 0) snapTier = curTier;
-        uint256 curCum = _currentTierCumHover(snapTier);
-        uint256 snap = fleetHoverCumSnap[fleetId];
-        if (curCum <= snap) return 0;
-        uint256 delta = curCum - snap;
-        if (curTier != snapTier) {
-            uint256 curBps = curTier <= 1 ? BPS_DENOMINATOR : (curTier == 2 ? fleetScaleMidBps : fleetScaleHighBps);
-            uint256 snapBps = snapTier <= 1 ? BPS_DENOMINATOR : (snapTier == 2 ? fleetScaleMidBps : fleetScaleHighBps);
-            delta = Math.mulDiv(delta, curBps, snapBps);
-        }
-        uint256 bps = getFleetFuelBurnBps(fleetId);
-        return Math.mulDiv(delta, bps, 1 hours * BPS_DENOMINATOR);
+        uint256 elapsed = block.timestamp - uint256(lastTs);
+        uint256 scaleBps = getFleetScaleMaintenanceBps(fleetId);
+        uint256 base = Math.mulDiv(hoverFuelPerHour * elapsed, scaleBps, 1 hours * BPS_DENOMINATOR);
+        return Math.mulDiv(base, getFleetFuelBurnBps(fleetId), BPS_DENOMINATOR);
     }
 
     /// @notice S-09a: Lazily settles hover FUEL burn for `fleetId`.
     ///         Drains available FUEL to 0 and NEVER reverts when out of fuel.
     /// @notice S-12g2: Places a docked fleet into Mothball Hangar (0 progressive maintenance; locked from actions >= 24h).
     function mothballFleet(uint256 fleetId) external {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
         requireActiveAndNotLocked(fleetId);
         if (f.dockedPlanetId == 0) revert FleetMustBeDockedToMothball(fleetId);
@@ -498,8 +463,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function unmothballFleet(uint256 fleetId) external {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
         if (!isFleetMothballed[fleetId]) revert FleetNotMothballed(fleetId);
 
@@ -513,8 +477,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function settleHoverFuel(uint256 fleetId) public returns (uint256 burned, uint256 shortfall) {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         return _settleHoverFuel(fleetId);
     }
 
@@ -566,8 +529,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     /// @notice S-15c: Repays accumulated hover FUEL arrears and releases forced TowImpounded lock.
     function repayHoverFuelDebt(uint256 fleetId) external {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         uint256 debt = hoverFuelDebt[fleetId];
         if (debt == 0) revert NoHoverFuelDebt(fleetId);
         if (address(fuelToken) == address(0)) revert FuelTokenNotConfigured();
@@ -592,8 +554,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         uint64 dz,
         bytes calldata zkProof
     ) external returns (uint64 arrivalTimestamp, uint256 fuelCost) {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (msg.sender != f.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedFleetCaller(msg.sender);
         }
@@ -666,8 +627,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     /// @notice Completes an active `InTransit` move once `block.timestamp >= arrivalTimestamp`.
     ///         Transitions fleet to `IdleExposed` and emits `FleetSectorExposed(fleetId, targetSectorId)`.
     function completeMove(uint256 fleetId) external {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (msg.sender != f.owner && msg.sender != owner() && !authorizedModules[msg.sender]) {
             revert UnauthorizedFleetCaller(msg.sender);
         }
@@ -796,35 +756,22 @@ contract FleetStateMachine is IFleetState, Ownable {
     ///         - InBattle    -> IdleExposed, Stealth, Derelict
     ///         - Derelict    -> (none)
     function isTransitionAllowed(FleetState from, FleetState to) public pure override returns (bool) {
-        if (from == to) return false;
+        uint8 f = uint8(from);
+        uint8 t = uint8(to);
+        if (f == t) return false;
+        uint8 mask;
         if (from == FleetState.IdleExposed) {
-            return to == FleetState.Stealth
-                || to == FleetState.InTransit
-                || to == FleetState.CombatLocked
-                || to == FleetState.Derelict;
+            mask = uint8((1 << uint8(FleetState.Stealth)) | (1 << uint8(FleetState.InTransit)) | (1 << uint8(FleetState.CombatLocked)) | (1 << uint8(FleetState.Derelict)));
+        } else if (from == FleetState.Stealth) {
+            mask = uint8((1 << uint8(FleetState.IdleExposed)) | (1 << uint8(FleetState.InTransit)) | (1 << uint8(FleetState.SignalLost)) | (1 << uint8(FleetState.CombatLocked)) | (1 << uint8(FleetState.Derelict)));
+        } else if (from == FleetState.InTransit || from == FleetState.InBattle) {
+            mask = uint8((1 << uint8(FleetState.IdleExposed)) | (1 << uint8(FleetState.Stealth)));
+        } else if (from == FleetState.SignalLost) {
+            mask = uint8((1 << uint8(FleetState.Stealth)) | (1 << uint8(FleetState.Derelict)));
+        } else if (from == FleetState.CombatLocked) {
+            mask = uint8((1 << uint8(FleetState.InBattle)) | (1 << uint8(FleetState.Stealth)) | (1 << uint8(FleetState.IdleExposed)));
         }
-        if (from == FleetState.Stealth) {
-            return to == FleetState.IdleExposed
-                || to == FleetState.InTransit
-                || to == FleetState.SignalLost
-                || to == FleetState.CombatLocked
-                || to == FleetState.Derelict;
-        }
-        if (from == FleetState.InTransit) {
-            return to == FleetState.IdleExposed || to == FleetState.Stealth;
-        }
-        if (from == FleetState.SignalLost) {
-            return to == FleetState.Stealth || to == FleetState.Derelict;
-        }
-        if (from == FleetState.CombatLocked) {
-            return to == FleetState.InBattle
-                || to == FleetState.Stealth
-                || to == FleetState.IdleExposed;
-        }
-        if (from == FleetState.InBattle) {
-            return to == FleetState.IdleExposed || to == FleetState.Stealth;
-        }
-        return false; // Derelict is terminal
+        return (mask & (1 << t)) != 0;
     }
 
     /// @notice SignalLost, CombatLocked, InBattle, InTransit, IdleExposed, Derelict are NEVER targetable by gravity-wave radar.
@@ -836,8 +783,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     function transitionState(uint256 fleetId, FleetState to) external override onlyModuleOrOwner {
         if (isFleetMothballed[fleetId]) revert FleetIsMothballed(fleetId);
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         FleetState from = f.state;
         if (
             !isTransitionAllowed(from, to)
@@ -853,8 +799,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function touchAction(uint256 fleetId) external override onlyModuleOrOwner {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         f.lastActionAt = uint64(block.timestamp);
         emit FleetActionTouched(fleetId, f.lastActionAt);
     }
@@ -864,8 +809,7 @@ contract FleetStateMachine is IFleetState, Ownable {
         override
         onlyModuleOrOwner
     {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         f.sectorId = sectorId;
         f.coordHash = newCoordHash;
         f.moveNonce = newMoveNonce;
@@ -874,8 +818,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     function setDockedPlanet(uint256 fleetId, uint256 planetId) external override onlyModuleOrOwner {
         if (isFleetMothballed[fleetId] && planetId == 0) revert FleetIsMothballed(fleetId);
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         uint256 prevPlanet = f.dockedPlanetId;
         if (prevPlanet == 0 && planetId != 0) {
             _settleHoverFuel(fleetId);
@@ -890,8 +833,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setImmunity(uint256 fleetId, uint64 immuneUntil) external override onlyModuleOrOwner {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         f.immuneUntil = immuneUntil;
     }
 
@@ -912,8 +854,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     /// @notice Voluntarily abandons a fleet into terminal `Derelict` state (blocked while `CombatLocked`).
     function abandonFleet(uint256 fleetId) external override {
-        FleetInfo storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert FleetNotFound(fleetId);
+        FleetInfo storage f = _requireFleet(fleetId);
         if (f.owner != msg.sender) revert UnauthorizedFleetCaller(msg.sender);
         _requireNotLockedOrImpounded(fleetId);
         if (cargoLedger != address(0) && ILootLockReader(cargoLedger).isTowImpoundZone(fleetId)) {

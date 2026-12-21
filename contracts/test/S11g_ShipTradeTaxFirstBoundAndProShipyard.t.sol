@@ -55,7 +55,6 @@ contract S11g_ShipTradeTaxFirstBoundAndProShipyardTest is Test {
         shipyard.setFuelToken(address(fuel));
 
         mainPlanetId = planets.mintPlanet(makeAddr("treasury"), 1, 1, 1_000_000, 3);
-        shipyard.setMainPlanetId(mainPlanetId);
 
         address[3] memory users = [seller, buyer, factory];
         for (uint256 i = 0; i < 3; ++i) {

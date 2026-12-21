@@ -64,7 +64,7 @@ contract DockingAndHarvestTest is Test {
 
         vm.startPrank(alice);
         LegacyDockAlign.align(vm, planets, fsm, f1, planetId);
-        docking.dockAtPlanet(f1, planetId, 170, type(uint256).max);
+        docking.dockAtPlanet(f1, planetId, 168, type(uint256).max);
         docking.startDockedHarvest(f1);
         vm.stopPrank();
 
@@ -80,8 +80,8 @@ contract DockingAndHarvestTest is Test {
         uint256 harvested = docking.claimDockedHarvest(f1);
         assertEq(harvested, 26); // S-09e: 2h * 10 * scale(2) = 40 gross; 35% owner priority (14), 65% staker pool (26)
 
-        // Exactly 7 days after lastActionAt -> still active (must be strictly > 7 days)
-        vm.warp(block.timestamp + 7 days);
+        // At exact 168h paidUntil boundary (2h + 166h = 7d from dockedAt) -> still protected
+        vm.warp(block.timestamp + 166 hours);
         uint64 lastAction = fsm.getFleetInfo(f1).lastActionAt;
         LegacyDockAlign.align(vm, planets, fsm, f2, planetId);
         vm.prank(bob);

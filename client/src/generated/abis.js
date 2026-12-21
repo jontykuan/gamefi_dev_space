@@ -2183,7 +2183,7 @@ export const SHIPYARD_ABI = [
     "name": "setMainPlanetId",
     "inputs": [
       {
-        "name": "_mainPlanetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -3163,6 +3163,11 @@ export const SHIPYARD_ABI = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -5960,7 +5965,7 @@ export const RECIPE_ENGINE_ABI = [
     "name": "setMainPlanetId",
     "inputs": [
       {
-        "name": "_mainPlanetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -6212,6 +6217,11 @@ export const RECIPE_ENGINE_ABI = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -7551,6 +7561,19 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "function",
+    "name": "storageDecayLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "touchStorageDecayTimestamp",
     "inputs": [
       {
@@ -7723,6 +7746,19 @@ export const CARGO_LEDGER_ABI = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "vaultDecayLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "event",
@@ -8617,6 +8653,11 @@ export const CARGO_LEDGER_ABI = [
   },
   {
     "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "UnauthorizedLedgerCaller",
     "inputs": [
       {
@@ -9095,7 +9136,7 @@ export const ORDERBOOK_MARKET_ABI = [
     "name": "setMainPlanetId",
     "inputs": [
       {
-        "name": "_mainPlanetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -9500,6 +9541,11 @@ export const ORDERBOOK_MARKET_ABI = [
         "internalType": "uint64"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -10009,7 +10055,7 @@ export const PLANET_MARKET_ABI = [
     "name": "setMainPlanetId",
     "inputs": [
       {
-        "name": "newMainPlanetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -10372,6 +10418,11 @@ export const PLANET_MARKET_ABI = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -16328,6 +16379,19 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "function",
+    "name": "hardCutoffLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "highWaterFactorBps",
     "inputs": [],
     "outputs": [
@@ -16555,6 +16619,19 @@ export const MAIN_PLANET_POOL_ABI = [
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "newbieOrbitLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -16872,7 +16949,7 @@ export const MAIN_PLANET_POOL_ABI = [
     "name": "setMainPlanetId",
     "inputs": [
       {
-        "name": "_mainPlanetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -17448,6 +17525,11 @@ export const MAIN_PLANET_POOL_ABI = [
   },
   {
     "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "TowImpoundedCannotClaimMainPool",
     "inputs": [
       {
@@ -17785,32 +17867,6 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
-    "name": "cumHoverRateSec",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "currentCumHoverRateSec",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "directionTokens",
     "inputs": [],
     "outputs": [
@@ -17973,25 +18029,6 @@ export const FLEET_STATE_MACHINE_ABI = [
         "name": "",
         "type": "uint16",
         "internalType": "uint16"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "fleetHoverCumSnap",
-    "inputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -18354,6 +18391,32 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "function",
+    "name": "hoverRateLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hoverScaleLocked",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "initiateMove",
     "inputs": [
       {
@@ -18486,19 +18549,6 @@ export const FLEET_STATE_MACHINE_ABI = [
       }
     ],
     "stateMutability": "pure"
-  },
-  {
-    "type": "function",
-    "name": "lastHoverRateUpdateAt",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -19759,6 +19809,11 @@ export const FLEET_STATE_MACHINE_ABI = [
   },
   {
     "type": "error",
+    "name": "InvalidParam",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "InvalidSpawnLocation",
     "inputs": []
   },
@@ -19831,6 +19886,11 @@ export const FLEET_STATE_MACHINE_ABI = [
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -20426,6 +20486,19 @@ export const PLANET_INFRA_ABI = [
         "internalType": "uint256"
       }
     ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "mainPlanetCommFloorLocked",
+    "inputs": [],
     "outputs": [
       {
         "name": "",
@@ -21182,6 +21255,11 @@ export const PLANET_INFRA_ABI = [
   },
   {
     "type": "error",
+    "name": "ParamLocked",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "TaxTooHigh",
     "inputs": [
       {
@@ -21609,6 +21687,60 @@ export const PLANET_NFT_ABI = [
         "name": "coordHash",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "mintPlanetWithCoordHashAndBound",
+    "inputs": [
+      {
+        "name": "to",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "zoneId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "sectorId",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "resourceId",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "totalReserves",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "maxScale",
+        "type": "uint8",
+        "internalType": "uint8"
+      },
+      {
+        "name": "coordHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "bound",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "outputs": [

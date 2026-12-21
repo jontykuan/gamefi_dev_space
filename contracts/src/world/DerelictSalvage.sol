@@ -38,6 +38,8 @@ contract DerelictSalvage is Ownable {
     ShipHullRegistry public shipHullRegistry;
     address public planetDocking;
     bool public decayEnabled;
+    bool public decayToggleLocked;
+    error ParamLocked();
 
     // derelictFleetId => timestamp when marked Derelict (R-06 decay anchor)
     mapping(uint256 => uint64) public becameDerelictAt;
@@ -79,6 +81,8 @@ contract DerelictSalvage is Ownable {
     }
 
     function setDecayEnabled(bool enabled) external onlyOwner {
+        if (decayToggleLocked) revert ParamLocked();
+        decayToggleLocked = true;
         decayEnabled = enabled;
     }
 

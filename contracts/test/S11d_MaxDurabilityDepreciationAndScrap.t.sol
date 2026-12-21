@@ -46,7 +46,6 @@ contract S11d_MaxDurabilityDepreciationAndScrapTest is Test {
         fuel.setMinter(address(ledger), true);
 
         mainPlanetId = planets.mintPlanet(makeAddr("treasury"), 1, 1, 1_000_000, 3);
-        repair.setMainPlanetId(mainPlanetId);
 
         fleetId = fsm.createFleet(alice, 1, keccak256("s11d_alice"));
         // Index 0: Pioneer (hull 0), Index 1: Assault Warship (hull 101)

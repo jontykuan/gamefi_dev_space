@@ -80,6 +80,14 @@ contract DeployAether is Script {
     GameLens public gameLens;
 
     function run(address rewardPool) external {
+        _run(rewardPool, address(0));
+    }
+
+    function runWithVerifier(address rewardPool, address customVerifier) external {
+        _run(rewardPool, customVerifier);
+    }
+
+    function _run(address rewardPool, address customVerifier) internal {
         vm.startBroadcast();
 
         beacon = new DrandQuicknetBeacon("");
@@ -214,7 +222,7 @@ contract DeployAether is Script {
         fsm.setFuelToken(address(fuel));
         fsm.setDirectionTokens(address(tokens));
         fsm.setGameConfig(address(gameConfig));
-        fsm.setMoveVerifier(address(moveVerifier));
+        fsm.setMoveVerifier(customVerifier != address(0) ? customVerifier : address(moveVerifier));
         fsm.setFuelBurnProviders(address(roster), address(shipHullRegistry));
         fsm.setAuthorizedModule(address(pioneerShip), true);
         fuel.setMinter(address(fsm), true);

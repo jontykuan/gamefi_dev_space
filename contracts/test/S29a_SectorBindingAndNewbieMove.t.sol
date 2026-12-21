@@ -116,10 +116,11 @@ contract S29a_SectorBindingAndNewbieMoveTest is Test {
 
     /// @notice S-29a #4: Starter pack grants bound FOLD-X/Y/Z and initiateMove consumes bound axes first (zero tradable tokens needed).
     function test_S29a_4_NewbieStarterBoundAxesUnblockFirstMove() public {
-        FleetStateMachine fsm = deploy.fsm();
         MockAcceptVerifierS29a acceptVerifier = new MockAcceptVerifierS29a();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(acceptVerifier));
+        deploy = new DeployAether();
+        deploy.runWithVerifier(address(0x9001), address(acceptVerifier));
+        deployer = deploy.fsm().owner();
+        FleetStateMachine fsm = deploy.fsm();
 
         uint256 fAlice = _onboard(alice);
 

@@ -143,12 +143,12 @@ contract S23_SecurityAndWiringFixesTest is Test {
 
         cfg.derelictIdleDays = 0;
         vm.prank(deployer);
-        vm.expectRevert(abi.encodeWithSelector(GameConfig.InvalidDerelictIdleDays.selector, uint64(0)));
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         gameConfig.setConfig(cfg);
 
         cfg.derelictIdleDays = 6;
         vm.prank(deployer);
-        vm.expectRevert(abi.encodeWithSelector(GameConfig.InvalidDerelictIdleDays.selector, uint64(6)));
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         gameConfig.setConfig(cfg);
 
         cfg.derelictIdleDays = 7;

@@ -25,13 +25,9 @@ contract S33b_PurePrepaidAndZeroFeeCapTest is Test {
     function setUp() public {
         deploy = new DeployAether();
         vm.warp(1_700_000_000);
-        deploy.run(address(0x9001));
-        deployer = deploy.fsm().owner();
-
-        FleetStateMachine fsm = deploy.fsm();
         NonTrivialMockVerifierS33b v = new NonTrivialMockVerifierS33b();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(v));
+        deploy.runWithVerifier(address(0x9001), address(v));
+        deployer = deploy.fsm().owner();
     }
 
     function _mintOuterPlanet(address owner, int32 x, uint256 saltNum, uint256 feePerHour)
@@ -187,13 +183,16 @@ contract S33b_PurePrepaidAndZeroFeeCapTest is Test {
         );
         docking.extendDocking(fidZ, 168, 0);
 
-        // After 24h elapse (144h left), extending by 24h (back to 168h) succeeds, but 25h reverts!
+        // S-34b: Absolute cap anchored to dockedAt + 168h -> even after 24h elapse, extending 25h (193h total) or 1h (169h total) reverts!
         vm.warp(block.timestamp + 24 hours);
+        vm.expectRevert(
+            abi.encodeWithSelector(PlanetDockingBerthLib.ZeroFeeOuterDockCapExceeded.selector, pidZero, 193, 168)
+        );
+        docking.extendDocking(fidZ, 25, 0);
         vm.expectRevert(
             abi.encodeWithSelector(PlanetDockingBerthLib.ZeroFeeOuterDockCapExceeded.selector, pidZero, 169, 168)
         );
-        docking.extendDocking(fidZ, 25, 0);
-        docking.extendDocking(fidZ, 24, 0);
+        docking.extendDocking(fidZ, 1, 0);
         vm.stopPrank();
 
         // 2. Ultra-low-fee (1 wei/hr) outer planet also capped at 168h cumulative remaining

@@ -135,10 +135,11 @@ contract S29b_DetachSegmentCapAndLocksTest is Test {
 
     /// @notice S-29b #4a: initiateMove blocks CargoLedger tow-impound zone.
     function test_S29b_4a_InitiateMoveBlocksTowImpound() public {
-        FleetStateMachine fsm = deploy.fsm();
         MockAcceptVerifierS29b acceptVerifier = new MockAcceptVerifierS29b();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(acceptVerifier));
+        deploy = new DeployAether();
+        deploy.runWithVerifier(address(0x9001), address(acceptVerifier));
+        deployer = deploy.fsm().owner();
+        FleetStateMachine fsm = deploy.fsm();
 
         uint256 fAlice = _onboard(alice);
         bytes32 deepHash = deploy.coordHasher().hashCoord(5, 0, 0, bytes32(uint256(55)));

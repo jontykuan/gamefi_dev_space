@@ -67,7 +67,6 @@ contract S12d_ShipDismantleAndRecoveryCapTest is Test {
 
         mainPlanetId = planets.mintPlanet(makeAddr("treasury"), 1, 1, 1_000_000, 3);
         outerPlanetId = planets.mintPlanet(planetOwner, 2, 1, 10_000, 2);
-        shipyard.setMainPlanetId(mainPlanetId);
 
         address[2] memory users = [planetOwner, player];
         for (uint256 i = 0; i < 2; ++i) {

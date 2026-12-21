@@ -498,7 +498,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
             ? st.paidUntilTimestamp
             : uint64(block.timestamp);
         uint64 newPaidUntil = uint64(uint256(baseTs) + additionalHours * 1 hours);
-        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, additionalHours, maxFeePerHour, baseTs, newPaidUntil);
+        uint64 dockAnchor = st.dockedAt > 0 ? st.dockedAt : uint64(block.timestamp);
+        if (planetId == 1) {
+            uint64 mainCap = _ext.mainPaidDockExpiry[fleetId] != 0
+                ? _ext.mainPaidDockExpiry[fleetId]
+                : uint64(uint256(dockAnchor) + 7 days);
+            if (newPaidUntil > mainCap) revert InvalidDockingDuration();
+        }
+        (uint256 feePerHour, uint256 totalFee) = _collectDockingFee(fleetId, planetId, additionalHours, maxFeePerHour, dockAnchor, baseTs, newPaidUntil);
 
         RollingDockWindow storage rw = _rollingWindows[fleetId];
         rw.lockedBaseFeePerHour = rollingBaseFeePerHour;
@@ -602,11 +609,14 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         _requirePlanetPublicOrOwner(planetId, msg.sender);
 
         bool isMainNewbie = (planetId == 1 && _isNewbieOrbit(msg.sender));
+        if (planetId == 1 && !isMainNewbie && durationHours > 168) revert InvalidDockingDuration();
         uint64 paidUntil = isMainNewbie ? 0 : uint64(block.timestamp + durationHours * 1 hours);
         uint256 feePerHour;
         uint256 totalFee;
         if (!isMainNewbie) {
-            (feePerHour, totalFee) = _collectDockingFee(fleetId, planetId, durationHours, maxFeePerHour, uint64(block.timestamp), paidUntil);
+            (feePerHour, totalFee) = _collectDockingFee(
+                fleetId, planetId, durationHours, maxFeePerHour, uint64(block.timestamp), uint64(block.timestamp), paidUntil
+            );
         }
 
         _dockCore(fleetId, planetId, evictCandidateId, paidUntil, feePerHour);
@@ -627,11 +637,19 @@ contract PlanetDocking is Ownable, IPlanetDockingTypes {
         uint256 planetId,
         uint256 durationHours,
         uint256 maxFeePerHour,
+        uint64 dockAnchorAt,
         uint64 segStartAt,
         uint64 paidUntil
     ) internal returns (uint256 feePerHour, uint256 totalFee) {
         return PlanetDockingBerthLib.collectDockingFee(
-            _ext, _deps(), prepaidEscrows, fleetId, planetId, durationHours, maxFeePerHour, segStartAt, paidUntil
+            _ext,
+            _deps(),
+            prepaidEscrows,
+            fleetId,
+            planetId,
+            durationHours,
+            maxFeePerHour,
+            PlanetDockingBerthLib.FeeWindow(dockAnchorAt, segStartAt, paidUntil)
         );
     }
 

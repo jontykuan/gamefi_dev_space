@@ -237,9 +237,11 @@ contract S27b_BerthOptionA_BoundRouting_FirstMoveTest is Test {
 
     /// @notice S-27b #4: Freshly spawned fleet at `spawnCoordHash` can execute first move without origin Poseidon preimage proof.
     function test_S27b_FirstMoveSpawnCoordHashExemption() public {
-        FleetStateMachine fsm = deploy.fsm();
         StrictRejectVerifier strictVerifier = new StrictRejectVerifier();
-        vm.startPrank(deployer); fsm.setMoveVerifier(address(strictVerifier)); vm.stopPrank();
+        deploy = new DeployAether();
+        deploy.runWithVerifier(address(0x9001), address(strictVerifier));
+        deployer = deploy.fsm().owner();
+        FleetStateMachine fsm = deploy.fsm();
 
         uint256 fAlice = _onboard(alice);
         assertEq(fsm.getFleetInfo(fAlice).coordHash, fsm.spawnCoordHash(), "Fleet starts at spawnCoordHash");

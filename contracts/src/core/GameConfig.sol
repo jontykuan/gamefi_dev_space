@@ -110,11 +110,10 @@ contract GameConfig is Ownable {
 
     error InvalidDerelictIdleDays(uint256 daysValue);
     error InvalidConfigBounds();
+    error ParamLocked();
 
     function setConfig(Config calldata next) external onlyOwner {
-        if (next.derelictIdleDays < MIN_DERELICT_IDLE_DAYS || next.derelictIdleDays > 365) {
-            revert InvalidDerelictIdleDays(next.derelictIdleDays);
-        }
+        if (next.derelictIdleDays != _config.derelictIdleDays) revert ParamLocked();
         if (
             next.halfLifeBlocks < MIN_HALF_LIFE_BLOCKS || next.halfLifeBlocks > 10_000_000
                 || next.timeFactor < MIN_TIME_FACTOR || next.timeFactor > 3_600

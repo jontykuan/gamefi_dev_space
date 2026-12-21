@@ -89,9 +89,14 @@ contract PlanetInfra is Ownable {
 
     /// @notice Effective comm tier for `planetId`: uses built CommRelay count when `facilityRegistry`
     ///         is wired (S-03), or falls back to `infraLevel[planetId]` when unwired.
+    error ParamLocked();
+    bool public mainPlanetCommFloorLocked;
+
     function setMainPlanetCommFloor(uint256 _mainPlanetId, uint8 _initialComm) external onlyOwner {
+        if (mainPlanetCommFloorLocked) revert ParamLocked();
         require(_mainPlanetId == 1, "invalid mainPlanetId");
         if (_initialComm > 3) revert InvalidInfraLevel(_initialComm);
+        mainPlanetCommFloorLocked = true;
         mainPlanetId = _mainPlanetId;
         mainPlanetInitialComm = _initialComm;
     }

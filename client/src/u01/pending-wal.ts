@@ -29,7 +29,8 @@ export interface WalEntry {
 }
 
 export interface EncryptedWalRecord {
-  id: string;
+  id: string; // U-22a: Scoped primary key `${chainId}:${account}:${entryId}`
+  entryId?: string;
   account: string;
   chainId?: number;
   aadVersion?: number;
@@ -57,6 +58,13 @@ const WAL_TOMBSTONE_MAX_IDS = 500;
 const IDB_NAME = "aether_u11_encrypted_wal";
 const IDB_STORE = "wal_records";
 const IDB_VERSION = 1;
+
+export function buildScopedWalRecordKey(chainId: number, account: string, entryId: string): string {
+  const normAccount = String(account || "").trim().toLowerCase();
+  const cid = Number(chainId || 0);
+  if (!normAccount) throw new Error("WAL IDB key 必須綁定有效帳號");
+  return `${cid}:${normAccount}:${entryId}`;
+}
 
 function bytesToB64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
@@ -192,8 +200,9 @@ async function idbDeleteRecord(id: string): Promise<void> {
   });
 }
 
-async function idbClearRecordsByAccount(account: string): Promise<number> {
+async function idbClearRecordsByAccount(account: string, chainId?: number): Promise<number> {
   const norm = account.toLowerCase();
+  if (!norm) return 0;
   const db = await openWalIdb();
   return new Promise<number>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
@@ -204,6 +213,13 @@ async function idbClearRecordsByAccount(account: string): Promise<number> {
     req.onsuccess = () => {
       const keys = req.result || [];
       for (const k of keys) {
+        const keyStr = String(k || "");
+        // U-22a: Only delete scoped `${chainId}:${account}:${id}` keys; never delete legacy/accountless records
+        const matchesChainAndAccount =
+          typeof chainId === "number" && chainId > 0
+            ? keyStr.startsWith(`${chainId}:${norm}:`)
+            : /^\d+:/.test(keyStr) && keyStr.includes(`:${norm}:`);
+        if (!matchesChainAndAccount) continue;
         store.delete(k);
         deleted++;
       }
@@ -465,8 +481,10 @@ export class EncryptedIndexedDbWal {
       key,
       encoded
     );
+    const scopedKey = buildScopedWalRecordKey(chainId, account, entry.id);
     return {
-      id: entry.id,
+      id: scopedKey,
+      entryId: entry.id,
       account,
       chainId,
       aadVersion: 4,
@@ -486,7 +504,8 @@ export class EncryptedIndexedDbWal {
     rec: EncryptedWalRecord,
     account: string,
     recChainId: number,
-    key: CryptoKey
+    key: CryptoKey,
+    logicalId: string
   ): Promise<ArrayBuffer> {
     // U-19b: Legacy v3 and older formats are permanently disabled (no auto-upgrade to v4; reject & prompt cache clear + re-sign)
     const ver = Number(rec.aadVersion || 0);
@@ -496,7 +515,7 @@ export class EncryptedIndexedDbWal {
     const iv = b64ToBytes(rec.iv);
     const cipher = b64ToBytes(rec.ciphertext);
     const aad = this.buildAadV4(account, recChainId, {
-      id: rec.id,
+      id: logicalId,
       fleetId: rec.fleetId,
       action: rec.action,
       status: rec.status,
@@ -535,28 +554,48 @@ export class EncryptedIndexedDbWal {
       }
       const decrypted: WalEntry[] = [];
       const legacyRejections: string[] = [];
+      const expectedKeyPrefix = `${Number(chainId || 0)}:${account}:`;
       for (const rec of rawRecords) {
-        if (this.isTombstoned(rec.id, account, rec.createdAt)) {
+        // U-22a: Strictly reject accountless or cross-account records; never adopt or delete them
+        if (!rec.account || String(rec.account).toLowerCase() !== account) {
           continue;
         }
-        const recChainId = Number(rec.chainId ?? chainId ?? 0);
+        const recChainId = Number(rec.chainId ?? 0);
         if (chainId && rec.chainId != null && recChainId !== chainId) {
+          continue;
+        }
+        // U-22a: Strictly require `${chainId}:${account}:${entryId}` scoped IDB primary key
+        if (typeof rec.id !== "string" || !rec.id.startsWith(expectedKeyPrefix)) {
+          // Do not delete or adopt legacy unscoped records; only report rejection if legacy aadVersion < 4
+          const verLegacy = Number(rec.aadVersion || 0);
+          if (verLegacy < 4) {
+            legacyRejections.push(
+              `偵測到已停用的舊版加密座標快取（紀錄 ${rec.id}，aadVersion=${verLegacy}），已拒絕載入；請清除本機快取並重新完成錢包簽章。`
+            );
+          }
+          continue;
+        }
+        const logicalId = rec.entryId || rec.id.slice(expectedKeyPrefix.length);
+        if (!logicalId || rec.id !== buildScopedWalRecordKey(recChainId, account, logicalId)) {
+          continue;
+        }
+        if (this.isTombstoned(logicalId, account, rec.createdAt)) {
           continue;
         }
         // U-19b: Strictly reject legacy aadVersion < 4 (including v3); NEVER auto-upgrade or write v4
         const ver = Number(rec.aadVersion || 0);
         if (ver < 4) {
           legacyRejections.push(
-            `偵測到已停用的舊版加密座標快取（紀錄 ${rec.id}，aadVersion=${ver}），已拒絕載入；請清除本機快取並重新完成錢包簽章。`
+            `偵測到已停用的舊版加密座標快取（紀錄 ${logicalId}，aadVersion=${ver}），已拒絕載入；請清除本機快取並重新完成錢包簽章。`
           );
           continue;
         }
         let entry: WalEntry;
         try {
-          const plainBuf = await this.decryptRecord(rec, account, recChainId, key);
+          const plainBuf = await this.decryptRecord(rec, account, recChainId, key, logicalId);
           const secret = JSON.parse(new TextDecoder().decode(plainBuf));
           entry = {
-            id: rec.id,
+            id: logicalId,
             fleetId: rec.fleetId,
             action: rec.action,
             fromX: String(secret.fromX ?? ""),
@@ -687,7 +726,7 @@ export class EncryptedIndexedDbWal {
         }
         await idbPutRecord(encrypted);
         if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
-          try { await idbDeleteRecord(snap.id); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, snap.id)); } catch {}
           throw new Error("WAL 寫入期間紀錄已清空或刪除，已回滾並中止寫入。");
         }
         if (!this.isSameActiveSession(sessionSnap, myGen)) {
@@ -753,14 +792,17 @@ export class EncryptedIndexedDbWal {
   }
 
   async deleteEntryAsync(id: string): Promise<boolean> {
+    const acc = this.activeAccount;
+    const cid = this.activeChainId;
     this.generationId++;
     this.recordDeleteTombstone(id);
     const idx = this.entries.findIndex((e) => e.id === id);
     if (idx !== -1) this.entries.splice(idx, 1);
     this.pendingDuringReload = this.pendingDuringReload.filter((e) => e.id !== id);
-    if (typeof indexedDB !== "undefined") {
+    if (typeof indexedDB !== "undefined" && acc) {
+      const scopedKey = buildScopedWalRecordKey(cid, acc, id);
       await this.enqueueIdb(async () => {
-        await idbDeleteRecord(id);
+        await idbDeleteRecord(scopedKey);
       });
     }
     return idx !== -1;
@@ -779,21 +821,24 @@ export class EncryptedIndexedDbWal {
     let idbDeleted = 0;
     if (typeof indexedDB !== "undefined" && acc) {
       idbDeleted = await this.enqueueIdb(async () => {
-        return await idbClearRecordsByAccount(acc);
+        return await idbClearRecordsByAccount(acc, this.activeChainId || undefined);
       });
     }
     return Math.max(memCount, idbDeleted);
   }
 
   deleteEntry(id: string): boolean {
+    const acc = this.activeAccount;
+    const cid = this.activeChainId;
     this.generationId++;
     this.recordDeleteTombstone(id);
     const idx = this.entries.findIndex((e) => e.id === id);
     if (idx !== -1) this.entries.splice(idx, 1);
     this.pendingDuringReload = this.pendingDuringReload.filter((e) => e.id !== id);
-    if (typeof indexedDB !== "undefined") {
+    if (typeof indexedDB !== "undefined" && acc) {
+      const scopedKey = buildScopedWalRecordKey(cid, acc, id);
       this.enqueueIdb(async () => {
-        await idbDeleteRecord(id);
+        await idbDeleteRecord(scopedKey);
       }).catch(() => {});
     }
     return idx !== -1;
@@ -811,7 +856,7 @@ export class EncryptedIndexedDbWal {
     this.entries = [];
     if (typeof indexedDB !== "undefined" && acc) {
       this.enqueueIdb(async () => {
-        await idbClearRecordsByAccount(acc);
+        await idbClearRecordsByAccount(acc, this.activeChainId || undefined);
       }).catch(() => {});
     }
     return count;
@@ -851,7 +896,7 @@ export class EncryptedIndexedDbWal {
           }
           await idbPutRecord(encrypted);
           if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
-            try { await idbDeleteRecord(snapshot.id); } catch {}
+            try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, snapshot.id)); } catch {}
             throw new Error(`WAL entry deleted during markConfirmed: ${id}`);
           }
           if (!this.isSameActiveSession(sessionSnap) || !this.entries.some((e) => e.id === id)) {
@@ -881,7 +926,7 @@ export class EncryptedIndexedDbWal {
     if (prunedIds.length > 0 && typeof indexedDB !== "undefined") {
       this.enqueueIdb(async () => {
         for (const oldId of prunedIds) {
-          try { await idbDeleteRecord(oldId); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, oldId)); } catch {}
         }
       }).catch(() => {});
     }
@@ -935,7 +980,7 @@ export class EncryptedIndexedDbWal {
         if (!this.isSameActiveSession(sessionSnap, myGen) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         await idbPutRecord(enc);
         if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
-          try { await idbDeleteRecord(snap.id); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, snap.id)); } catch {}
         }
       }).catch(() => {});
     }
@@ -966,7 +1011,7 @@ export class EncryptedIndexedDbWal {
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         await idbPutRecord(enc);
         if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
-          try { await idbDeleteRecord(snap.id); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, snap.id)); } catch {}
         }
       }).catch(() => {});
     }
@@ -996,14 +1041,14 @@ export class EncryptedIndexedDbWal {
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
         await idbPutRecord(enc);
         if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
-          try { await idbDeleteRecord(snapshot.id); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, snapshot.id)); } catch {}
           return;
         }
         if (!this.isSameActiveSession(sessionSnap)) {
           return;
         }
         for (const oldId of prunedIds) {
-          try { await idbDeleteRecord(oldId); } catch {}
+          try { await idbDeleteRecord(buildScopedWalRecordKey(sessionSnap.chainId, sessionSnap.account, oldId)); } catch {}
         }
       }).catch(() => {});
     }

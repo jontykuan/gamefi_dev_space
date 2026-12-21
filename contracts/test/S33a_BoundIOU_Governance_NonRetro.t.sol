@@ -6,6 +6,7 @@ import {DeployAether} from "../script/DeployAether.s.sol";
 import {FleetStateMachine} from "../src/core/FleetStateMachine.sol";
 import {CargoLedger} from "../src/core/CargoLedger.sol";
 import {PlanetDocking} from "../src/world/PlanetDocking.sol";
+import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
 
 contract AlwaysTrueMockVerifierS33a {
     function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) {
@@ -28,13 +29,9 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
     function setUp() public {
         deploy = new DeployAether();
         vm.warp(1_700_000_000);
-        deploy.run(address(0x9001));
-        deployer = deploy.fsm().owner();
-
         NonTrivialMockVerifierS33a verifier = new NonTrivialMockVerifierS33a();
-        FleetStateMachine fsmInit = deploy.fsm();
-        vm.prank(deployer);
-        fsmInit.setMoveVerifier(address(verifier));
+        deploy.runWithVerifier(address(0x9001), address(verifier));
+        deployer = deploy.fsm().owner();
     }
 
     function test_S33a_BoundPlanetVeinExhaustionEvictedIOUZeroTradableAndPreservesTax() public {
@@ -123,7 +120,7 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
             (bool ok9,) = singleSetters[i].call(abi.encodeWithSignature("setMainPlanetId(uint256)", 999));
             assertFalse(ok9, "setMainPlanetId(999) must revert");
             (bool ok1,) = singleSetters[i].call(abi.encodeWithSignature("setMainPlanetId(uint256)", 1));
-            assertTrue(ok1, "setMainPlanetId(1) must succeed");
+            assertFalse(ok1, "setMainPlanetId(1) must revert when locked");
         }
 
         // 7. PlanetInfra.setMainPlanetCommFloor
@@ -132,7 +129,7 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         (bool i9,) = p7.call(abi.encodeWithSignature("setMainPlanetCommFloor(uint256,uint8)", 999, 2));
         assertFalse(i9, "setMainPlanetCommFloor(999,2) must revert");
         (bool i1,) = p7.call(abi.encodeWithSignature("setMainPlanetCommFloor(uint256,uint8)", 1, 2));
-        assertTrue(i1, "setMainPlanetCommFloor(1,2) must succeed");
+        assertFalse(i1, "setMainPlanetCommFloor(1,2) must revert once locked by deploy");
         vm.stopPrank();
     }
 
@@ -156,16 +153,16 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         freshFsm.initiateMove(fId, 1, keccak256("dest"), 1, 0, 0, hex"01");
 
         // Zero address rejected
-        vm.expectRevert("zero verifier");
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
         freshFsm.setMoveVerifier(address(0));
 
         // EOA rejected
-        vm.expectRevert("eoa verifier");
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
         freshFsm.setMoveVerifier(makeAddr("eoaVerifier"));
 
         // Always-true mock rejected
         AlwaysTrueMockVerifierS33a alwaysTrue = new AlwaysTrueMockVerifierS33a();
-        vm.expectRevert("always-true verifier");
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
         freshFsm.setMoveVerifier(address(alwaysTrue));
 
         // Non-trivial mock accepted
@@ -191,26 +188,28 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         uint256 decayBeforeChange = deploy.ledger().pendingStorageDecay(fleetId, 1);
         assertEq(decayBeforeChange, 20, "1 day at 500 bps/day on 400 should be 20");
 
-        // Crank decay to 500 bps/day -> pre-change pending MUST NOT change!
+        // S-34a: runtime decay change is locked (ParamLocked) -> pending cannot be altered retroactively
+        CargoLedger ledgerRef = deploy.ledger();
+        FleetStateMachine fsmRef = deploy.fsm();
+        MainPlanetPool poolRef = deploy.mainPool();
         vm.startPrank(deployer);
-        deploy.ledger().setStorageDecayParams(true, 1000);
+        vm.expectRevert(CargoLedger.ParamLocked.selector);
+        ledgerRef.setStorageDecayParams(true, 1000);
         vm.stopPrank();
-        assertEq(deploy.ledger().pendingStorageDecay(fleetId, 1), decayBeforeChange, "decay rate hike must not retroactively change pending");
+        assertEq(ledgerRef.pendingStorageDecay(fleetId, 1), decayBeforeChange);
 
-        // 1 more day at 500 bps/day -> +500 = 600 total
-        vm.warp(block.timestamp + 1 days);
-        assertEq(deploy.ledger().pendingStorageDecay(fleetId, 1), 60, "second day uses new 1000 bps/day rate");
-
-        // 2. FleetStateMachine hover fuel & scale multiplier non-retroactive
-        uint256 hoverBeforeChange = deploy.fsm().pendingHoverFuel(fleetId);
+        // 2. FleetStateMachine hover fuel & scale multiplier locked at runtime
+        uint256 hoverBeforeChange = fsmRef.pendingHoverFuel(fleetId);
         assertGt(hoverBeforeChange, 0, "should have accrued hover fuel");
         vm.startPrank(deployer);
-        deploy.fsm().setHoverFuelPerHour(50e18);
-        deploy.fsm().setFleetScaleMaintenanceBps(20_000, 30_000);
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
+        fsmRef.setHoverFuelPerHour(50e18);
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
+        fsmRef.setFleetScaleMaintenanceBps(20_000, 30_000);
         vm.stopPrank();
-        assertEq(deploy.fsm().pendingHoverFuel(fleetId), hoverBeforeChange, "hover rate & scale change must not retroactively change pending");
+        assertEq(fsmRef.pendingHoverFuel(fleetId), hoverBeforeChange);
 
-        // 3. MainPlanetPool hardAgeCutoff toggle non-retroactive
+        // 3. MainPlanetPool hardAgeCutoff toggle locked after one-time init / while mining active
         vm.startPrank(deployer);
         deploy.mainPool().setHardAgeCutoffEnabled(false);
         vm.stopPrank();
@@ -225,16 +224,14 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         deploy.mainPool().startMining(bobFleet);
         vm.stopPrank();
 
-        // Warp 50 days (past 45-day hard cutoff) while cutoff is disabled
         vm.warp(block.timestamp + 50 days);
         uint256 pendingFuelBefore = deploy.mainPool().pendingMainPoolReward(bob);
-        assertGt(pendingFuelBefore, 0, "must have accrued pending before hardCutoff toggle");
+        assertGt(pendingFuelBefore, 0);
 
-        // Enable hardCutoff -> pre-toggle accrued pending MUST NOT be wiped!
         vm.startPrank(deployer);
-        deploy.mainPool().setHardAgeCutoffEnabled(true);
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
+        poolRef.setHardAgeCutoffEnabled(true);
         vm.stopPrank();
-        uint256 pendingFuelAfter = deploy.mainPool().pendingMainPoolReward(bob);
-        assertEq(pendingFuelAfter, pendingFuelBefore, "enabling hardCutoff must not retroactively wipe pre-toggle pending");
+        assertEq(deploy.mainPool().pendingMainPoolReward(bob), pendingFuelBefore);
     }
 }

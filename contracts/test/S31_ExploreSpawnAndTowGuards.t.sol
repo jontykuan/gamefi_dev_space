@@ -27,13 +27,9 @@ contract S31_ExploreSpawnAndTowGuardsTest is Test {
     function setUp() public {
         deploy = new DeployAether();
         vm.warp(1_700_000_000);
-        deploy.run(address(0x9001));
-        deployer = deploy.fsm().owner();
-
         MockAcceptVerifierS31 verifier = new MockAcceptVerifierS31();
-        FleetStateMachine fsm = deploy.fsm();
-        vm.prank(deployer);
-        fsm.setMoveVerifier(address(verifier));
+        deploy.runWithVerifier(address(0x9001), address(verifier));
+        deployer = deploy.fsm().owner();
     }
 
     function _onboard(address player) internal returns (uint256 fId) {

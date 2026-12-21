@@ -413,8 +413,33 @@ function resetAccountSession(nextAccount = null) {
       }
     }
   }
+  if (typeof expiredUnrefundedExplores !== "undefined") {
+    expiredUnrefundedExplores = [];
+  }
   for (const btnId of ["btnClearExpiredExplore", "btnClaimExpiredExploreRefund"]) {
-    if (el(btnId)) el(btnId).style.display = "none";
+    const b = el(btnId);
+    if (b) {
+      b.style.display = "none";
+      b.disabled = false;
+      if (b.dataset) b.dataset.chunkId = "";
+    }
+  }
+  // U-22b Gate #6: Thoroughly reset all action buttons' disabled state, labels, and guard caches on account switch
+  if (typeof actionButtonRegistry !== "undefined" && actionButtonRegistry?.forEach) {
+    actionButtonRegistry.forEach((btn) => {
+      if (!btn) return;
+      btn.disabled = false;
+      if (btn.dataset?.origLabel) btn.textContent = btn.dataset.origLabel;
+      else if (btn.dataset?.originalText) btn.textContent = btn.dataset.originalText;
+    });
+  }
+  if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+    document.querySelectorAll('button[id^="btn"]').forEach((btn) => {
+      if (["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx"].includes(btn.id)) return;
+      btn.disabled = false;
+      if (btn.dataset?.origLabel) btn.textContent = btn.dataset.origLabel;
+      else if (btn.dataset?.originalText) btn.textContent = btn.dataset.originalText;
+    });
   }
   if (el("dockCostPreview")) {
     el("dockCostPreview").textContent = "停泊費預覽：點擊「停泊寂靜港」前將即時查詢新手軌道資格與扣款明細。";
@@ -458,7 +483,8 @@ function bindWalletProviderEvents() {
     stopTxLockPoller();
     reconcilePendingTxLocksOnLoad().catch(() => {});
     await syncBridgeHudFromChain().catch(() => {});
-    refreshTutorialProgress().catch(() => {});
+    await checkPendingExploreStatus().catch(() => {});
+    await refreshTutorialProgress().catch(() => {});
     refreshAllActionGuards();
   });
   window.ethereum.on("chainChanged", async (chainHex) => {
@@ -1081,9 +1107,7 @@ if (el("btnSwitchTargetChain")) {
 // with dropped-tx detection, strict nonce > check (no false replacement double-spend), and generation-guarded poller.
 const TX_LOCK_PREFIX = "aether:u11:tx_lock:";
 const TX_LOCK_STALE_MS = 180_000;
-const TX_LOCK_DROPPED_MS = 60_000;
-const TX_LOCK_REPLACED_REQUIRED_CHECKS = 3;
-const TX_LOCK_REPLACED_INTERVAL_MS = 3000;
+const TX_LOCK_TAB_ID = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
 const MAX_PENDING_RELOAD_NOTICES = 5;
 const inFlightActions = new Set();
 const actionButtonRegistry = new Map();
@@ -1145,11 +1169,18 @@ function forceUnlockAllPendingTxLocks() {
       const meta = parseTxLockStorageKey(k);
       if (!meta) continue;
       if (!meta.account || meta.account !== acc) continue;
-      if (meta.chainId && cid && meta.chainId !== cid) continue;
+      if (!meta.chainId || (cid && meta.chainId !== cid)) continue;
       if (inFlightActions.has(meta.actionKey)) continue;
-      clearTxLock(meta.actionKey, "failed", meta.account, meta.chainId || cid);
-      syncButtonLockFromCrossTab(meta.actionKey, false);
-      cleared++;
+      const existing = readTxLock(meta.actionKey, meta.account, meta.chainId);
+      if (!existing) continue;
+      const lockFreshTs = Math.max(Number(existing.updatedAt || 0), Number(existing.timestamp || 0));
+      if (existing.tabId && existing.tabId !== TX_LOCK_TAB_ID && Date.now() - lockFreshTs < TX_LOCK_STALE_MS) {
+        continue;
+      }
+      if (clearTxLock(meta.actionKey, "failed", meta.account, meta.chainId, existing.ownerToken || null, { requireTabId: existing.tabId && existing.tabId === TX_LOCK_TAB_ID ? TX_LOCK_TAB_ID : null })) {
+        syncButtonLockFromCrossTab(meta.actionKey, false);
+        cleared++;
+      }
     }
   }
   for (const [actionKey, btn] of actionButtonRegistry.entries()) {
@@ -1203,8 +1234,7 @@ function stopTxLockPoller() {
 function readTxLock(actionKey, account = activeAccount, chainId = activeChainId) {
   try {
     const scopedKey = txLockStorageKey(actionKey, account, chainId);
-    const legacyKey = `${TX_LOCK_PREFIX}${txLockScopeAccount(account)}:${actionKey}`;
-    const raw = window.localStorage.getItem(scopedKey) || window.localStorage.getItem(legacyKey);
+    const raw = window.localStorage.getItem(scopedKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed.account && activeAccount && parsed.account.toLowerCase() !== activeAccount.toLowerCase()) {
@@ -1265,7 +1295,9 @@ function writeTxLock(record) {
       ...record,
       chainId: scopedChain,
       account: scopedAcc,
+      tabId: record.tabId || existing?.tabId || TX_LOCK_TAB_ID,
       lockVersion: nextVersion,
+      timestamp: Number(record.timestamp || existing?.timestamp || Date.now()),
       updatedAt: Date.now(),
       status: record.status === "confirmed" || record.status === "failed" ? record.status : "pending",
     };
@@ -1286,20 +1318,22 @@ function clearTxLock(
   finalStatus = "confirmed",
   account = activeAccount,
   chainId = activeChainId,
-  expectedOwnerToken = null
+  expectedOwnerToken = null,
+  options = null
 ) {
   try {
     const acc = txLockScopeAccount(account);
     const cid = Number(chainId || activeChainId || activeDeployment?.chainId || 0);
-    if (expectedOwnerToken) {
-      const existing = readTxLock(actionKey, acc, cid);
-      if (existing && existing.ownerToken && existing.ownerToken !== expectedOwnerToken) {
-        debugLog("tx-lock-clear-owner-mismatch", { actionKey, expectedOwnerToken, actualOwnerToken: existing.ownerToken });
-        return false;
-      }
+    const existing = readTxLock(actionKey, acc, cid);
+    if (expectedOwnerToken && existing && existing.ownerToken && existing.ownerToken !== expectedOwnerToken) {
+      debugLog("tx-lock-clear-owner-mismatch", { actionKey, expectedOwnerToken, actualOwnerToken: existing.ownerToken });
+      return false;
+    }
+    if (options?.requireTabId && existing && existing.tabId && existing.tabId !== options.requireTabId) {
+      debugLog("tx-lock-clear-tab-mismatch", { actionKey, expectedTabId: options.requireTabId, actualTabId: existing.tabId });
+      return false;
     }
     window.localStorage.removeItem(txLockStorageKey(actionKey, acc, cid));
-    window.localStorage.removeItem(`${TX_LOCK_PREFIX}${acc}:${actionKey}`);
     txLockChannel?.postMessage({
       type: "unlock",
       actionKey,
@@ -1307,6 +1341,7 @@ function clearTxLock(
       chainId: cid,
       status: finalStatus,
       ownerToken: expectedOwnerToken || undefined,
+      tabId: options?.requireTabId || TX_LOCK_TAB_ID,
     });
     updateForceUnlockButtonVisibility();
     return true;
@@ -1502,76 +1537,45 @@ async function tryResolvePendingTxLock(lock) {
         return { resolved: true, outcome: "reverted" };
       }
     } catch {}
-    // Check whether tx is still known in mempool before evaluating replacement or drop
-    let txRpcOk = false;
-    let txInMempool = undefined;
-    try {
-      const txObj = window.ethereum
-        ? await window.ethereum.request({ method: "eth_getTransactionByHash", params: [lock.txHash] })
-        : await rpc("eth_getTransactionByHash", [lock.txHash]);
-      txRpcOk = true;
-      txInMempool = Boolean(txObj);
-    } catch {}
-    // U-21a Invariant #2: Fail-closed when RPC is unreachable — NEVER unlock or claim safe unlock!
-    if (!receiptRpcOk && !txRpcOk) {
+    // U-22a Invariant #2: Fail-closed when RPC is unreachable — NEVER unlock or claim safe unlock!
+    if (!receiptRpcOk) {
       return { resolved: false, outcome: "rpc_unavailable" };
     }
-    if (txInMempool === true) {
-      if (Number(lock.replacedStreak || 0) > 0) {
-        writeTxLock({ ...lock, replacedStreak: 0, lastReplacedCheckAt: 0 });
-      }
-      return { resolved: false, outcome: "pending" };
-    }
-    // U-20a: Replaced detection strictly requires 3 consecutive RPC checks spaced >= 3s apart
-    // all returning chainNonce > txNonce && receipt === null (no single-jitter false clear).
-    if (receiptRpcOk && lock.account && typeof lock.nonce === "number" && Number.isInteger(lock.nonce) && lock.nonce >= 0) {
-      const currentNonce = await fetchAccountNonce(lock.account);
-      const replacedIntervalMs = Number(
-        (typeof window !== "undefined" && window.__AETHER_TEST_REPLACED_INTERVAL_MS__) || TX_LOCK_REPLACED_INTERVAL_MS
-      );
-      const now = Date.now();
-      if (typeof currentNonce === "number" && currentNonce > lock.nonce) {
-        const prevStreak = Number(lock.replacedStreak || 0);
-        const lastCheckAt = Number(lock.lastReplacedCheckAt || 0);
-        if (prevStreak === 0) {
-          writeTxLock({ ...lock, replacedStreak: 1, lastReplacedCheckAt: now });
-          return { resolved: false, outcome: "pending" };
-        }
-        if (now - lastCheckAt >= replacedIntervalMs) {
-          const nextStreak = prevStreak + 1;
-          if (nextStreak >= TX_LOCK_REPLACED_REQUIRED_CHECKS) {
-            clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId, lock.ownerToken || null);
-            return { resolved: true, outcome: "replaced" };
-          }
-          writeTxLock({ ...lock, replacedStreak: nextStreak, lastReplacedCheckAt: now });
-        }
-        return { resolved: false, outcome: "pending" };
-      } else if (typeof currentNonce === "number" && Number(lock.replacedStreak || 0) > 0) {
-        writeTxLock({ ...lock, replacedStreak: 0, lastReplacedCheckAt: 0 });
-      }
-    }
-    // Dropped tx detection: ONLY when live RPC positively confirmed BOTH no receipt AND tx not in mempool past grace window
-    if (receiptRpcOk && txRpcOk && txInMempool === false) {
-      const droppedGraceMs = Number((typeof window !== "undefined" && window.__AETHER_TEST_DROPPED_TX_MS__) || TX_LOCK_DROPPED_MS);
-      const now = Date.now();
-      const missingSince = Number(lock.missingSince || 0);
-      if (!missingSince) {
-        const recordedSince = Number(lock.timestamp || now);
-        if (now - recordedSince >= droppedGraceMs) {
+    // U-22a Invariant #2: Removed 9s jitter automatic 'replaced' / 'dropped' unlock.
+    // Unlock ONLY on (a) confirmed receipt for lock.txHash above, (b) positive on-chain verification
+    // of a confirmed different tx at the same nonce (lock.replacementTxHash), or (c) double-confirmed force-unlock.
+    if (lock.replacementTxHash && lock.replacementTxHash.toLowerCase() !== lock.txHash.toLowerCase() && typeof lock.nonce === "number") {
+      try {
+        const replReceipt = window.ethereum
+          ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [lock.replacementTxHash] })
+          : await rpc("eth_getTransactionReceipt", [lock.replacementTxHash]);
+        const replTx = replReceipt
+          ? (window.ethereum
+              ? await window.ethereum.request({ method: "eth_getTransactionByHash", params: [lock.replacementTxHash] })
+              : await rpc("eth_getTransactionByHash", [lock.replacementTxHash]))
+          : null;
+        if (
+          replReceipt &&
+          replTx &&
+          String(replTx.from || "").toLowerCase() === String(lockAccount || "").toLowerCase() &&
+          Number(replTx.nonce) === Number(lock.nonce)
+        ) {
           clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId, lock.ownerToken || null);
-          return { resolved: true, outcome: "dropped" };
+          return { resolved: true, outcome: "replaced" };
         }
-        writeTxLock({ ...lock, missingSince: now });
-      } else if (now - missingSince >= droppedGraceMs) {
-        clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId, lock.ownerToken || null);
-        return { resolved: true, outcome: "dropped" };
-      }
+      } catch {}
     }
     return { resolved: false, outcome: "pending" };
   }
-  // Pre-broadcast lock without txHash: only expire if not actively inFlight and past stale threshold
-  if (!inFlightActions.has(lock.actionKey) && Date.now() - Number(lock.timestamp || 0) > TX_LOCK_STALE_MS) {
-    clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId, lock.ownerToken || null);
+  // Pre-broadcast lock without txHash: only expire if owned by this tab (or missing tabId), not inFlight, and past stale threshold
+  if (
+    !inFlightActions.has(lock.actionKey) &&
+    (!lock.tabId || lock.tabId === TX_LOCK_TAB_ID) &&
+    Date.now() - Number(lock.timestamp || 0) > TX_LOCK_STALE_MS
+  ) {
+    clearTxLock(lock.actionKey, "failed", lockAccount, lockChainId || curChainId, lock.ownerToken || null, {
+      requireTabId: lock.tabId || null,
+    });
     return { resolved: true, outcome: "stale" };
   }
   return { resolved: false, outcome: "pending" };
@@ -3060,15 +3064,61 @@ function getPendingExploreStorageKey() {
   return `aether:u14:pending_explore:${(activeAccount || "").toLowerCase()}:${requireActiveChainId()}`;
 }
 
+let expiredUnrefundedExplores = [];
+
+// U-22b Gate #6: Shared chunked eth_getLogs helper that ALWAYS uses deployments[chainId].fromBlock (>= 1n) — NEVER fromBlock: 0
+export async function fetchLogsChunked({ address, topics, fromBlock = null, chunkSize = 9500n }) {
+  if (!address) return [];
+  let latestBlock = 0n;
+  try {
+    const latestHex = await rpc("eth_blockNumber", []);
+    latestBlock = BigInt(latestHex || "0x1");
+  } catch {
+    latestBlock = 0n;
+  }
+  const depFromRaw = fromBlock != null ? BigInt(fromBlock) : BigInt(activeDeployment?.fromBlock || 0);
+  let startBlock = depFromRaw > 0n ? depFromRaw : (latestBlock > chunkSize ? latestBlock - chunkSize : 1n);
+  if (startBlock < 1n) startBlock = 1n;
+  if (latestBlock > 0n && startBlock > latestBlock) {
+    startBlock = latestBlock;
+  }
+  if (latestBlock === 0n || latestBlock - startBlock <= chunkSize) {
+    const res = await rpc("eth_getLogs", [{
+      address,
+      fromBlock: "0x" + startBlock.toString(16),
+      toBlock: latestBlock > 0n ? "0x" + latestBlock.toString(16) : "latest",
+      topics,
+    }]).catch(() => []);
+    return Array.isArray(res) ? res : [];
+  }
+  const allLogs = [];
+  for (let cur = startBlock; cur <= latestBlock; cur += chunkSize + 1n) {
+    const end = cur + chunkSize < latestBlock ? cur + chunkSize : latestBlock;
+    const part = await rpc("eth_getLogs", [{
+      address,
+      fromBlock: "0x" + cur.toString(16),
+      toBlock: "0x" + end.toString(16),
+      topics,
+    }]).catch(() => []);
+    if (Array.isArray(part) && part.length > 0) allLogs.push(...part);
+  }
+  return allLogs;
+}
+
 export async function checkPendingExploreStatus() {
   const banner = el("explorePendingBanner");
   const clearBtn = el("btnClearExpiredExplore");
-  const hideBanner = () => {
-    if (banner) { banner.style.display = "none"; banner.textContent = ""; }
+  const refundBtn = el("btnClaimExpiredExploreRefund");
+  const hideBanner = (keepRefundVisible = false) => {
+    if (!keepRefundVisible) {
+      if (banner) { banner.style.display = "none"; banner.textContent = ""; }
+      if (refundBtn) { refundBtn.style.display = "none"; refundBtn.dataset.chunkId = ""; }
+    }
     if (clearBtn) { clearBtn.style.display = "none"; }
   };
   if (!activeAccount || !deploymentsConfigValid) {
-    hideBanner();
+    expiredUnrefundedExplores = [];
+    hideBanner(false);
     return { status: "none" };
   }
   let pendingKey = "";
@@ -3077,55 +3127,99 @@ export async function checkPendingExploreStatus() {
     pendingKey = getPendingExploreStorageKey();
     savedPending = JSON.parse(window.localStorage.getItem(pendingKey) || "null");
   } catch {
-    hideBanner();
-    return { status: "none" };
+    savedPending = null;
   }
   const explorationAddr = getContract("exploration");
-  // U-21b Gate #6: On a fresh profile (empty localStorage), proactively scan on-chain ChunkExploreStarted logs for active/expired commits
-  if ((!savedPending || !savedPending.chunkId) && explorationAddr) {
+  let curRound = 0n;
+  if (explorationAddr) {
+    try {
+      const beaconAddrRaw = await ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "beacon" })).catch(() => null);
+      if (beaconAddrRaw) {
+        const beaconAddr = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "beacon", data: beaconAddrRaw });
+        if (beaconAddr && /^0x[0-9a-fA-F]{40}$/.test(beaconAddr)) {
+          const curRaw = await ethCall(beaconAddr, encodeFunctionData({ abi: BEACON_ROUND_ABI, functionName: "currentRound" }));
+          curRound = BigInt(decodeFunctionResult({ abi: BEACON_ROUND_ABI, functionName: "currentRound", data: curRaw }) ?? 0n);
+        }
+      }
+    } catch {}
+  }
+
+  // U-22b Gate #6: ALWAYS scan on-chain ChunkExploreStarted logs (via chunked fromBlock >= 1) to track
+  // expired unrefunded commits INDEPENDENTLY from active explore commits, so starting a new explore NEVER masks older expired refunds.
+  const discoveredExpired = [];
+  let discoveredActive = null;
+  if (explorationAddr) {
     try {
       const topic0 = abiEventTopic(EXPLORATION_ABI, "ChunkExploreStarted");
       const explorerTopic = "0x" + activeAccount.toLowerCase().replace(/^0x/, "").padStart(64, "0");
-      const fromBlockHex = "0x" + BigInt(activeDeployment?.fromBlock || 0).toString(16);
-      const logs = await rpc("eth_getLogs", [{
+      const logs = await fetchLogsChunked({
         address: explorationAddr,
-        fromBlock: fromBlockHex,
-        toBlock: "latest",
         topics: [topic0, null, null, explorerTopic],
-      }]).catch(() => []);
-      if (Array.isArray(logs) && logs.length > 0) {
-        for (let i = logs.length - 1; i >= 0; i--) {
-          const decoded = decodeEventLog({ abi: EXPLORATION_ABI, data: logs[i].data, topics: logs[i].topics });
-          const candChunkId = String(decoded.args?.chunkId || "");
-          if (!candChunkId) continue;
-          const [cRawProbe, refRawProbe] = await Promise.all([
-            ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [candChunkId] })),
-            ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commitRefunded", args: [candChunkId] })).catch(() => null),
-          ]);
-          const cProbe = decodeNamedResult(EXPLORATION_ABI, "commits", cRawProbe);
-          const alreadyRef = refRawProbe ? Boolean(decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commitRefunded", data: refRawProbe })) : false;
-          if (String(cProbe.explorer || "").toLowerCase() === activeAccount.toLowerCase() && !cProbe.finalized && !alreadyRef) {
-            savedPending = {
-              chunkId: candChunkId,
-              targetRound: String(cProbe.targetRound ?? decoded.args?.targetRound ?? 0),
-              discoveredOnChain: true,
-            };
-            break;
-          }
+      });
+      const seenChunks = new Set();
+      for (let i = logs.length - 1; i >= 0; i--) {
+        const decoded = decodeEventLog({ abi: EXPLORATION_ABI, data: logs[i].data, topics: logs[i].topics });
+        const candChunkId = String(decoded.args?.chunkId || "");
+        if (!candChunkId || seenChunks.has(candChunkId)) continue;
+        seenChunks.add(candChunkId);
+        const [cRawProbe, refRawProbe] = await Promise.all([
+          ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [candChunkId] })),
+          ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commitRefunded", args: [candChunkId] })).catch(() => null),
+        ]);
+        const cProbe = decodeNamedResult(EXPLORATION_ABI, "commits", cRawProbe);
+        const alreadyRef = refRawProbe ? Boolean(decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commitRefunded", data: refRawProbe })) : false;
+        if (String(cProbe.explorer || "").toLowerCase() !== activeAccount.toLowerCase() || cProbe.finalized || alreadyRef) {
+          continue;
+        }
+        const dl = BigInt(cProbe.deadlineRound ?? 0);
+        const tr = BigInt(cProbe.targetRound ?? decoded.args?.targetRound ?? 0);
+        if (dl > 0n && curRound > dl) {
+          discoveredExpired.push({ chunkId: candChunkId, deadlineRound: dl, targetRound: tr });
+        } else if (!discoveredActive) {
+          discoveredActive = { chunkId: candChunkId, targetRound: String(tr), deadlineRound: dl, discoveredOnChain: true };
         }
       }
     } catch (scanErr) {
       debugLog("fresh-profile-explore-scan-warn", String(scanErr));
     }
   }
+  expiredUnrefundedExplores = discoveredExpired;
+
+  // Render independent expired refund UI whenever ANY expired unrefunded commit exists (even if a newer explore is active!)
+  const renderExpiredRefundBanner = (expiredItem, hasActiveExplore) => {
+    const countSuffix = expiredUnrefundedExplores.length > 1 ? `（共 ${expiredUnrefundedExplores.length} 筆待領）` : "";
+    const activeNote = hasActiveExplore ? "（不影響目前進行中的新探索）" : "";
+    const msg = `有過期未結算探索（${String(expiredItem.chunkId).slice(0, 10)}...）已超過截止輪次（截止 ${expiredItem.deadlineRound.toString()}，目前 ${curRound.toString()}）${countSuffix}${activeNote}；可點擊「領回 25 配給 FUEL」領回燃料。`;
+    if (banner) {
+      banner.textContent = msg;
+      banner.style.display = "block";
+    }
+    if (refundBtn) {
+      refundBtn.style.display = "";
+      refundBtn.disabled = false;
+      refundBtn.dataset.chunkId = String(expiredItem.chunkId);
+    }
+    return msg;
+  };
+
+  if ((!savedPending || !savedPending.chunkId) && discoveredActive) {
+    savedPending = discoveredActive;
+  }
+
   if (!savedPending || !savedPending.chunkId || !savedPending.targetRound) {
-    hideBanner();
+    if (expiredUnrefundedExplores.length > 0) {
+      const topExp = expiredUnrefundedExplores[0];
+      const msg = renderExpiredRefundBanner(topExp, false);
+      if (clearBtn) { clearBtn.style.display = "none"; }
+      return { status: "expired", chunkId: topExp.chunkId, deadlineRound: topExp.deadlineRound, curRound, message: msg, expiredCount: expiredUnrefundedExplores.length };
+    }
+    hideBanner(false);
     return { status: "none" };
   }
+
   try {
-    const [cRaw, beaconAddrRaw, refundedRaw] = await Promise.all([
+    const [cRaw, refundedRaw] = await Promise.all([
       ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [savedPending.chunkId] })),
-      ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "beacon" })).catch(() => null),
       ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commitRefunded", args: [savedPending.chunkId] })).catch(() => null),
     ]);
     const cVal = decodeNamedResult(EXPLORATION_ABI, "commits", cRaw);
@@ -3135,37 +3229,46 @@ export async function checkPendingExploreStatus() {
     const deadlineRound = BigInt(cVal.deadlineRound ?? 0);
     if (cExplorer !== activeAccount.toLowerCase() || cFinalized || cRefunded) {
       try { window.localStorage.removeItem(pendingKey); } catch {}
-      hideBanner();
+      if (expiredUnrefundedExplores.length > 0) {
+        const topExp = expiredUnrefundedExplores[0];
+        const msg = renderExpiredRefundBanner(topExp, false);
+        if (clearBtn) { clearBtn.style.display = "none"; }
+        return { status: "expired", chunkId: topExp.chunkId, deadlineRound: topExp.deadlineRound, curRound, message: msg, expiredCount: expiredUnrefundedExplores.length };
+      }
+      hideBanner(false);
       return { status: "none" };
     }
-    let curRound = 0n;
-    if (beaconAddrRaw) {
-      try {
-        const beaconAddr = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "beacon", data: beaconAddrRaw });
-        if (beaconAddr && /^0x[0-9a-fA-F]{40}$/.test(beaconAddr)) {
-          const curRaw = await ethCall(beaconAddr, encodeFunctionData({ abi: BEACON_ROUND_ABI, functionName: "currentRound" }));
-          curRound = BigInt(decodeFunctionResult({ abi: BEACON_ROUND_ABI, functionName: "currentRound", data: curRaw }) ?? 0n);
-        }
-      } catch {}
-    }
     if (deadlineRound > 0n && curRound > deadlineRound) {
-      const msg = `待結算探索紀錄（${String(savedPending.chunkId).slice(0, 10)}...）已超過截止輪次（截止 ${deadlineRound.toString()}，目前 ${curRound.toString()}），無法再結算；可點擊「領取過期探索退款（25 配給 FUEL）」領回部分燃料，或點擊「清除過期探索紀錄」重新探索。`;
-      if (banner) {
-        banner.textContent = msg;
-        banner.style.display = "block";
+      const targetExp = expiredUnrefundedExplores.find((e) => e.chunkId === savedPending.chunkId) || {
+        chunkId: savedPending.chunkId,
+        deadlineRound,
+      };
+      if (!expiredUnrefundedExplores.some((e) => e.chunkId === savedPending.chunkId)) {
+        expiredUnrefundedExplores.unshift(targetExp);
       }
-      if (el("btnClaimExpiredExploreRefund")) {
-        el("btnClaimExpiredExploreRefund").style.display = "";
-        el("btnClaimExpiredExploreRefund").disabled = false;
-        el("btnClaimExpiredExploreRefund").dataset.chunkId = String(savedPending.chunkId);
-      }
+      const msg = renderExpiredRefundBanner(targetExp, false);
       if (clearBtn) {
         clearBtn.style.display = "";
         clearBtn.disabled = false;
       }
-      return { status: "expired", chunkId: savedPending.chunkId, deadlineRound, curRound, message: msg };
+      return { status: "expired", chunkId: savedPending.chunkId, deadlineRound, curRound, message: msg, expiredCount: expiredUnrefundedExplores.length };
     }
-    hideBanner();
+    // Active explore exists — STILL keep expired refund button visible if any older expired unrefunded commit exists!
+    if (expiredUnrefundedExplores.length > 0) {
+      const topExp = expiredUnrefundedExplores[0];
+      renderExpiredRefundBanner(topExp, true);
+      if (clearBtn) { clearBtn.style.display = "none"; }
+      return {
+        status: "active",
+        chunkId: savedPending.chunkId,
+        targetRound: BigInt(savedPending.targetRound),
+        deadlineRound,
+        hasExpiredRefund: true,
+        expiredChunkId: topExp.chunkId,
+        expiredCount: expiredUnrefundedExplores.length,
+      };
+    }
+    hideBanner(false);
     return { status: "active", chunkId: savedPending.chunkId, targetRound: BigInt(savedPending.targetRound), deadlineRound };
   } catch (err) {
     debugLog("check-pending-explore-warn", String(err));
@@ -3196,13 +3299,11 @@ if (el("btnClaimExpiredExploreRefund")) {
       if (receipt.status !== "0x1") {
         throw new Error("過期探索退款交易未通過，請確認該探索是否尚未領取過退款。");
       }
-      try { window.localStorage.removeItem(pendingKey); } catch {}
-      if (el("explorePendingBanner")) {
-        el("explorePendingBanner").style.display = "none";
-        el("explorePendingBanner").textContent = "";
+      if (saved?.chunkId && String(saved.chunkId) === String(chunkId)) {
+        try { window.localStorage.removeItem(pendingKey); } catch {}
       }
-      if (el("btnClaimExpiredExploreRefund")) el("btnClaimExpiredExploreRefund").style.display = "none";
-      if (el("btnClearExpiredExplore")) el("btnClearExpiredExplore").style.display = "none";
+      expiredUnrefundedExplores = expiredUnrefundedExplores.filter((e) => String(e.chunkId) !== String(chunkId));
+      await checkPendingExploreStatus().catch(() => {});
       syncBridgeHudFromChain().catch(() => {});
       // U-20b: Strictly preserve ex/ey/ez/esalt coord inputs after refund
       playerLog(log, "已成功領回 25 配給 FUEL（不可交易；已保留目前探索座標與鹽值，可直接重新發起探索）。");
@@ -3757,13 +3858,10 @@ async function refreshTutorialProgress(options = {}) {
           try {
             const finTopic = abiEventTopic(EXPLORATION_ABI, "ChunkExploreFinalized");
             const explorerTopic = "0x" + activeAccount.toLowerCase().replace(/^0x/, "").padStart(64, "0");
-            const fromBlockHex = "0x" + BigInt(activeDeployment?.fromBlock || 0).toString(16);
-            const finLogs = await rpc("eth_getLogs", [{
+            const finLogs = await fetchLogsChunked({
               address: expAddr,
-              fromBlock: fromBlockHex,
-              toBlock: "latest",
               topics: [finTopic, null, explorerTopic],
-            }]).catch(() => []);
+            });
             hasFinalizedLog = Array.isArray(finLogs) && finLogs.length > 0;
           } catch {}
         }
@@ -4053,15 +4151,30 @@ if (el("btnCalcMove")) {
 }
 
 // --- U-13c2 / U-15c: In-memory encrypted backup helpers (zero plaintext localStorage + strict account match) ---
+function extractAccountFromFleetSecretKey(k) {
+  if (typeof k !== "string" || !k.startsWith("aether:fleet:")) return "";
+  const parts = k.split(":");
+  if (parts.length >= 6 && /^0x[0-9a-fA-F]{40}$/.test(parts[2])) return parts[2].toLowerCase();
+  return "";
+}
+
 function collectInMemoryFleetSecrets() {
   const out = {};
+  const normActive = activeAccount ? activeAccount.toLowerCase() : "";
   for (const [k, rec] of inMemoryFleetSecrets.entries()) {
     if (rec && rec.salt !== undefined) {
+      const acc =
+        (typeof rec.account === "string" && /^0x[0-9a-fA-F]{40}$/.test(rec.account) ? rec.account.toLowerCase() : "") ||
+        extractAccountFromFleetSecretKey(k);
+      // U-22a Invariant #5a: Strictly reject anonymous or cross-account entries
+      if (!acc) continue;
+      if (normActive && acc !== normActive) continue;
       out[k] = {
         x: String(rec.x ?? "0"),
         y: String(rec.y ?? "0"),
         z: String(rec.z ?? "0"),
         salt: String(rec.salt),
+        account: acc,
       };
     }
   }
@@ -4729,8 +4842,10 @@ if (el("btnExportCliDaemon")) {
     const secrets = {};
     for (const [k, rec] of Object.entries(rawSecrets)) {
       if (!rec || typeof rec !== "object") continue;
-      const recAcc = typeof rec.account === "string" ? rec.account.toLowerCase() : "";
-      // U-21a Invariant #5: Strictly include ONLY entries explicitly owned by activeAccount (forbid anonymous adoption)
+      const recAcc =
+        (typeof rec.account === "string" && /^0x[0-9a-fA-F]{40}$/.test(rec.account) ? rec.account.toLowerCase() : "") ||
+        extractAccountFromFleetSecretKey(k);
+      // U-22a Invariant #5: Strictly include ONLY entries explicitly owned by activeAccount (forbid anonymous adoption)
       if (!recAcc || recAcc !== normActiveAcc) continue;
       secrets[k] = { ...rec, account: normActiveAcc };
     }

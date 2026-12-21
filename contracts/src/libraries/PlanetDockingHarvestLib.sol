@@ -59,6 +59,7 @@ library PlanetDockingHarvestLib {
         uint256 amount;
         uint256 lockedOwnerTaxBps;
         bool isBoundPlanet;
+        bool veinReserved;
     }
 
     struct PrepaidSegment {
@@ -85,7 +86,7 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => uint64) fleetLockedIdleEvictionAge;
         mapping(address => uint256) mainPhysicalBerthCount;
         uint256 maxMainBerthsPerAccount;
-        mapping(uint256 => mapping(uint256 => EvictedHarvestEscrow)) evictedHarvestPending;
+        mapping(uint256 => mapping(uint256 => EvictedHarvestEscrow[])) evictedHarvestPending;
         mapping(uint256 => PrepaidSegment[]) prepaidSegments;
     }
 
@@ -466,7 +467,13 @@ library PlanetDockingHarvestLib {
                 if (!clampCargo) {
                     s.fleetPendingSaved[fleetId] += uncredited;
                 } else {
-                    _storeEvictedPending(s, fleetId, planetId, resourceId, uncredited, ownerTaxBps, boundP);
+                    uint256 reserved = d.facilityRegistry.consumeVeinReserve(planetId, resourceId, uncredited);
+                    if (reserved > 0) {
+                        _storeEvictedPending(s, fleetId, planetId, resourceId, reserved, ownerTaxBps, boundP, true);
+                    }
+                    if (uncredited > reserved) {
+                        _storeEvictedPending(s, fleetId, planetId, resourceId, uncredited - reserved, ownerTaxBps, boundP, false);
+                    }
                 }
                 amount = cappedGross;
             }
@@ -530,7 +537,7 @@ library PlanetDockingHarvestLib {
         uint256 uncredited
     ) internal {
         _storeEvictedPending(
-            s, fleetId, planetId, resourceId, uncredited, s.fleetLockedMiningTaxBps[fleetId], d.planets.isBoundPlanet(planetId)
+            s, fleetId, planetId, resourceId, uncredited, s.fleetLockedMiningTaxBps[fleetId], d.planets.isBoundPlanet(planetId), false
         );
     }
 
@@ -541,15 +548,32 @@ library PlanetDockingHarvestLib {
         uint16 resourceId,
         uint256 uncredited,
         uint256 ownerTaxBps,
-        bool boundP
+        bool boundP,
+        bool veinReserved
     ) internal {
         if (uncredited == 0) return;
-        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
-        bool hadExisting = e.amount > 0;
-        e.resourceId = resourceId;
-        e.amount += uncredited;
-        if (!hadExisting || e.lockedOwnerTaxBps == 0) e.lockedOwnerTaxBps = ownerTaxBps;
-        e.isBoundPlanet = hadExisting ? (e.isBoundPlanet || boundP) : boundP;
+        EvictedHarvestEscrow[] storage buckets = s.evictedHarvestPending[fleetId][planetId];
+        uint256 len = buckets.length;
+        for (uint256 i = 0; i < len; ++i) {
+            EvictedHarvestEscrow storage b = buckets[i];
+            if (
+                b.resourceId == resourceId && b.lockedOwnerTaxBps == ownerTaxBps && b.isBoundPlanet == boundP
+                    && b.veinReserved == veinReserved
+            ) {
+                b.amount += uncredited;
+                emit EvictedHarvestRetained(planetId, fleetId, resourceId, uncredited);
+                return;
+            }
+        }
+        buckets.push(
+            EvictedHarvestEscrow({
+                resourceId: resourceId,
+                amount: uncredited,
+                lockedOwnerTaxBps: ownerTaxBps,
+                isBoundPlanet: boundP,
+                veinReserved: veinReserved
+            })
+        );
         emit EvictedHarvestRetained(planetId, fleetId, resourceId, uncredited);
     }
 
@@ -558,8 +582,14 @@ library PlanetDockingHarvestLib {
         view
         returns (uint256 amount, uint16 resourceId)
     {
-        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
-        return (e.amount, e.resourceId);
+        EvictedHarvestEscrow[] storage buckets = s.evictedHarvestPending[fleetId][planetId];
+        uint256 len = buckets.length;
+        for (uint256 i = 0; i < len; ++i) {
+            if (buckets[i].amount > 0) {
+                amount += buckets[i].amount;
+                if (resourceId == 0) resourceId = buckets[i].resourceId;
+            }
+        }
     }
 
     function claimEvictedHarvestPending(ExtStorage storage s, Deps memory d, uint256 fleetId, uint256 planetId)
@@ -572,34 +602,76 @@ library PlanetDockingHarvestLib {
         if (d.fleetState.getFleetInfo(fleetId).owner != msg.sender) revert UnauthorizedFleetOwner();
         IFleetStateLockGuard(address(d.fleetState)).requireActiveAndNotLocked(fleetId);
 
-        EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
-        uint256 avail = e.amount;
-        if (avail == 0) return 0;
-        uint16 rid = e.resourceId;
+        EvictedHarvestEscrow[] storage buckets = s.evictedHarvestPending[fleetId][planetId];
+        if (buckets.length == 0) return 0;
 
-        if (address(d.facilityRegistry) != address(0)) {
-            uint256 remVein = d.facilityRegistry.getVeinRemaining(planetId, rid);
-            if (remVein == 0) revert InsufficientVeinReserveForIOU(planetId, rid, avail, 0);
-            uint256 claimGross = avail <= remVein ? avail : remVein;
-            if (!e.isBoundPlanet) {
-                uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
-                claimGross = _capGrossForMaxNet(claimGross, e.lockedOwnerTaxBps, maxNet);
+        bool anyClaimed;
+        uint16 blockedRid;
+        uint256 blockedAvail;
+        uint256 i;
+        while (i < buckets.length) {
+            EvictedHarvestEscrow storage e = buckets[i];
+            uint256 avail = e.amount;
+            if (avail == 0) {
+                buckets[i] = buckets[buckets.length - 1];
+                buckets.pop();
+                continue;
             }
-            e.amount = avail - claimGross;
-            if (claimGross == 0) return 0;
-            credited = _payoutEvictedFacility(d, e, fleetId, planetId, rid, claimGross);
-        } else {
-            uint256 take = avail;
-            if (!e.isBoundPlanet) {
-                uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
-                if (take > maxNet) take = maxNet;
+            uint16 rid = e.resourceId;
+            uint256 bucketCredited;
+            if (address(d.facilityRegistry) != address(0)) {
+                uint256 claimGross = avail;
+                if (!e.veinReserved) {
+                    uint256 remVein = d.facilityRegistry.getVeinRemaining(planetId, rid);
+                    if (remVein == 0) {
+                        if (blockedAvail == 0) {
+                            blockedRid = rid;
+                            blockedAvail = avail;
+                        }
+                        ++i;
+                        continue;
+                    }
+                    if (claimGross > remVein) claimGross = remVein;
+                }
+                if (!e.isBoundPlanet) {
+                    uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
+                    claimGross = _capGrossForMaxNet(claimGross, e.lockedOwnerTaxBps, maxNet);
+                }
+                e.amount = avail - claimGross;
+                if (claimGross > 0) {
+                    anyClaimed = true;
+                    bucketCredited = _payoutEvictedFacility(d, e, fleetId, planetId, claimGross);
+                    credited += bucketCredited;
+                    emit DockedHarvestClaimed(planetId, fleetId, rid, bucketCredited);
+                }
+            } else {
+                uint256 take = avail;
+                if (!e.isBoundPlanet) {
+                    uint256 maxNet = ICargoMaxUnits(address(d.cargoLedger)).maxCreditableUnits(fleetId, rid);
+                    if (take > maxNet) take = maxNet;
+                }
+                e.amount = avail - take;
+                if (take > 0) {
+                    anyClaimed = true;
+                    bucketCredited = _creditFleetHarvest(d, fleetId, msg.sender, rid, take, e.isBoundPlanet);
+                    credited += bucketCredited;
+                    emit DockedHarvestClaimed(planetId, fleetId, rid, bucketCredited);
+                }
             }
-            e.amount = avail - take;
-            if (take == 0) return 0;
-            credited = _creditFleetHarvest(d, fleetId, msg.sender, rid, take, e.isBoundPlanet);
+            if (e.amount == 0) {
+                buckets[i] = buckets[buckets.length - 1];
+                buckets.pop();
+            } else {
+                ++i;
+            }
         }
-        d.fleetState.touchAction(fleetId);
-        emit DockedHarvestClaimed(planetId, fleetId, rid, credited);
+
+        if (!anyClaimed && blockedAvail > 0) {
+            revert InsufficientVeinReserveForIOU(planetId, blockedRid, blockedAvail, 0);
+        }
+        if (anyClaimed) {
+            d.fleetState.touchAction(fleetId);
+        }
     }
 
     function _payoutEvictedFacility(
@@ -607,10 +679,10 @@ library PlanetDockingHarvestLib {
         EvictedHarvestEscrow storage e,
         uint256 fleetId,
         uint256 planetId,
-        uint16 rid,
         uint256 claimGross
     ) internal returns (uint256 credited) {
-        uint256 gross = d.facilityRegistry.consumeVeinReserve(planetId, rid, claimGross);
+        uint16 rid = e.resourceId;
+        uint256 gross = e.veinReserved ? claimGross : d.facilityRegistry.consumeVeinReserve(planetId, rid, claimGross);
         (uint256 sysTax, uint256 ownerTax, uint256 netYield) = _splitHarvestTaxes(gross, e.lockedOwnerTaxBps);
         if (ownerTax > 0) {
             address pOwner = d.planets.ownerOf(planetId);

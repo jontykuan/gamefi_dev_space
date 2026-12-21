@@ -93,6 +93,24 @@ export async function verifyOnChainContractIdentity(targetChainId, rpcUrl, contr
     throw new Error(`Release gate failed: RPC chainId=${liveChainId} does not match expected ${targetChainId}`);
   }
 
+  // 0. Distinct-address check across all 22 required contracts (blocks same-address bypass)
+  const seenAddrs = new Map();
+  const duplicatePairs = [];
+  for (const key of REQUIRED_CONTRACT_KEYS) {
+    const addr = String(contracts[key] || "").toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(addr)) continue;
+    if (seenAddrs.has(addr)) {
+      duplicatePairs.push(`${seenAddrs.get(addr)}==${key}(${addr})`);
+    } else {
+      seenAddrs.set(addr, key);
+    }
+  }
+  if (duplicatePairs.length > 0) {
+    throw new Error(
+      `Release gate failed: duplicate contract address(es) detected across the 22 required keys: ${duplicatePairs.slice(0, 6).join(", ")}`
+    );
+  }
+
   // 1. eth_getCode check on all 22 required contracts (rejects EOAs / undeployed addresses)
   const emptyCodeKeys = [];
   for (const key of REQUIRED_CONTRACT_KEYS) {
@@ -196,14 +214,28 @@ export async function verifyReleaseGate(options = {}) {
 
   const contracts = net.contracts || {};
   const missingOrInvalid = [];
+  const addrToKey = new Map();
+  const duplicateAddrs = [];
   for (const key of REQUIRED_CONTRACT_KEYS) {
     if (!isValidNonZeroAddress(contracts[key])) {
       missingOrInvalid.push(`${key}=${String(contracts[key] ?? "<missing>")}`);
+      continue;
+    }
+    const norm = contracts[key].toLowerCase();
+    if (addrToKey.has(norm)) {
+      duplicateAddrs.push(`${key}==${addrToKey.get(norm)}(${contracts[key]})`);
+    } else {
+      addrToKey.set(norm, key);
     }
   }
   if (missingOrInvalid.length > 0) {
     throw new Error(
       `[${stage}] Release gate blocked: chain ${targetChainId} requires 22/22 valid non-zero contract addresses (${REQUIRED_CONTRACT_KEYS.length - missingOrInvalid.length}/22 valid). Invalid: ${missingOrInvalid.join(", ")}`
+    );
+  }
+  if (duplicateAddrs.length > 0) {
+    throw new Error(
+      `[${stage}] Release gate blocked: duplicate contract address across distinct keys on chain ${targetChainId}: ${duplicateAddrs.slice(0, 6).join(", ")}`
     );
   }
 

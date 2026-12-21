@@ -129,9 +129,10 @@ contract PlanetMarket is Ownable {
         emit PlanetMarketTaxUpdated(tradeTaxBps);
     }
 
-    function setMainPlanetId(uint256 newMainPlanetId) external onlyOwner {
-        require(newMainPlanetId == 1, "invalid mainPlanetId");
-        mainPlanetId = newMainPlanetId;
+    error ParamLocked();
+
+    function setMainPlanetId(uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     function isApprovedForMarket(uint256 planetId, address ownerAddr) public view returns (bool) {

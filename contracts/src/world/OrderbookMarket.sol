@@ -100,10 +100,11 @@ contract OrderbookMarket {
         gameConfig = GameConfig(_gameConfig);
     }
 
-    function setMainPlanetId(uint256 _mainPlanetId) external {
+    error ParamLocked();
+
+    function setMainPlanetId(uint256) external {
         require(msg.sender == admin, "only admin");
-        require(_mainPlanetId == 1, "invalid mainPlanetId");
-        mainPlanetId = _mainPlanetId;
+        revert ParamLocked();
     }
 
     function setPlanetDocking(address _planetDocking) external {

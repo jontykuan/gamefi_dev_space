@@ -24,31 +24,28 @@ contract S32a1_GovernanceAndExploreRefundTest is Test {
     function setUp() public {
         deploy = new DeployAether();
         vm.warp(1_700_000_000);
-        deploy.run(address(0x9001));
-        deployer = deploy.fsm().owner();
-
         MockAcceptVerifierS32a1 verifier = new MockAcceptVerifierS32a1();
-        FleetStateMachine fsmInit = deploy.fsm();
-        vm.prank(deployer);
-        fsmInit.setMoveVerifier(address(verifier));
+        deploy.runWithVerifier(address(0x9001), address(verifier));
+        deployer = deploy.fsm().owner();
     }
 
     function test_SetMoveVerifierZeroReverts() public {
         FleetStateMachine fsm = deploy.fsm();
         vm.prank(deployer);
-        vm.expectRevert("zero verifier");
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         fsm.setMoveVerifier(address(0));
     }
 
     function test_MainPlanetIdZeroOrInvalidReverts() public {
         MainPlanetPool pool = deploy.mainPool();
         vm.startPrank(deployer);
-        vm.expectRevert(abi.encodeWithSelector(MainPlanetPool.InvalidMainPlanetId.selector, 0));
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
         pool.setMainPlanetId(0);
 
-        vm.expectRevert(abi.encodeWithSelector(MainPlanetPool.InvalidMainPlanetId.selector, 999));
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
         pool.setMainPlanetId(999);
 
+        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
         pool.setMainPlanetId(1);
         assertEq(pool.mainPlanetId(), 1);
         vm.stopPrank();
@@ -58,7 +55,7 @@ contract S32a1_GovernanceAndExploreRefundTest is Test {
         FleetStateMachine fsm = deploy.fsm();
         CargoLedger ledger = deploy.ledger();
         vm.startPrank(deployer);
-        vm.expectRevert("invalid scale bps");
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
         fsm.setFleetScaleMaintenanceBps(15_000, 100_000);
 
         fsm.setFleetScaleMaintenanceBps(15_000, 30_000);
@@ -98,10 +95,12 @@ contract S32a1_GovernanceAndExploreRefundTest is Test {
         uint256 expectedPending = pool.pendingMainPoolReward(alice);
         assertGt(expectedPending, 0);
 
+        uint256 boundBeforeStop = deploy.ledger().boundBalance(alice, 0);
         vm.expectEmit(true, true, false, true, address(pool));
-        emit MainPlanetPool.MainPoolMiningStopped(alice, fid, expectedPending);
+        emit MainPlanetPool.MainPoolMiningStopped(alice, fid, 0);
         vm.prank(alice);
         pool.stopMining();
+        assertGt(deploy.ledger().boundBalance(alice, 0), boundBeforeStop, "S-34a: stopMining must settle accrued pending, never confiscate");
     }
 
     function test_ExpiredExploreRefundCredits25BoundOnceAndRevertsOnSecondClaim() public {

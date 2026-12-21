@@ -372,14 +372,14 @@ contract S21_Round4BlastFixesTest is Test {
     // Item 5: Rolling dock fee rate snapshot & eviction arrears settlement
     // -------------------------------------------------------------------------
     function test_S21_5_RollingDockRateSnapshotAndEvictionSettlement() public {
-        uint256 fAlice = _spawnFleet(alice, 1, keccak256("s21_outer"));
-        uint256 fBob = _spawnFleet(bob, 1, keccak256("s21_outer"));
-
-        // Disable hover fuel to isolate rolling dock fee arrears; enable rolling dock fee: 1h free, 1 FUEL/hr base
+        // Disable hover fuel before spawning fleets (one-time init lock); enable rolling dock fee: 1h free, 1 FUEL/hr base
         vm.startPrank(deployer);
         fsm.setHoverFuelPerHour(0);
         docking.setRollingDockFeeParams(true, 7 days, 1 hours, 24 hours, 1e18);
         vm.stopPrank();
+
+        uint256 fAlice = _spawnFleet(alice, 1, keccak256("s21_outer"));
+        uint256 fBob = _spawnFleet(bob, 1, keccak256("s21_outer"));
 
         // Alice docks at t0 -> locks 1 FUEL/hr
         vm.startPrank(alice);
