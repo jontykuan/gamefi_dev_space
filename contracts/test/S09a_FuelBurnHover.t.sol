@@ -24,6 +24,7 @@ contract S09aFuelBurnHoverTest is Test {
 
     function setUp() public {
         fsm = new FleetStateMachine();
+        fsm.setMoveVerifier(address(new MockNonTrivialMoveVerifier()));
         roster = new FleetRoster(address(fsm));
         hulls = new ShipHullRegistry();
         fuel = new FuelToken();
@@ -61,7 +62,7 @@ contract S09aFuelBurnHoverTest is Test {
 
         uint256 balBefore = fuel.balanceOf(alice);
         vm.prank(alice);
-        (, uint256 actualFuel) = fsm.initiateMove(fleetId, 2, keccak256("dest"), 3, 4, 12, "");
+        (, uint256 actualFuel) = fsm.initiateMove(fleetId, 2, keccak256("dest"), 3, 4, 12, hex"01");
         assertEq(actualFuel, scaledFuel);
         assertEq(balBefore - fuel.balanceOf(alice), scaledFuel);
     }
@@ -112,7 +113,7 @@ contract S09aFuelBurnHoverTest is Test {
         // Initiate move (leaves planet -> InTransit for 100s)
         uint256 balBeforeMove = fuel.balanceOf(alice);
         vm.prank(alice);
-        (uint64 arrival, uint256 moveCost) = fsm.initiateMove(fleetId, 2, keccak256("target"), 100, 0, 0, "");
+        (uint64 arrival, uint256 moveCost) = fsm.initiateMove(fleetId, 2, keccak256("target"), 100, 0, 0, hex"01");
         assertEq(moveCost, 100 * 1e17);
 
         // Warp well past arrival while still InTransit => hover fee MUST stay 0 during transit
@@ -138,5 +139,12 @@ contract S09aFuelBurnHoverTest is Test {
         vm.prank(bob);
         vm.expectRevert();
         fsm.setHoverFuelPerHour(0);
+    }
+}
+
+
+contract MockNonTrivialMoveVerifier {
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }

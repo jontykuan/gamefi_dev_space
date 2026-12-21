@@ -16,7 +16,7 @@ import {CombatMath} from "../src/libraries/CombatMath.sol";
 import {LegacyDockAlign} from "./helpers/LegacyDockAlign.sol";
 
 contract MockAcceptVerifierS25b2 {
-    function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) { return true; }
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) { return !(proof.length == 1 && proof[0] == 0x00); }
 }
 
 contract S25b2_BerthHarvestSettlementAndRecallTest is Test {

@@ -643,9 +643,23 @@ contract CargoLedger is ICargoLedger, Ownable {
         }
     }
 
-    /// @notice S-11e: Owner configures storage decay switch (default OFF) & daily decay rate in bps (<= 10_000).
+    uint256 public cumStorageDecayBpsSec;
+    uint64 public lastStorageDecayUpdateAt;
+    mapping(uint256 => mapping(uint16 => uint256)) public cargoDecayCumSnap;
+    mapping(uint256 => mapping(uint16 => bool)) private _cargoDecaySnapInit;
+
+    function currentCumStorageDecayBpsSec() public view returns (uint256) {
+        if (!storageDecayEnabled || storageDecayBpsPerDay == 0 || block.timestamp <= lastStorageDecayUpdateAt) {
+            return cumStorageDecayBpsSec;
+        }
+        return cumStorageDecayBpsSec + storageDecayBpsPerDay * (block.timestamp - uint256(lastStorageDecayUpdateAt));
+    }
+
+    /// @notice S-11e / S-33a: Non-retroactive storage decay configuration via cumulative bps-second integrator.
     function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
         require(bpsPerDay < 10_000, "invalid decay bps");
+        cumStorageDecayBpsSec = currentCumStorageDecayBpsSec();
+        lastStorageDecayUpdateAt = uint64(block.timestamp);
         if (enabled && !storageDecayEnabled) {
             storageDecayEnabledAt = uint64(block.timestamp);
         }
@@ -657,19 +671,21 @@ contract CargoLedger is ICargoLedger, Ownable {
     /// @notice S-11e: Stamps initial decay clock for a cargo slot (called when enabling or tracking storage decay).
     function touchStorageDecayTimestamp(uint256 fleetId, uint16 resourceId) external onlyAuthorized {
         lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+        cargoDecayCumSnap[fleetId][resourceId] = currentCumStorageDecayBpsSec();
+        _cargoDecaySnapInit[fleetId][resourceId] = true;
     }
 
-    /// @notice S-11e: Pure view of pending cargo decay; always 0 when `storageDecayEnabled == false`.
+    /// @notice S-11e / S-33a: Pure view of pending cargo decay using non-retroactive cumulative bps-seconds.
     function pendingStorageDecay(uint256 fleetId, uint16 resourceId) public view returns (uint256) {
-        if (!storageDecayEnabled || storageDecayBpsPerDay == 0) return 0;
+        if (!storageDecayEnabled) return 0;
         uint256 bal = _fleetCargo[fleetId][resourceId];
         if (bal == 0) return 0;
         uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];
         if (lastTs == 0) return 0;
-        uint64 effStart = lastTs > storageDecayEnabledAt ? lastTs : storageDecayEnabledAt;
-        if (block.timestamp <= effStart) return 0;
-        uint256 elapsed = block.timestamp - uint256(effStart);
-        uint256 decayed = (bal * storageDecayBpsPerDay * elapsed) / (10_000 * 1 days);
+        uint256 curCum = currentCumStorageDecayBpsSec();
+        uint256 snap = _cargoDecaySnapInit[fleetId][resourceId] ? cargoDecayCumSnap[fleetId][resourceId] : 0;
+        if (curCum <= snap) return 0;
+        uint256 decayed = (bal * (curCum - snap)) / (10_000 * 1 days);
         return decayed > bal ? bal : decayed;
     }
 
@@ -699,10 +715,14 @@ contract CargoLedger is ICargoLedger, Ownable {
         uint64 lastTs = lastCargoDecayAt[fleetId][resourceId];
         if (lastTs == 0) {
             lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+        cargoDecayCumSnap[fleetId][resourceId] = currentCumStorageDecayBpsSec();
+        _cargoDecaySnapInit[fleetId][resourceId] = true;
             return 0;
         }
         decayed = pendingStorageDecay(fleetId, resourceId);
         lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+        cargoDecayCumSnap[fleetId][resourceId] = currentCumStorageDecayBpsSec();
+        _cargoDecaySnapInit[fleetId][resourceId] = true;
         if (decayed > 0) {
             _debit(fleetId, resourceId, decayed);
             emit StorageDecaySettled(fleetId, resourceId, decayed);

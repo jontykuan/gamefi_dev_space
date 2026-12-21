@@ -446,13 +446,26 @@ export class UnifiedEip712SaltSession {
     from: { x: string | number; y: string | number; z: string | number };
     to: { x: string | number; y: string | number; z: string | number };
     computeCoordHash: (x: number, y: number, z: number, saltHex: Hex) => Promise<string> | string;
+    getCurrentAccount?: () => string | null | undefined;
+    expectedSessionGeneration?: number;
   }): Promise<{ saltHex: Hex; saltDecimal: string; coordHash: string; walEntry: WalEntry }> {
+    const normAcc = (params.account || "").toLowerCase();
+    const assertAccountStillActive = () => {
+      if (params.getCurrentAccount && normAcc) {
+        const live = String(params.getCurrentAccount() || "").toLowerCase();
+        if (live !== normAcc) {
+          throw new Error(`簽章或 WAL 寫入期間帳號已切換（預期 ${normAcc}，目前 ${live || "未連線"}），已中止寫入。`);
+        }
+      }
+    };
+    assertAccountStillActive();
     const { masterSignature, walKey } = await this.ensureMasterSignature(
       params.signer,
       params.chainId,
       params.verifyingContract,
       params.account
     );
+    assertAccountStillActive();
     const saltHex = deriveDeterministicSaltFromSignature(masterSignature, params.fleetId, params.nonce);
     const saltDecimal = BigInt(saltHex).toString();
     const coordHash = await params.computeCoordHash(
@@ -461,6 +474,7 @@ export class UnifiedEip712SaltSession {
       Number(params.to.z),
       saltHex
     );
+    assertAccountStillActive();
     const entryInput = {
       fleetId: String(params.fleetId),
       action: params.action,
@@ -476,9 +490,29 @@ export class UnifiedEip712SaltSession {
     let walEntry: WalEntry;
     if (params.wal instanceof EncryptedIndexedDbWal) {
       if (params.account && walKey) {
-        params.wal.setSessionKey(params.account, walKey, params.chainId);
+        // Only unlock session key if WAL is not already bound to this account, or after verifying live account
+        assertAccountStillActive();
+        if (
+          typeof params.expectedSessionGeneration === "number" &&
+          params.wal.getActiveAccount() === normAcc &&
+          params.wal.getSessionGeneration() !== params.expectedSessionGeneration
+        ) {
+          throw new Error(
+            `WAL 工作階段已變更（預期 gen=${params.expectedSessionGeneration}，目前 gen=${params.wal.getSessionGeneration()}），已中止寫入。`
+          );
+        }
+        if (params.wal.getActiveAccount() !== normAcc) {
+          params.wal.setSessionKey(params.account, walKey, params.chainId);
+        }
       }
-      walEntry = await params.wal.appendPendingAsync(entryInput);
+      const expectedGen =
+        typeof params.expectedSessionGeneration === "number" && params.wal.getActiveAccount() === normAcc
+          ? params.wal.getSessionGeneration()
+          : params.wal.getSessionGeneration();
+      walEntry = await params.wal.appendPendingAsync(entryInput, {
+        account: normAcc || undefined,
+        sessionGeneration: expectedGen,
+      });
     } else {
       walEntry = params.wal.appendPending(entryInput);
     }

@@ -11,8 +11,8 @@ import {MainPlanetPool} from "../src/world/MainPlanetPool.sol";
 import {Exploration} from "../src/world/Exploration.sol";
 
 contract MockAcceptVerifierS32a1 {
-    function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) {
-        return true;
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }
 

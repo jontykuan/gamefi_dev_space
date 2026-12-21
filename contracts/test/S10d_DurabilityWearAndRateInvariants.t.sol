@@ -28,6 +28,7 @@ contract S10d_DurabilityWearAndRateInvariantsTest is Test {
         fuel = new FuelToken();
         tokens = new DirectionTokens();
         fsm = new FleetStateMachine();
+        fsm.setMoveVerifier(address(new MockNonTrivialMoveVerifier()));
         roster = new FleetRoster(address(fsm));
 
         fsm.setGameConfig(address(config));
@@ -57,7 +58,7 @@ contract S10d_DurabilityWearAndRateInvariantsTest is Test {
         tokens.mint(alice, tokens.AXIS_X(), 2_500 * fsm.AXIS_COST_PER_UNIT());
         vm.startPrank(alice);
         fuel.approve(address(fsm), type(uint256).max);
-        (uint64 arrival,) = fsm.initiateMove(fId, 1, keccak256("s10d_dst1"), 2_500, 0, 0, "");
+        (uint64 arrival,) = fsm.initiateMove(fId, 1, keccak256("s10d_dst1"), 2_500, 0, 0, hex"01");
         vm.warp(arrival);
         fsm.completeMove(fId);
         vm.stopPrank();
@@ -70,7 +71,7 @@ contract S10d_DurabilityWearAndRateInvariantsTest is Test {
         // Short hop < 1,000 units (999 units) -> 0 durability wear
         tokens.mint(alice, tokens.AXIS_X(), 999 * fsm.AXIS_COST_PER_UNIT());
         vm.startPrank(alice);
-        (uint64 arrival2,) = fsm.initiateMove(fId, 2, keccak256("s10d_dst2"), 999, 0, 0, "");
+        (uint64 arrival2,) = fsm.initiateMove(fId, 2, keccak256("s10d_dst2"), 999, 0, 0, hex"01");
         vm.warp(arrival2);
         fsm.completeMove(fId);
         vm.stopPrank();
@@ -112,5 +113,12 @@ contract S10d_DurabilityWearAndRateInvariantsTest is Test {
         assertEq(fr.MAINT_PERIOD(), 24 hours);
         assertEq(fr.CLAIM_FEE_SILICON_BPS(), 200);
         assertEq(fr.CLAIM_FEE_FUEL_BPS(), 50);
+    }
+}
+
+
+contract MockNonTrivialMoveVerifier {
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }

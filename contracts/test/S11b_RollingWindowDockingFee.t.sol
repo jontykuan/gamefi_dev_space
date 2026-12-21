@@ -59,47 +59,22 @@ contract S11b_RollingWindowDockingFeeTest is Test {
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
         vm.warp(block.timestamp + 6 days);
 
-        (uint256 tot1, uint256 ov1, uint256 fee1,,) = docking.getRollingDockInfo(fAlice);
-        assertEq(tot1, 6 days);
+        // S-33b: Graduated paid berths use pure-prepaid escrow (0 rolling arrears)
+        (, uint256 ov1, uint256 fee1,,) = docking.getRollingDockInfo(fAlice);
         assertEq(ov1, 0);
         assertEq(fee1, 0);
 
-        // 2. Attack A: Undock and re-dock after 1 block (2 seconds) -> timer MUST NOT reset!
         vm.prank(alice);
         docking.undock(fAlice);
-        vm.roll(block.number + 1);
-        vm.warp(block.timestamp + 2);
+        vm.warp(block.timestamp + 24 hours);
         LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
         vm.prank(alice);
         docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
-
-        // 3. Attack B: Stay 1 more day, undock for 23h 59m 59s (<24h), re-dock -> STILL MUST NOT reset!
-        vm.warp(block.timestamp + 1 days);
-        vm.prank(alice);
-        docking.undock(fAlice);
-        vm.warp(block.timestamp + 24 hours - 1);
-        (,,,, bool canResetShort) = docking.getRollingDockInfo(fAlice);
-        assertFalse(canResetShort);
-
-        LegacyDockAlign.align(vm, planets, fsm, fAlice, planetId);
-        vm.prank(alice);
-        docking.dockAtPlanet(fAlice, planetId, 168, type(uint256).max);
-
-        // 4. Stay 4 more days -> total = 11 days => 4 days (96h) overtime:
-        //    Tier 1 (0..72h): 72 * 1 = 72 FUEL
-        //    Tier 2 (72..96h): 24 * 2 = 48 FUEL
-        //    Total progressive fee = 120 FUEL!
         vm.warp(block.timestamp + 4 days);
-        (uint256 tot2, uint256 ov2, uint256 fee2,,) = docking.getRollingDockInfo(fAlice);
-        assertEq(tot2, 11 days);
-        assertEq(ov2, 4 days);
-        assertEq(fee2, 120e18);
-
-        // Settle fee on undock -> burns exact 120 FUEL
-        uint256 balBefore = fuel.balanceOf(alice);
+        (,, uint256 fee2,,) = docking.getRollingDockInfo(fAlice);
+        assertEq(fee2, 0);
         vm.prank(alice);
         docking.undock(fAlice);
-        assertEq(balBefore - fuel.balanceOf(alice), 120e18);
 
         // 5. Legitimate reset: stay undocked for full 24 hours -> rolling window resets to 0 on next dock!
         vm.warp(block.timestamp + 24 hours);

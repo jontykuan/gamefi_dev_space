@@ -177,6 +177,11 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     function setMoveVerifier(address _moveVerifier) external onlyOwner {
         require(_moveVerifier != address(0), "zero verifier");
+        require(_moveVerifier.code.length > 0, "eoa verifier");
+        bytes32[] memory dummy = new bytes32[](7);
+        try IMoveVerifier(_moveVerifier).verify(hex"00", dummy) returns (bool ok) {
+            require(!ok, "always-true verifier");
+        } catch {}
         moveVerifier = IMoveVerifier(_moveVerifier);
         emit MoveVerifierUpdated(_moveVerifier);
     }
@@ -191,21 +196,47 @@ contract FleetStateMachine is IFleetState, Ownable {
         emit MoveFuelPerUnitUpdated(newCost);
     }
 
+    uint256 private _cumHoverMidRateSec;
+    uint256 private _cumHoverHighRateSec;
+    mapping(uint256 => uint8) private _fleetHoverTierSnap;
+
     function currentCumHoverRateSec() public view returns (uint256) {
         uint64 lastUpd = lastHoverRateUpdateAt;
         if (block.timestamp <= lastUpd) return cumHoverRateSec;
         return cumHoverRateSec + hoverFuelPerHour * (block.timestamp - uint256(lastUpd));
     }
 
+    function _tierOfFleet(uint256 fleetId) internal view returns (uint8) {
+        uint256 ships = getFleetShipCount(fleetId);
+        if (ships <= SCALE_TIER1_MAX_SHIPS) return 1;
+        if (ships <= SCALE_TIER2_MAX_SHIPS) return 2;
+        return 3;
+    }
+
+    function _currentTierCumHover(uint8 tier) internal view returns (uint256) {
+        uint256 dt = block.timestamp > lastHoverRateUpdateAt ? block.timestamp - uint256(lastHoverRateUpdateAt) : 0;
+        if (tier <= 1) return cumHoverRateSec + hoverFuelPerHour * dt;
+        if (tier == 2) return _cumHoverMidRateSec + Math.mulDiv(hoverFuelPerHour * dt, fleetScaleMidBps, BPS_DENOMINATOR);
+        return _cumHoverHighRateSec + Math.mulDiv(hoverFuelPerHour * dt, fleetScaleHighBps, BPS_DENOMINATOR);
+    }
+
+    function _flushHoverIntegrators() internal {
+        cumHoverRateSec = _currentTierCumHover(1);
+        _cumHoverMidRateSec = _currentTierCumHover(2);
+        _cumHoverHighRateSec = _currentTierCumHover(3);
+        lastHoverRateUpdateAt = uint64(block.timestamp);
+    }
+
     function _syncHoverSnap(uint256 fleetId) internal {
+        uint8 tier = _tierOfFleet(fleetId);
         lastHoverSettleAt[fleetId] = uint64(block.timestamp);
-        fleetHoverCumSnap[fleetId] = currentCumHoverRateSec();
+        _fleetHoverTierSnap[fleetId] = tier;
+        fleetHoverCumSnap[fleetId] = _currentTierCumHover(tier);
     }
 
     function setHoverFuelPerHour(uint256 newRate) external onlyOwner {
         if (newRate > MAX_HOVER_FUEL_PER_HOUR) revert HoverFuelRateTooHigh(newRate, MAX_HOVER_FUEL_PER_HOUR);
-        cumHoverRateSec = currentCumHoverRateSec();
-        lastHoverRateUpdateAt = uint64(block.timestamp);
+        _flushHoverIntegrators();
         hoverFuelPerHour = newRate;
         emit HoverFuelPerHourUpdated(newRate);
     }
@@ -214,6 +245,7 @@ contract FleetStateMachine is IFleetState, Ownable {
 
     function setFleetScaleMaintenanceBps(uint256 midBps, uint256 highBps) external onlyOwner {
         require(midBps >= BPS_DENOMINATOR && highBps >= midBps && highBps <= MAX_SCALE_MAINTENANCE_BPS, "invalid scale bps");
+        _flushHoverIntegrators();
         fleetScaleMidBps = midBps;
         fleetScaleHighBps = highBps;
     }
@@ -422,12 +454,20 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
         uint64 lastTs = lastHoverSettleAt[fleetId];
         if (lastTs == 0 || block.timestamp <= lastTs) return 0;
-        uint256 curCum = currentCumHoverRateSec();
+        uint8 curTier = _tierOfFleet(fleetId);
+        uint8 snapTier = _fleetHoverTierSnap[fleetId];
+        if (snapTier == 0) snapTier = curTier;
+        uint256 curCum = _currentTierCumHover(snapTier);
         uint256 snap = fleetHoverCumSnap[fleetId];
         if (curCum <= snap) return 0;
+        uint256 delta = curCum - snap;
+        if (curTier != snapTier) {
+            uint256 curBps = curTier <= 1 ? BPS_DENOMINATOR : (curTier == 2 ? fleetScaleMidBps : fleetScaleHighBps);
+            uint256 snapBps = snapTier <= 1 ? BPS_DENOMINATOR : (snapTier == 2 ? fleetScaleMidBps : fleetScaleHighBps);
+            delta = Math.mulDiv(delta, curBps, snapBps);
+        }
         uint256 bps = getFleetFuelBurnBps(fleetId);
-        uint256 baseHover = Math.mulDiv(curCum - snap, bps, 1 hours * BPS_DENOMINATOR);
-        return Math.mulDiv(baseHover, getFleetScaleMaintenanceBps(fleetId), BPS_DENOMINATOR);
+        return Math.mulDiv(delta, bps, 1 hours * BPS_DENOMINATOR);
     }
 
     /// @notice S-09a: Lazily settles hover FUEL burn for `fleetId`.
@@ -565,9 +605,8 @@ contract FleetStateMachine is IFleetState, Ownable {
         if (targetCoordHash != f.coordHash && dx == 0 && dy == 0 && dz == 0) {
             revert InvalidMoveProof(fleetId);
         }
-        if (address(moveVerifier) != address(0)) {
-            _verifyMoveProof(fleetId, f, targetSectorId, targetCoordHash, dx, dy, dz, zkProof);
-        }
+        if (address(moveVerifier) == address(0)) revert InvalidMoveProof(fleetId);
+        _verifyMoveProof(fleetId, f, targetSectorId, targetCoordHash, dx, dy, dz, zkProof);
         _settleHoverFuel(fleetId);
         uint256 travelTime;
         (travelTime, fuelCost) = _consumeMoveResources(fleetId, f.owner, dx, dy, dz);

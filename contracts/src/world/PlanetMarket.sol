@@ -130,6 +130,7 @@ contract PlanetMarket is Ownable {
     }
 
     function setMainPlanetId(uint256 newMainPlanetId) external onlyOwner {
+        require(newMainPlanetId == 1, "invalid mainPlanetId");
         mainPlanetId = newMainPlanetId;
     }
 

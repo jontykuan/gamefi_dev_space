@@ -11,8 +11,8 @@ import {CargoLedger} from "../src/core/CargoLedger.sol";
 import {FuelToken} from "../src/core/FuelToken.sol";
 
 contract MockAcceptVerifierS32a2 {
-    function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) {
-        return true;
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }
 
@@ -102,10 +102,14 @@ contract S32a2_DetachRollingAndHarvestVeinTest is Test {
         if (rem > 0) fuel.transfer(bob, rem);
         vm.stopPrank();
 
-        // Warp 4 days (within 7d paidUntil, so paidExpired=false & mainCapExpired=false, but 2d rolling overtime > avail!)
+        // S-33b Invariant #4: Paid berth is pure-prepaid -> protected within 7d paidUntil (must revert at 4d)
         vm.warp(block.timestamp + 4 days);
+        vm.prank(keeper);
+        vm.expectRevert();
+        docking.evictExpiredFleet(1, fid);
 
-        // Any third party (keeper) can now evict due to rolling arrears exceeding payable balance
+        // After 7d paidUntil expires, any third party (keeper) can evict cleanly with 0 unpaid debt
+        vm.warp(block.timestamp + 3 days + 1);
         vm.prank(keeper);
         docking.evictExpiredFleet(1, fid);
         assertEq(deploy.fsm().getFleetInfo(fid).dockedPlanetId, 0);

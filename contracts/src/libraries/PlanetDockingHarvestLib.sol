@@ -388,7 +388,7 @@ library PlanetDockingHarvestLib {
                 if (!clampCargo) {
                     s.fleetPendingSaved[fleetId] += excess;
                 } else {
-                    _storeEvictedPending(s, fleetId, hs.planetId, resourceId, excess, 0, false);
+                    _storeEvictedPendingAuto(s, d, fleetId, hs.planetId, resourceId, excess);
                 }
                 emit HarvestVeinClamped(hs.planetId, fleetId, resourceId, rem, excess);
                 amount = rem;
@@ -408,7 +408,7 @@ library PlanetDockingHarvestLib {
                     if (!clampCargo) {
                         s.fleetPendingSaved[fleetId] += uncredited;
                     } else {
-                        _storeEvictedPending(s, fleetId, hs.planetId, resourceId, uncredited, 0, false);
+                        _storeEvictedPendingAuto(s, d, fleetId, hs.planetId, resourceId, uncredited);
                     }
                     amount = maxNet;
                     if (amount == 0) return (0, resourceId);
@@ -521,6 +521,19 @@ library PlanetDockingHarvestLib {
         address mainPlanetPool;
     }
 
+    function _storeEvictedPendingAuto(
+        ExtStorage storage s,
+        Deps memory d,
+        uint256 fleetId,
+        uint256 planetId,
+        uint16 resourceId,
+        uint256 uncredited
+    ) internal {
+        _storeEvictedPending(
+            s, fleetId, planetId, resourceId, uncredited, s.fleetLockedMiningTaxBps[fleetId], d.planets.isBoundPlanet(planetId)
+        );
+    }
+
     function _storeEvictedPending(
         ExtStorage storage s,
         uint256 fleetId,
@@ -532,10 +545,11 @@ library PlanetDockingHarvestLib {
     ) internal {
         if (uncredited == 0) return;
         EvictedHarvestEscrow storage e = s.evictedHarvestPending[fleetId][planetId];
+        bool hadExisting = e.amount > 0;
         e.resourceId = resourceId;
         e.amount += uncredited;
-        e.lockedOwnerTaxBps = ownerTaxBps;
-        e.isBoundPlanet = boundP;
+        if (!hadExisting || e.lockedOwnerTaxBps == 0) e.lockedOwnerTaxBps = ownerTaxBps;
+        e.isBoundPlanet = hadExisting ? (e.isBoundPlanet || boundP) : boundP;
         emit EvictedHarvestRetained(planetId, fleetId, resourceId, uncredited);
     }
 

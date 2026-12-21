@@ -65,6 +65,7 @@ contract RadarAndCombatTest is Test {
         vm.warp(1700000000);
         beacon = new LocalBlockhashBeacon();
         fsm = new FleetStateMachine();
+        fsm.setMoveVerifier(address(new MockNonTrivialMoveVerifier()));
         roster = new FleetRoster(address(fsm));
         fuel = new FuelToken();
         tokens = new DirectionTokens();
@@ -321,7 +322,7 @@ contract RadarAndCombatTest is Test {
         (, , , uint256 moveFuel, , , ) = fsm.estimateMove(3, 4, 0);
         vm.startPrank(bob);
         fuel.approve(address(fsm), moveFuel + 1e18);
-        (uint64 arrivalTs,) = fsm.initiateMove(bobFleet, 1, keccak256("bob-c1"), 3, 4, 0, "");
+        (uint64 arrivalTs,) = fsm.initiateMove(bobFleet, 1, keccak256("bob-c1"), 3, 4, 0, hex"01");
         vm.stopPrank();
 
         // While InTransit: auto-removed from stealth, not pingable, cannot registerStealth, cannot be attacked
@@ -350,7 +351,7 @@ contract RadarAndCombatTest is Test {
         vm.warp(block.timestamp + 1);
         vm.startPrank(alice);
         fuel.approve(address(fsm), moveFuel + 1e18);
-        (uint64 aliceArrival,) = fsm.initiateMove(aliceFleet, 1, keccak256("alice-c1"), 3, 4, 0, "");
+        (uint64 aliceArrival,) = fsm.initiateMove(aliceFleet, 1, keccak256("alice-c1"), 3, 4, 0, hex"01");
         vm.warp(arrivalTs);
         vm.stopPrank();
 
@@ -382,5 +383,12 @@ contract RadarAndCombatTest is Test {
         vm.prank(alice);
         uint256 battleId = combat.initiateCombatLock(aliceFleet, bobFleet, commitHash);
         assertGt(battleId, 0);
+    }
+}
+
+
+contract MockNonTrivialMoveVerifier {
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }

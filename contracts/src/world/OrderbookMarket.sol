@@ -102,6 +102,7 @@ contract OrderbookMarket {
 
     function setMainPlanetId(uint256 _mainPlanetId) external {
         require(msg.sender == admin, "only admin");
+        require(_mainPlanetId == 1, "invalid mainPlanetId");
         mainPlanetId = _mainPlanetId;
     }
 

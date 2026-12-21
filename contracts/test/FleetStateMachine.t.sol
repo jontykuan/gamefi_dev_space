@@ -18,6 +18,7 @@ contract FleetStateMachineTest is Test {
     function setUp() public {
         vm.warp(1_700_000_000);
         fsm = new FleetStateMachine();
+        fsm.setMoveVerifier(address(new MockNonTrivialMoveVerifier()));
         fuel = new FuelToken();
         tokens = new DirectionTokens();
         cfg = new GameConfig();
@@ -150,7 +151,7 @@ contract FleetStateMachineTest is Test {
         vm.expectEmit(true, true, false, false, address(fsm));
         emit IFleetState.FleetSectorExposed(id, 3);
         vm.prank(alice);
-        (uint64 arrivalTs, uint256 spentFuel) = fsm.initiateMove(id, 3, keccak256("c0"), 0, 0, 0, "");
+        (uint64 arrivalTs, uint256 spentFuel) = fsm.initiateMove(id, 3, keccak256("c0"), 0, 0, 0, hex"01");
         assertEq(arrivalTs, uint64(block.timestamp));
         assertEq(spentFuel, 0);
         assertEq(uint256(fsm.getFleetState(id)), uint256(IFleetState.FleetState.InTransit));
@@ -203,7 +204,7 @@ contract FleetStateMachineTest is Test {
         // Departure exposes sector 1
         vm.expectEmit(true, true, false, false, address(fsm));
         emit IFleetState.FleetSectorExposed(id, 1);
-        (uint64 arrivalTs,) = fsm.initiateMove(id, 9, keccak256("dest"), 3, 4, 12, "");
+        (uint64 arrivalTs,) = fsm.initiateMove(id, 9, keccak256("dest"), 3, 4, 12, hex"01");
         assertEq(arrivalTs, uint64(block.timestamp + 39));
         assertEq(fuel.balanceOf(alice), 0);
         assertEq(tokens.balanceOf(alice, tokens.AXIS_X()), 0);
@@ -257,12 +258,19 @@ contract FleetStateMachineTest is Test {
 
         vm.startPrank(alice);
         fuel.approve(address(fsm), fuelCost);
-        (uint64 arrivalTs,) = fsm.initiateMove(id, 42, keccak256("far-end"), far, far, far, "");
+        (uint64 arrivalTs,) = fsm.initiateMove(id, 42, keccak256("far-end"), far, far, far, hex"01");
         vm.warp(arrivalTs);
         fsm.completeMove(id);
         vm.stopPrank();
 
         assertEq(fsm.getFleetInfo(id).sectorId, 42);
         assertEq(fsm.getFleetInfo(id).moveNonce, 1);
+    }
+}
+
+
+contract MockNonTrivialMoveVerifier {
+    function verify(bytes calldata proof, bytes32[] calldata) external pure returns (bool) {
+        return !(proof.length == 1 && proof[0] == 0x00);
     }
 }

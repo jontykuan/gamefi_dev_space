@@ -625,7 +625,10 @@ export class EncryptedIndexedDbWal {
     return removedIds;
   }
 
-  async appendAsync(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt"> & { coordHash?: string; targetCoordHash?: string }): Promise<WalEntry> {
+  async appendAsync(
+    input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt"> & { coordHash?: string; targetCoordHash?: string },
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): Promise<WalEntry> {
     return this.appendPendingAsync({
       fleetId: input.fleetId,
       action: input.action,
@@ -637,7 +640,7 @@ export class EncryptedIndexedDbWal {
       toZ: input.toZ,
       salt: input.salt,
       targetCoordHash: input.targetCoordHash ?? input.coordHash ?? "",
-    });
+    }, expectedSession);
   }
 
   private isSameActiveSession(
@@ -652,8 +655,11 @@ export class EncryptedIndexedDbWal {
     return true;
   }
 
-  async appendPendingAsync(input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">): Promise<WalEntry> {
-    const sessionSnap = this.captureSessionSnapshot();
+  async appendPendingAsync(
+    input: Omit<WalEntry, "id" | "status" | "createdAt" | "updatedAt">,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): Promise<WalEntry> {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const myGen = this.generationId;
     const store = readTombstoneStore();
     const clearedFloor = Math.max(
@@ -680,9 +686,14 @@ export class EncryptedIndexedDbWal {
           throw new Error("WAL 寫入期間帳號已切換或紀錄已清空，已中止寫入。");
         }
         await idbPutRecord(encrypted);
-        if (!this.isSameActiveSession(sessionSnap, myGen) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
           try { await idbDeleteRecord(snap.id); } catch {}
-          throw new Error("WAL 寫入期間帳號已切換或紀錄已清空，已回滾並中止寫入。");
+          throw new Error("WAL 寫入期間紀錄已清空或刪除，已回滾並中止寫入。");
+        }
+        if (!this.isSameActiveSession(sessionSnap, myGen)) {
+          // U-21a: Account switched mid-put; Account A's encrypted record stays safely persisted under Account A in IDB,
+          // and we abort before touching Account B's in-memory entries.
+          throw new Error("WAL 寫入期間帳號已切換，已保留原帳號加密紀錄並中止目前工作階段寫入。");
         }
       });
     }
@@ -696,8 +707,12 @@ export class EncryptedIndexedDbWal {
     return { ...entry };
   }
 
-  async markSubmittedAsync(id: string, txHash: string): Promise<WalEntry> {
-    const sessionSnap = this.captureSessionSnapshot();
+  async markSubmittedAsync(
+    id: string,
+    txHash: string,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): Promise<WalEntry> {
+    const sessionSnap = this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
     if (this.isTombstoned(entry.id, sessionSnap.account, entry.createdAt)) {
       throw new Error(`WAL entry already deleted/tombstoned: ${id}`);
@@ -835,13 +850,13 @@ export class EncryptedIndexedDbWal {
             throw new Error(`WAL entry missing, deleted, or session switched before markConfirmed write: ${id}`);
           }
           await idbPutRecord(encrypted);
-          if (
-            !this.isSameActiveSession(sessionSnap) ||
-            !this.entries.some((e) => e.id === id) ||
-            this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)
-          ) {
+          if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
             try { await idbDeleteRecord(snapshot.id); } catch {}
-            throw new Error(`WAL entry deleted or session switched during markConfirmed: ${id}`);
+            throw new Error(`WAL entry deleted during markConfirmed: ${id}`);
+          }
+          if (!this.isSameActiveSession(sessionSnap) || !this.entries.some((e) => e.id === id)) {
+            // U-21a: Preserve Account A's encrypted record in IDB; abort mutating Account B's memory
+            throw new Error(`WAL session switched during markConfirmed: ${id}`);
           }
         });
       } catch (err) {
@@ -873,7 +888,12 @@ export class EncryptedIndexedDbWal {
     return snapshot;
   }
 
-  async markRevertedAsync(id: string, errorZh: string): Promise<WalEntry> {
+  async markRevertedAsync(
+    id: string,
+    errorZh: string,
+    expectedSession?: { account?: string; sessionGeneration?: number }
+  ): Promise<WalEntry> {
+    this.captureSessionSnapshot(expectedSession);
     const entry = this.requireEntry(id);
     entry.status = "reverted";
     entry.errorZh = errorZh;
@@ -914,7 +934,7 @@ export class EncryptedIndexedDbWal {
         const enc = await this.encryptRecord(snap, sessionSnap);
         if (!this.isSameActiveSession(sessionSnap, myGen) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         await idbPutRecord(enc);
-        if (!this.isSameActiveSession(sessionSnap, myGen) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
           try { await idbDeleteRecord(snap.id); } catch {}
         }
       }).catch(() => {});
@@ -945,7 +965,7 @@ export class EncryptedIndexedDbWal {
         const enc = await this.encryptRecord(snap, sessionSnap);
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) return;
         await idbPutRecord(enc);
-        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
+        if (this.isTombstoned(snap.id, sessionSnap.account, snap.createdAt)) {
           try { await idbDeleteRecord(snap.id); } catch {}
         }
       }).catch(() => {});
@@ -975,8 +995,11 @@ export class EncryptedIndexedDbWal {
         const enc = await this.encryptRecord(snapshot, sessionSnap);
         if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) return;
         await idbPutRecord(enc);
-        if (!this.isSameActiveSession(sessionSnap) || this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
+        if (this.isTombstoned(snapshot.id, sessionSnap.account, snapshot.createdAt)) {
           try { await idbDeleteRecord(snapshot.id); } catch {}
+          return;
+        }
+        if (!this.isSameActiveSession(sessionSnap)) {
           return;
         }
         for (const oldId of prunedIds) {

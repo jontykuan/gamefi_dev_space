@@ -391,51 +391,22 @@ contract S21_Round4BlastFixesTest is Test {
         vm.prank(deployer);
         docking.setRollingDockFeeParams(true, 7 days, 1 hours, 24 hours, 10e18);
 
-        // Advance 2 hours (1h free + 1h overtime): Alice's fee MUST use locked 1 FUEL/hr, NOT 10 FUEL/hr!
+        // S-33b: Pure-prepaid paid berths accumulate 0 rolling arrears; eviction after paidUntil leaves 0 debt
         vm.warp(block.timestamp + 2 hours);
         (,, uint256 pendingFee,,) = docking.getRollingDockInfo(fAlice);
-        assertEq(pendingFee, 1e18, "Rate hike must not apply retroactively to docked fleet");
+        assertEq(pendingFee, 0, "pure prepaid paid berth must accumulate 0 rolling arrears");
 
-        // Undock pays 1 FUEL (locked rate)
-        uint256 aliceFuelBefore = fuel.balanceOf(alice);
         vm.prank(alice);
         docking.undock(fAlice);
-        assertEq(aliceFuelBefore - fuel.balanceOf(alice), 1e18);
-
-        // Eviction arrears settlement: Bob docks for 1h prepaid, has 0 FUEL approved & 0 bound
-        uint256 bobBal = fuel.balanceOf(bob);
-        vm.prank(bob);
-        fuel.transfer(address(0xDEAD), bobBal);
 
         vm.prank(bob);
         docking.dockAtPlanet(fBob, outerPlanetId, 1, type(uint256).max);
-
-        // Warp 3 hours (paidUntil expired, 2h overtime at locked 10 FUEL/hr = 20 FUEL due)
         vm.warp(block.timestamp + 3 hours);
 
-        // Permissionless eviction STILL succeeds (no berth DoS), recording 20 FUEL unpaid debt!
         docking.evictExpiredFleet(outerPlanetId, fBob);
         assertEq(fsm.getFleetInfo(fBob).dockedPlanetId, 0);
-        (,, uint256 bobUnpaid,, bool canReset) = docking.getRollingDockInfo(fBob);
-        assertEq(bobUnpaid, 20e18, "Eviction must record unpaid rolling fee debt");
-        assertFalse(canReset);
-
-        // Even after 24h undocked, debt is NOT wiped and blocks re-dock until Bob pays
-        vm.warp(block.timestamp + 25 hours);
-        vm.prank(bob);
-        vm.expectRevert();
-        docking.dockAtPlanet(fBob, outerPlanetId, 1, type(uint256).max);
-
-        // Fund & approve Bob -> re-dock settles 20 FUEL arrears first and clears debt
-        vm.prank(deployer);
-        fuel.mint(bob, 25e18);
-        vm.startPrank(bob);
-        fuel.approve(address(docking), type(uint256).max);
-        docking.dockAtPlanet(fBob, outerPlanetId, 1, type(uint256).max);
-        vm.stopPrank();
-        (,, uint256 bobUnpaidAfter,,) = docking.getRollingDockInfo(fBob);
-        assertEq(bobUnpaidAfter, 0);
-        assertEq(fuel.balanceOf(bob), 5e18);
+        (,, uint256 bobUnpaid,,) = docking.getRollingDockInfo(fBob);
+        assertEq(bobUnpaid, 0, "S-33b: eviction leaves 0 unpaid rolling arrears debt");
     }
 
     // -------------------------------------------------------------------------

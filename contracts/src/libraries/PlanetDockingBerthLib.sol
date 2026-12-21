@@ -87,54 +87,12 @@ library PlanetDockingBerthLib {
         return ok && ret.length >= 32 && abi.decode(ret, (bool));
     }
 
-    function _isRollingArrearsEvictable(
-        PlanetDockingHarvestLib.ExtStorage storage s,
-        PlanetDockingHarvestLib.Deps memory d,
-        IPlanetDockingTypes.DockingStatus storage st,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
-        uint256 candidateId,
-        address candOwner,
-        PlanetDockingHarvestLib.EvictConfig memory cfg
-    ) internal view returns (bool) {
-        if (st.planetId != 1) return false;
-        PlanetDockingHarvestLib.RollingCfg memory effCfg = _effectiveRollingCfg(
-            s,
-            candidateId,
-            PlanetDockingHarvestLib.RollingCfg(cfg.rollingEnabled, cfg.rollingFreeDuration, cfg.rollingBaseFeePerHour)
-        );
-        uint256 accSec = rw.accumulatedSeconds;
-        if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
-            accSec += block.timestamp - uint256(st.dockedAt);
-        }
-        uint256 overtime = accSec > effCfg.freeDuration ? accSec - effCfg.freeDuration : 0;
-        uint256 feeDue = rw.unpaidFeeFuel;
-        if (overtime > rw.settledOvertimeSeconds) {
-            feeDue += quoteProgressiveOvertimeFee(
-                effCfg.enabled,
-                rw.settledOvertimeSeconds,
-                overtime,
-                rw.hasLockedBaseFee ? rw.lockedBaseFeePerHour : effCfg.baseFeePerHour
-            );
-        }
-        if (feeDue == 0) return false;
-        uint256 avail = 0;
-        if (address(d.cargoLedger) != address(0)) {
-            avail += d.cargoLedger.getBoundBalance(candOwner, 0);
-        }
-        if (address(d.fuelToken) != address(0)) {
-            uint256 bal = d.fuelToken.balanceOf(candOwner);
-            address spender = address(d.cargoLedger) != address(0) ? address(d.cargoLedger) : address(this);
-            uint256 allowAmt = d.fuelToken.allowance(candOwner, spender);
-            avail += bal < allowAmt ? bal : allowAmt;
-        }
-        return avail < feeDue;
-    }
 
     function _requireEvictable(
         PlanetDockingHarvestLib.ExtStorage storage s,
         PlanetDockingHarvestLib.Deps memory d,
         IPlanetDockingTypes.DockingStatus storage st,
-        IPlanetDockingTypes.RollingDockWindow storage rw,
+        IPlanetDockingTypes.RollingDockWindow storage,
         uint256 planetId,
         uint256 candidateId,
         address candOwner,
@@ -142,14 +100,17 @@ library PlanetDockingBerthLib {
         bool isVirtualBerth,
         PlanetDockingHarvestLib.EvictConfig memory cfg
     ) internal view {
-        if (planetId == 1 && isVirtualBerth && !_isNewbieOrbit(cfg.mainPlanetPool, candOwner)) {
-            return;
+        // S-33b: Newbie virtual orbit (<14d & <800 FUEL) is strictly protected; graduated virtual berth is immediately evictable.
+        if (planetId == 1 && isVirtualBerth) {
+            if (!_isNewbieOrbit(cfg.mainPlanetPool, candOwner)) return;
+            revert PlanetDockingHarvestLib.CandidateStillActive(candidateId, lastActionAt);
         }
+        // S-33b: Pure prepaid paid berths: strictly protected within paidUntil (and 7d main cap); evictable after expiry.
         if (st.paidUntilTimestamp != 0 && block.timestamp > st.paidUntilTimestamp) return;
         if (planetId == 1 && s.mainPaidDockExpiry[candidateId] != 0 && block.timestamp > s.mainPaidDockExpiry[candidateId]) {
             return;
         }
-        if (st.paidUntilTimestamp == 0 || block.timestamp > st.paidUntilTimestamp) {
+        if (st.paidUntilTimestamp == 0) {
             uint256 effIdleAge = cfg.maxIdleAge;
             uint64 lockedIdle = s.fleetLockedIdleEvictionAge[candidateId];
             if (lockedIdle > effIdleAge) effIdleAge = lockedIdle;
@@ -159,7 +120,6 @@ library PlanetDockingBerthLib {
             }
             if (block.timestamp > lastActionAt && (block.timestamp - lastActionAt > effIdleAge)) return;
         }
-        if (_isRollingArrearsEvictable(s, d, st, rw, candidateId, candOwner, cfg)) return;
         revert PlanetDockingHarvestLib.CandidateStillActive(candidateId, lastActionAt);
     }
 
@@ -507,8 +467,11 @@ library PlanetDockingBerthLib {
         if (feePerHour > maxFeePerHour) {
             revert DockingFeeExceedsMax(planetId, feePerHour, maxFeePerHour);
         }
-        if (planetId != 1 && feePerHour == 0 && durationHours > 168) {
-            revert ZeroFeeOuterDockCapExceeded(planetId, durationHours, 168);
+        if (planetId != 1 && feePerHour < 1e15 && paidUntil > block.timestamp) {
+            uint256 remSec = uint256(paidUntil) - block.timestamp;
+            if (remSec > 168 hours) {
+                revert ZeroFeeOuterDockCapExceeded(planetId, (remSec + 1 hours - 1) / 1 hours, 168);
+            }
         }
         totalFee = feePerHour * durationHours;
         if (totalFee > 0) {
@@ -904,6 +867,9 @@ library PlanetDockingBerthLib {
         PlanetDockingHarvestLib.RollingCfg memory eff = _effectiveRollingCfg(
             s, fleetId, PlanetDockingHarvestLib.RollingCfg(rollingDockFeeEnabled, rollingFreeDuration, rollingBaseFeePerHour)
         );
+        if (st.paidUntilTimestamp != 0) {
+            return (0, 0, 0, lastUndockAt, false);
+        }
         pendingFeeFuel = w.unpaidFeeFuel;
         if (totalDockedSeconds > eff.freeDuration) {
             overtimeSeconds = totalDockedSeconds - eff.freeDuration;
@@ -936,6 +902,14 @@ library PlanetDockingBerthLib {
         bool allowDebt,
         PlanetDockingHarvestLib.RollingCfg memory rcfg
     ) internal returns (uint256 feePaid) {
+        // S-33b: Graduated paid berths (paidUntilTimestamp != 0) are strictly pure-prepaid with zero rolling arrears.
+        if (st.paidUntilTimestamp != 0) {
+            rw.unpaidFeeFuel = 0;
+            if (isUndocking) {
+                rw.lastUndockAt = uint64(block.timestamp);
+            }
+            return 0;
+        }
         if (st.isDocked && st.dockedAt > 0 && block.timestamp > st.dockedAt) {
             rw.accumulatedSeconds += block.timestamp - uint256(st.dockedAt);
             st.dockedAt = uint64(block.timestamp);
@@ -972,7 +946,8 @@ library PlanetDockingBerthLib {
                     _burnFuelBoundFirst(d, fleetOwner, collect);
                     feePaid = collect;
                 }
-                rw.unpaidFeeFuel = feeDue - collect;
+                // S-33b: Never carry unpaid rolling debt across abandon/detach/evict.
+                rw.unpaidFeeFuel = 0;
             }
             if (feePaid > 0) {
                 emit RollingDockFeeSettled(fleetId, fleetOwner, overtime, feePaid);

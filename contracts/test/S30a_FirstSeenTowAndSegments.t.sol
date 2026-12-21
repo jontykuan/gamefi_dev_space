@@ -129,11 +129,15 @@ contract S30a_FirstSeenTowAndSegmentsTest is Test {
         docking.initiateRemoteRecall(fid, outerPlanetId, 10, 0, 0);
 
         // 3. Undocked fleet in tow impound zone (e.g. after berth release) cannot redock
+        // Record firstSeen so alice graduates after 15d warp (S-33b strictly protects active newbie virtual orbit)
+        vm.startPrank(address(fsm));
+        deploy.mainPool().recordAccountFirstSeen(alice);
+        vm.stopPrank();
         uint256 fid2 = fsm.createFleet(alice, outerSector, outerHash);
         vm.prank(alice);
         ledger.towFleetToDefaultPlanet(fid2);
         // Warp past 7d main berth cap so fid2 is evicted while still in tow impound zone
-        vm.warp(vm.getBlockTimestamp() + 8 days);
+        vm.warp(vm.getBlockTimestamp() + 15 days);
         vm.prank(bob);
         docking.evictExpiredFleet(1, fid2);
         assertEq(fsm.getFleetInfo(fid2).dockedPlanetId, 0);

@@ -8,7 +8,7 @@
     "build:daemon": "esbuild src/cli-daemon.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/cli-daemon.mjs",
     "sync:circuit": "cd ../circuits/move_circuit && nargo compile && mkdir -p ../../client/web/artifacts && cp target/move_circuit.json ../../client/web/artifacts/move_circuit.json",
     "daemon": "npm run build:daemon && node dist/cli-daemon.mjs",
-    "serve:web": "npm run build:web && npx serve web -l 3000",
+    "serve:web": "npm run build:web && node scripts/serve-web.mjs",
     "test:drand": "esbuild scripts/test-drand.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-drand.mjs && node dist/test-drand.mjs",
     "keeper:explore": "esbuild scripts/explore-keeper.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/explore-keeper.mjs && node dist/explore-keeper.mjs",
     "test:g07b": "esbuild scripts/test-g07b.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/test-g07b.mjs && node dist/test-g07b.mjs",

@@ -215,6 +215,10 @@
             <button id="btnStartMainPool" type="button">開始主池採礦</button>
           </div>
           <div class="row">
+            <button id="btnUndockFleet" type="button" class="btn-warn">主動離港（退還未用預繳）</button>
+            <button id="btnDetachGraduatedBerth" type="button" class="btn-warn">切離已畢業虛擬泊位</button>
+          </div>
+          <div class="row">
             <button id="btnClaimMainPool" type="button" class="btn-ok">領取主池產出（FUEL + 礦物）</button>
             <button id="btnStopMainPool" type="button" class="btn-warn">停止主池採礦</button>
           </div>
@@ -355,7 +359,7 @@
           </details>
           <div class="inline" style="gap:8px;margin-top:6px;">
             <button id="btnExplore" type="button">探索並等待隨機數結算</button>
-            <button id="btnClaimExpiredExploreRefund" type="button" class="btn-ok" style="display:none;">領取過期探索退款（25 配給 FUEL）</button>
+            <button id="btnClaimExpiredExploreRefund" type="button" class="btn-ok" style="display:none;">領回 25 配給 FUEL</button>
             <button id="btnClearExpiredExplore" type="button" class="btn-warn" style="display:none;">清除過期探索紀錄</button>
           </div>
           <div id="reasonExplore" class="disabled-reason"></div>

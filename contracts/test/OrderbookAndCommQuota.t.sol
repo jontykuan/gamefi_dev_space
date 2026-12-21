@@ -34,10 +34,11 @@ contract OrderbookAndCommQuotaTest is Test {
 
         infra.setGameConfig(address(config));
         infra.setAuthorizedMarket(address(market), true);
-        infra.setMainPlanetCommFloor(0, 0);
+        infra.setMainPlanetCommFloor(1, 0);
         tokens.setOperator(address(market), true);
         fuel.setMinter(address(market), true);
 
+        planets.mintPlanet(address(0xdead), 1, 1, 100_000, 3);
         planetId = planets.mintPlanet(alice, 1, 1, 100_000, 3);
 
         fuel.mint(alice, 10_000e18);

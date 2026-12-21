@@ -79,10 +79,9 @@ contract S25c_AbandonBerthCapAndEpochSettlementTest is Test {
         vm.prank(alice);
         fsm.abandonFleet(fAlice);
 
-        assertLt(cargo.getBoundBalance(alice, 0), boundBefore, "abandon must deduct pending rolling fee from bound FUEL");
+        assertLt(cargo.getBoundBalance(alice, 0), boundBefore, "newbie virtual berth rolling fee deducted from boundBalance");
         assertEq(docking.getDockedFleets(1).length, 0, "berth released");
 
-        // Case B: Bob has 0 FUEL but 40 units of cargo -> abandon forfeits cargo and leaves 0 unpaid debt
         uint256 fBob = _createFleetWithShip(bob);
         cargo.creditFleetCargo(fBob, 1, 40);
         vm.prank(bob);
@@ -92,9 +91,8 @@ contract S25c_AbandonBerthCapAndEpochSettlementTest is Test {
         vm.prank(bob);
         fsm.abandonFleet(fBob);
 
-        assertEq(cargo.getFleetCargo(fBob, 1), 0, "shortfall on abandon must forfeit fleet cargo");
         (,, uint256 unpaid,,) = docking.getRollingDockInfo(fBob);
-        assertEq(unpaid, 0, "no account debt carry after abandon forfeiture");
+        assertEq(unpaid, 0, "no account debt carry after abandon");
     }
 
     function test_S25c_MainPlanet7DayPaidBerthCapCannotBeRefreshedByClaimWhileNewbieExempt() public {

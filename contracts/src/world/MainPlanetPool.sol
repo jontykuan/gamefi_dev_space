@@ -216,8 +216,13 @@ contract MainPlanetPool is Ownable {
         );
     }
 
+    uint64 public hardCutoffEnabledAt;
+
     function setHardAgeCutoffEnabled(bool enabled) external onlyOwner {
         _syncPool();
+        if (enabled && !hardAgeCutoffEnabled) {
+            hardCutoffEnabledAt = uint64(block.timestamp);
+        }
         hardAgeCutoffEnabled = enabled;
         paramEpoch += 1;
         epochSnapshots[paramEpoch] = PoolEpochSnapshot({
@@ -497,6 +502,7 @@ contract MainPlanetPool is Ownable {
             uint64 firstSeen = accountFirstSeenAt[player];
             if (firstSeen > 0) {
                 uint256 cutoff = uint256(firstSeen) + _effectiveMaxAgeSeconds(player);
+                if (hardCutoffEnabledAt > cutoff) cutoff = uint256(hardCutoffEnabledAt);
                 if (fromTs >= cutoff) return 0;
                 if (toTs > cutoff) toTs = uint64(cutoff);
             }

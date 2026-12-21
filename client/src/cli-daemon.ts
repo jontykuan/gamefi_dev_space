@@ -45,7 +45,8 @@ export async function loadFleetCoordStateFromFile(
   stateFilePath: string,
   fleetId: bigint,
   expectedAccount?: string,
-  passphrase?: string
+  passphrase?: string,
+  expectedChainId?: number
 ): Promise<FleetCoordState> {
   if (!fs.existsSync(stateFilePath)) {
     throw new Error(
@@ -61,12 +62,22 @@ export async function loadFleetCoordStateFromFile(
   const data = parsed.data;
   const fleetKey = fleetId.toString();
   const normExpected = expectedAccount ? expectedAccount.toLowerCase() : "";
+  const resolvedExpectedChainId =
+    typeof expectedChainId === "number" && expectedChainId > 0
+      ? expectedChainId
+      : Number(process.env.CHAIN_ID || 0);
 
   if ("schema" in data && data.schema === "aether-cli-daemon-v1") {
     const snapAcc = String((data as { account?: string; playerAddress?: string }).account || data.playerAddress || "").toLowerCase();
-    if (normExpected && snapAcc && snapAcc !== normExpected) {
+    if (normExpected && (!snapAcc || snapAcc !== normExpected)) {
       throw new Error(
-        `CLI snapshot account mismatch: snapshot belongs to ${snapAcc}, but daemon is configured for ${normExpected}. Refusing import.`
+        `CLI snapshot account mismatch: snapshot belongs to ${snapAcc || "<missing>"}, but daemon is configured for ${normExpected}. Refusing import.`
+      );
+    }
+    const snapChainId = Number((data as { chainId?: number }).chainId || 0);
+    if (resolvedExpectedChainId > 0 && snapChainId !== resolvedExpectedChainId) {
+      throw new Error(
+        `CLI snapshot chainId mismatch: snapshot is for chain ${snapChainId || "<missing>"}, but daemon is configured for chain ${resolvedExpectedChainId}. Refusing import.`
       );
     }
     const pass = passphrase ?? process.env.STATE_PASSPHRASE ?? "";
@@ -78,18 +89,26 @@ export async function loadFleetCoordStateFromFile(
       pass,
       data.playerAddress
     );
-    // U-20a: Filter decrypted entries to matching account if account metadata is present
+    // U-21a: Strictly filter decrypted entries to matching account AND chainId
     const filteredEntries = Object.entries(decrypted).filter(([, rec]) => {
-      const recAcc = typeof (rec as { account?: string })?.account === "string" ? (rec as { account: string }).account.toLowerCase() : "";
-      return !normExpected || !recAcc || recAcc === normExpected;
+      const recObj = rec as { account?: string; chainId?: number } | null;
+      const recAcc = typeof recObj?.account === "string" ? recObj.account.toLowerCase() : "";
+      if (normExpected && recAcc !== normExpected) return false;
+      const recChain = Number(recObj?.chainId || 0);
+      if (resolvedExpectedChainId > 0 && recChain > 0 && recChain !== resolvedExpectedChainId) return false;
+      return true;
     });
     if (filteredEntries.length === 0) {
-      throw new Error(`No coordinate entries in CLI snapshot match configured account ${normExpected}.`);
+      throw new Error(`No coordinate entries in CLI snapshot match configured account ${normExpected || "<any>"} on chain ${resolvedExpectedChainId || "<any>"}.`);
     }
-    const matched =
-      filteredEntries.find(([k]) => k === fleetKey || k.endsWith(`:${fleetKey}`))?.[1] ||
-      filteredEntries[0][1];
-    const validated = FleetCoordSnapshotSchema.parse(matched);
+    // U-21a: Strictly require exact fleetId match — NEVER fall back to filteredEntries[0]
+    const matchedEntry = filteredEntries.find(([k]) => k === fleetKey || k.endsWith(`:${fleetKey}`));
+    if (!matchedEntry) {
+      throw new Error(
+        `Requested fleetId #${fleetKey} not found in CLI snapshot for account ${normExpected || snapAcc} (refusing fallback to another fleet).`
+      );
+    }
+    const validated = FleetCoordSnapshotSchema.parse(matchedEntry[1]);
     return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
   }
   if ("x" in data) {
@@ -98,8 +117,10 @@ export async function loadFleetCoordStateFromFile(
   const mapObj = data.fleets || data.entries || {};
   const matched =
     mapObj[fleetKey] ||
-    Object.entries(mapObj).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1] ||
-    Object.values(mapObj)[0];
+    Object.entries(mapObj).find(([k]) => k.endsWith(`:${fleetKey}`))?.[1];
+  if (!matched) {
+    throw new Error(`Requested fleetId #${fleetKey} not found in fleet state file ${stateFilePath} (refusing fallback).`);
+  }
   const validated = FleetCoordSnapshotSchema.parse(matched);
   return { x: validated.x, y: validated.y, z: validated.z, salt: validated.salt };
 }

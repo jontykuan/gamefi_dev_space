@@ -159,16 +159,16 @@ contract S27c_EpochPruningAndEscrowBoundariesTest is Test {
         vm.expectRevert();
         docking.evictExpiredFleet(pid, fBob);
 
-        // getRollingDockInfo uses locked rolling params even after admin changes global rolling params
+        // S-33b: Paid prepaid berths have 0 rolling arrears even after admin changes global rolling params
         (, uint256 otBefore, uint256 feeBefore,,) = docking.getRollingDockInfo(fBob);
-        assertEq(otBefore, 1 days); // 8d - 7d locked free
-        assertGt(feeBefore, 0);
+        assertEq(otBefore, 0);
+        assertEq(feeBefore, 0);
 
         vm.prank(deployer);
         docking.setRollingDockFeeParams(true, 14 days, 1 days, 24 hours, 10e18);
         (, uint256 otAfter, uint256 feeAfter,,) = docking.getRollingDockInfo(fBob);
-        assertEq(otAfter, otBefore);
-        assertEq(feeAfter, feeBefore);
+        assertEq(otAfter, 0);
+        assertEq(feeAfter, 0);
 
         // extendDocking rejects excessive durationHours (> MAX_DOCK_DURATION_HOURS)
         vm.prank(bob);
