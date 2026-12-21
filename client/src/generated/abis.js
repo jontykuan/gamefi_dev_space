@@ -7431,7 +7431,7 @@ export const CARGO_LEDGER_ABI = [
     "name": "setPlanetVaultDecayReductionBps",
     "inputs": [
       {
-        "name": "reductionBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -7470,12 +7470,12 @@ export const CARGO_LEDGER_ABI = [
     "name": "setStorageDecayParams",
     "inputs": [
       {
-        "name": "enabled",
+        "name": "",
         "type": "bool",
         "internalType": "bool"
       },
       {
-        "name": "bpsPerDay",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -12445,6 +12445,19 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "FREE_OUTER_REDOCK_COOLDOWN",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "IDLE_EVICTION_AGE",
     "inputs": [],
     "outputs": [
@@ -12498,6 +12511,19 @@ export const PLANET_DOCKING_ABI = [
   {
     "type": "function",
     "name": "MAX_OWNER_PRIORITY_BPS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MAX_PREPAID_HORIZON",
     "inputs": [],
     "outputs": [
       {
@@ -13453,45 +13479,6 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
-    "name": "getRollingDockInfo",
-    "inputs": [
-      {
-        "name": "fleetId",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "totalDockedSeconds",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "overtimeSeconds",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "pendingFeeFuel",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "lastUndockAt",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "canResetOnNextDock",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "harvestSessions",
     "inputs": [
       {
@@ -13777,6 +13764,30 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
+    "name": "outerFreeRedockAvailableAt",
+    "inputs": [
+      {
+        "name": "player",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "outerStakingLimitsEnabled",
     "inputs": [],
     "outputs": [
@@ -13992,30 +14003,6 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "function",
-    "name": "quoteProgressiveOvertimeFee",
-    "inputs": [
-      {
-        "name": "fromOvertimeSec",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "toOvertimeSec",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "fee",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "releaseDerelictBerth",
     "inputs": [
       {
@@ -14056,84 +14043,6 @@ export const PLANET_DOCKING_ABI = [
         "name": "",
         "type": "address",
         "internalType": "contract DirectionTokens"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingBaseFeePerHour",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingDockFeeEnabled",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingFeeEpoch",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingFreeDuration",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingResetUndockDuration",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "rollingWindowDuration",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -14364,58 +14273,6 @@ export const PLANET_DOCKING_ABI = [
       }
     ],
     "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "setRollingDockFeeParams",
-    "inputs": [
-      {
-        "name": "enabled",
-        "type": "bool",
-        "internalType": "bool"
-      },
-      {
-        "name": "windowDuration",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "freeDuration",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "resetUndockDuration",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "baseFeePerHour",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "settleRollingDockFee",
-    "inputs": [
-      {
-        "name": "fleetId",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "feePaid",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
     "stateMutability": "nonpayable"
   },
   {
@@ -15058,93 +14915,6 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "event",
-    "name": "RollingDockFeeParamsUpdated",
-    "inputs": [
-      {
-        "name": "enabled",
-        "type": "bool",
-        "indexed": false,
-        "internalType": "bool"
-      },
-      {
-        "name": "windowDuration",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "freeDuration",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "resetUndockDuration",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "baseFeePerHour",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "RollingDockFeeSettled",
-    "inputs": [
-      {
-        "name": "fleetId",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "owner",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "overtimeSeconds",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "feePaid",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "RollingDockWindowReset",
-    "inputs": [
-      {
-        "name": "fleetId",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "resetAt",
-        "type": "uint64",
-        "indexed": false,
-        "internalType": "uint64"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
     "name": "TowBeaconBound",
     "inputs": [
       {
@@ -15598,11 +15368,6 @@ export const PLANET_DOCKING_ABI = [
   },
   {
     "type": "error",
-    "name": "InvalidRollingDockParams",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "MainBerthRedockCooldownActive",
     "inputs": [
       {
@@ -15652,6 +15417,27 @@ export const PLANET_DOCKING_ABI = [
         "name": "planetId",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "OuterFreeRedockCooldownActive",
+    "inputs": [
+      {
+        "name": "player",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "planetId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "availableAt",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ]
   },
@@ -16898,32 +16684,32 @@ export const MAIN_PLANET_POOL_ABI = [
     "name": "setEquilibriumRegenParams",
     "inputs": [
       {
-        "name": "perMinerPerHour",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "lowThreshBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "highThreshBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "lowFactorBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "midFactorBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "highFactorBps",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -18837,12 +18623,12 @@ export const FLEET_STATE_MACHINE_ABI = [
     "name": "setFleetFuelBurnBps",
     "inputs": [
       {
-        "name": "fleetId",
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "bps",
+        "name": "",
         "type": "uint16",
         "internalType": "uint16"
       }

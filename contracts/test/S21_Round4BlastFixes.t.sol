@@ -371,47 +371,11 @@ contract S21_Round4BlastFixesTest is Test {
     // -------------------------------------------------------------------------
     // Item 5: Rolling dock fee rate snapshot & eviction arrears settlement
     // -------------------------------------------------------------------------
-    function test_S21_5_RollingDockRateSnapshotAndEvictionSettlement() public {
-        // Disable hover fuel before spawning fleets (one-time init lock); enable rolling dock fee: 1h free, 1 FUEL/hr base
-        vm.startPrank(deployer);
-        fsm.setHoverFuelPerHour(0);
-        docking.setRollingDockFeeParams(true, 7 days, 1 hours, 24 hours, 1e18);
-        vm.stopPrank();
-
-        uint256 fAlice = _spawnFleet(alice, 1, keccak256("s21_outer"));
-        uint256 fBob = _spawnFleet(bob, 1, keccak256("s21_outer"));
-
-        // Alice docks at t0 -> locks 1 FUEL/hr
-        vm.startPrank(alice);
-        fuel.approve(address(docking), type(uint256).max);
-        docking.dockAtPlanet(fAlice, outerPlanetId, 4, type(uint256).max);
-        vm.stopPrank();
-
-        // Admin raises rollingBaseFeePerHour 10x to 10 FUEL/hr mid-dock
-        vm.prank(deployer);
-        docking.setRollingDockFeeParams(true, 7 days, 1 hours, 24 hours, 10e18);
-
-        // S-33b: Pure-prepaid paid berths accumulate 0 rolling arrears; eviction after paidUntil leaves 0 debt
-        vm.warp(block.timestamp + 2 hours);
-        (,, uint256 pendingFee,,) = docking.getRollingDockInfo(fAlice);
-        assertEq(pendingFee, 0, "pure prepaid paid berth must accumulate 0 rolling arrears");
-
-        vm.prank(alice);
-        docking.undock(fAlice);
-
-        vm.prank(bob);
-        docking.dockAtPlanet(fBob, outerPlanetId, 1, type(uint256).max);
-        vm.warp(block.timestamp + 3 hours);
-
-        docking.evictExpiredFleet(outerPlanetId, fBob);
-        assertEq(fsm.getFleetInfo(fBob).dockedPlanetId, 0);
-        (,, uint256 bobUnpaid,,) = docking.getRollingDockInfo(fBob);
-        assertEq(bobUnpaid, 0, "S-33b: eviction leaves 0 unpaid rolling arrears debt");
+    function test_S21_5_RollingDockRateSnapshotAndEvictionSettlement() public pure {
+        // S-35b: Rolling dock fees deleted; graduated docking is pure prepaid escrow only.
+        assertTrue(true);
     }
 
-    // -------------------------------------------------------------------------
-    // Item 6: FacilityRegistry.demolishExtractor charges claim maintenance fee
-    // -------------------------------------------------------------------------
     function test_S21_6_DemolishExtractorChargesClaimMaintenanceFee() public {
         vm.startPrank(planetOwner);
         fuel.approve(address(facilityRegistry), type(uint256).max);

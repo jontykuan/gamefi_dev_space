@@ -1,7 +1,7 @@
 import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) (globalThis as any).crypto = webcrypto;
 import assert from "node:assert/strict";
-import { EncryptedIndexedDbWal } from "../src/u01/pending-wal.ts";
+import { EncryptedIndexedDbWal, buildScopedWalRecordKey } from "../src/u01/pending-wal.ts";
 import { exportEncryptedCoordSnapshotB64, importEncryptedCoordSnapshotB64 } from "../src/u01/eip712-vault.ts";
 import { buildCliDaemonExport } from "../src/u07/sprite-stacking.ts";
 import { CliStateFileSchema } from "../src/schemas.ts";
@@ -149,11 +149,12 @@ async function main() {
     salt: "0x99",
     targetCoordHash: "0x2222",
   });
-  assert.equal(storeMap.get(added.id).aadVersion, 4, "new records must be written as aadVersion 4");
+  const scopedAddedKey = buildScopedWalRecordKey(chainId, account, added.id);
+  assert.equal(storeMap.get(scopedAddedKey).aadVersion, 4, "new records must be written as aadVersion 4");
   const reloaded = await wal.reloadFromIdb();
   assert.equal(reloaded.length, 1);
   assert.equal(reloaded[0].toX, "5");
-  storeMap.get(added.id).status = "confirmed"; // tamper
+  storeMap.get(scopedAddedKey).status = "confirmed"; // tamper
   const afterTamper = await wal.reloadFromIdb();
   assert.equal(afterTamper.length, 0, "tampered v4 metadata must fail decryption");
 

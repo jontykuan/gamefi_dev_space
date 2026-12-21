@@ -416,7 +416,7 @@ function resetAccountSession(nextAccount = null) {
   if (typeof expiredUnrefundedExplores !== "undefined") {
     expiredUnrefundedExplores = [];
   }
-  for (const btnId of ["btnClearExpiredExplore", "btnClaimExpiredExploreRefund"]) {
+  for (const btnId of ["btnClearExpiredExplore", "btnClaimExpiredExploreRefund", "btnRetryExploreRefundQuery"]) {
     const b = el(btnId);
     if (b) {
       b.style.display = "none";
@@ -435,7 +435,7 @@ function resetAccountSession(nextAccount = null) {
   }
   if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
     document.querySelectorAll('button[id^="btn"]').forEach((btn) => {
-      if (["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx"].includes(btn.id)) return;
+      if (["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx", "btnManualReconcileUnlock"].includes(btn.id)) return;
       btn.disabled = false;
       if (btn.dataset?.origLabel) btn.textContent = btn.dataset.origLabel;
       else if (btn.dataset?.originalText) btn.textContent = btn.dataset.originalText;
@@ -523,7 +523,7 @@ function bindWalletProviderEvents() {
                   if (el("chainMismatchText")) el("chainMismatchText").textContent = errMsg;
                 }
                 document.querySelectorAll("button").forEach((b) => {
-                  if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx"].includes(b.id) && b.id.startsWith("btn")) {
+                  if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx", "btnManualReconcileUnlock"].includes(b.id) && b.id.startsWith("btn")) {
                     b.disabled = true;
                   }
                 });
@@ -904,7 +904,7 @@ export async function initDeploymentsConfig(preferredChainId = null) {
           if (el("chainMismatchText")) el("chainMismatchText").textContent = errMsg;
         }
         document.querySelectorAll("button").forEach((b) => {
-          if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnClearWal", "btnForceUnlockTx"].includes(b.id) && b.id.startsWith("btn")) {
+          if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnClearWal", "btnForceUnlockTx", "btnManualReconcileUnlock"].includes(b.id) && b.id.startsWith("btn")) {
             b.disabled = true;
           }
         });
@@ -1106,6 +1106,7 @@ if (el("btnSwitchTargetChain")) {
 // U-11 #8 / U-16c: Cross-tab transaction lock strictly bound to (chainId, account, actionKey)
 // with dropped-tx detection, strict nonce > check (no false replacement double-spend), and generation-guarded poller.
 const TX_LOCK_PREFIX = "aether:u11:tx_lock:";
+const TX_LOCK_DROPPED_MS = 10 * 60 * 1000;
 const TX_LOCK_STALE_MS = 180_000;
 const TX_LOCK_TAB_ID = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
 const MAX_PENDING_RELOAD_NOTICES = 5;
@@ -1117,26 +1118,146 @@ const txTargetByHash = new Map();
 
 function updateForceUnlockButtonVisibility() {
   const btn = el("btnForceUnlockTx");
-  if (!btn || typeof window === "undefined") return;
+  const btnReconcile = el("btnManualReconcileUnlock");
+  if ((!btn && !btnReconcile) || typeof window === "undefined") return;
   if (!activeAccount) {
-    btn.style.display = "none";
+    if (btn) btn.style.display = "none";
+    if (btnReconcile) btnReconcile.style.display = "none";
     return;
   }
   let hasLock = false;
   const acc = txLockScopeAccount(activeAccount);
   const cid = Number(activeChainId || activeDeployment?.chainId || 0);
-  for (let i = 0; i < window.localStorage.length; i++) {
-    const k = window.localStorage.key(i);
-    const meta = parseTxLockStorageKey(k || "");
-    if (!meta) continue;
-    if (!meta.account || meta.account !== acc) continue;
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      const meta = parseTxLockStorageKey(k || "");
+      if (!meta) continue;
+      if (!meta.account || meta.account !== acc) continue;
+      if (meta.chainId && cid && meta.chainId !== cid) continue;
+      if (readTxLock(meta.actionKey, acc, cid)) {
+        hasLock = true;
+        break;
+      }
+    }
+  } catch {
+    hasLock = false;
+  }
+  if (btn) btn.style.display = hasLock ? "inline-flex" : "none";
+  if (btnReconcile) btnReconcile.style.display = hasLock ? "inline-flex" : "none";
+}
+
+async function manualReconcileUnlockPendingTxLocks() {
+  if (!activeAccount) {
+    playerLog("connLog", "尚未連接錢包，無法執行手動對帳解鎖。");
+    return { unlocked: 0, rpcFailed: 0, stillPending: 0 };
+  }
+  if (inFlightActions.size > 0) {
+    playerLog("connLog", `目前仍有 ${inFlightActions.size} 筆交易正在錢包簽章或廣播中，禁止對帳解除執行中的鎖定。`);
+    return { unlocked: 0, rpcFailed: 0, stillPending: inFlightActions.size };
+  }
+  const acc = txLockScopeAccount(activeAccount);
+  const cid = Number(activeChainId || activeDeployment?.chainId || 0);
+  const keys = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(TX_LOCK_PREFIX)) keys.push(k);
+    }
+  } catch {
+    playerLog("connLog", "無法讀取瀏覽器本機儲存（localStorage 異常），維持鎖定狀態（fail-closed）。");
+    return { unlocked: 0, rpcFailed: 1, stillPending: 0 };
+  }
+
+  let unlocked = 0;
+  let rpcFailed = 0;
+  let stillPending = 0;
+  const messages = [];
+
+  for (const k of keys) {
+    const meta = parseTxLockStorageKey(k);
+    if (!meta || !meta.account || meta.account !== acc) continue;
     if (meta.chainId && cid && meta.chainId !== cid) continue;
-    if (readTxLock(meta.actionKey, acc, cid)) {
-      hasLock = true;
-      break;
+    if (inFlightActions.has(meta.actionKey)) continue;
+    const lock = readTxLock(meta.actionKey, meta.account, meta.chainId || cid);
+    if (!lock) continue;
+
+    if (!lock.txHash) {
+      const res = await tryResolvePendingTxLock(lock);
+      if (res.resolved) {
+        syncButtonLockFromCrossTab(meta.actionKey, false);
+        unlocked++;
+      } else {
+        stillPending++;
+      }
+      continue;
+    }
+
+    // Live RPC queries (strict fail-closed on RPC error)
+    let receipt = null;
+    let txObj = null;
+    let chainNonce = null;
+    try {
+      receipt = window.ethereum
+        ? await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [lock.txHash] })
+        : await rpc("eth_getTransactionReceipt", [lock.txHash]);
+      txObj = window.ethereum
+        ? await window.ethereum.request({ method: "eth_getTransactionByHash", params: [lock.txHash] })
+        : await rpc("eth_getTransactionByHash", [lock.txHash]);
+      const nonceHex = window.ethereum
+        ? await window.ethereum.request({ method: "eth_getTransactionCount", params: [lock.account || activeAccount, "latest"] })
+        : await rpc("eth_getTransactionCount", [lock.account || activeAccount, "latest"]);
+      if (nonceHex !== null && nonceHex !== undefined) {
+        chainNonce = parseInt(String(nonceHex), 16);
+      }
+    } catch {
+      rpcFailed++;
+      messages.push(`交易 ${lock.txHash.slice(0, 10)}... 無法連線 RPC 完成對帳，維持鎖定（fail-closed）。`);
+      continue;
+    }
+
+    if (receipt) {
+      const ok = isReceiptSuccess(receipt);
+      clearTxLock(lock.actionKey, ok ? "confirmed" : "failed", lock.account || activeAccount, lock.chainId || cid, lock.ownerToken || null);
+      syncButtonLockFromCrossTab(meta.actionKey, false);
+      unlocked++;
+      messages.push(`交易 ${lock.txHash.slice(0, 10)}... 已查得鏈上回執（${ok ? "成功" : "失敗"}），已解鎖。`);
+      continue;
+    }
+
+    const txNonce = typeof lock.nonce === "number" ? lock.nonce : Number.isFinite(Number(lock.nonce)) && lock.nonce !== null && lock.nonce !== "" ? Number(lock.nonce) : null;
+    const isReplaced = receipt === null && txNonce !== null && typeof chainNonce === "number" && !Number.isNaN(chainNonce) && chainNonce > txNonce;
+    const lockAgeMs = Date.now() - Number(lock.timestamp || 0);
+    const isDropped = receipt === null && txObj === null && lockAgeMs > TX_LOCK_DROPPED_MS;
+
+    if (isReplaced || isDropped) {
+      const reasonText = isReplaced
+        ? `鏈上最新 nonce（${chainNonce}）已大於此筆交易 nonce（${txNonce}），判定為已被較新交易取代`
+        : `此筆交易已超過 10 分鐘且鏈上／記憶體池查無紀錄，判定為已逾時未入鏈`;
+      let confirmed = true;
+      if (typeof window !== "undefined" && typeof window.confirm === "function") {
+        const c1 = window.confirm(`手動對帳結果：${reasonText}。確定要解鎖操作 ${meta.actionKey} 嗎？（第 1/2 次確認）`);
+        const c2 = c1 ? window.confirm(`再次確認（第 2/2 次確認）：您已確認交易 ${lock.txHash.slice(0, 10)}... 不再待確認，立即解鎖？`) : false;
+        confirmed = Boolean(c1 && c2);
+      }
+      if (confirmed) {
+        clearTxLock(lock.actionKey, "failed", lock.account || activeAccount, lock.chainId || cid, lock.ownerToken || null);
+        syncButtonLockFromCrossTab(meta.actionKey, false);
+        unlocked++;
+        messages.push(`交易 ${lock.txHash.slice(0, 10)}... ${isReplaced ? "已確認被較新交易取代" : "已確認逾時未入鏈"}，經雙重確認已解鎖。`);
+      } else {
+        stillPending++;
+      }
+    } else {
+      stillPending++;
+      messages.push(`交易 ${lock.txHash.slice(0, 10)}... 仍在鏈上待確認（未滿 10 分鐘或 nonce 尚未推進），維持鎖定。`);
     }
   }
-  btn.style.display = hasLock ? "inline-flex" : "none";
+
+  updateForceUnlockButtonVisibility();
+  if (unlocked > 0) refreshAllHuds().catch(() => {});
+  playerLog("connLog", messages.length > 0 ? messages : "目前沒有可對帳的待確認交易鎖定。");
+  return { unlocked, rpcFailed, stillPending };
 }
 
 function forceUnlockAllPendingTxLocks() {
@@ -1231,11 +1352,22 @@ function stopTxLockPoller() {
   }
 }
 
-function readTxLock(actionKey, account = activeAccount, chainId = activeChainId) {
+function readTxLock(actionKey, account = activeAccount, chainId = activeChainId, options = null) {
+  let raw = null;
   try {
     const scopedKey = txLockStorageKey(actionKey, account, chainId);
-    const raw = window.localStorage.getItem(scopedKey);
-    if (!raw) return null;
+    raw = window.localStorage.getItem(scopedKey);
+  } catch (storageErr) {
+    if (options?.failClosed) {
+      const err = new Error("無法讀取瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
+      err.isTxLockStorageError = true;
+      err.cause = storageErr;
+      throw err;
+    }
+    return null;
+  }
+  if (!raw) return null;
+  try {
     const parsed = JSON.parse(raw);
     if (parsed.account && activeAccount && parsed.account.toLowerCase() !== activeAccount.toLowerCase()) {
       return null;
@@ -1253,64 +1385,88 @@ function readTxLock(actionKey, account = activeAccount, chainId = activeChainId)
   }
 }
 
-function writeTxLock(record) {
+function writeTxLock(record, options = null) {
+  const scopedChain = Number(record.chainId || activeChainId || activeDeployment?.chainId || 0);
+  const scopedAcc = (record.account || activeAccount || "").toLowerCase();
+  if (!scopedAcc) return false;
+  const storageKeyStr = txLockStorageKey(record.actionKey, scopedAcc, scopedChain);
+  let rawExisting = null;
   try {
-    const scopedChain = Number(record.chainId || activeChainId || activeDeployment?.chainId || 0);
-    const scopedAcc = (record.account || activeAccount || "").toLowerCase();
-    if (!scopedAcc) return false;
-    const storageKeyStr = txLockStorageKey(record.actionKey, scopedAcc, scopedChain);
-    let existing = null;
-    try {
-      const rawExisting = window.localStorage.getItem(storageKeyStr);
-      if (rawExisting) existing = JSON.parse(rawExisting);
-    } catch {}
-    // U-21a Invariant #2: Monotonic version/timestamp guard prevents stale tabs/snapshots from overwriting newer locks
-    if (existing && existing.status === "pending") {
-      const existingVer = Number(existing.lockVersion || 0);
-      const incomingVer = Number(record.lockVersion || 0);
-      const existingTs = Number(existing.timestamp || 0);
-      const incomingTs = Number(record.timestamp || 0);
-      if (incomingVer > 0 && existingVer > incomingVer) {
-        return false;
-      }
-      if (
-        existing.ownerToken &&
-        record.ownerToken &&
-        existing.ownerToken !== record.ownerToken &&
-        existingTs >= incomingTs &&
-        incomingVer <= existingVer
-      ) {
-        return false;
-      }
-      if (
-        !record.ownerToken &&
-        existing.ownerToken &&
-        existingTs > incomingTs
-      ) {
-        return false;
-      }
+    rawExisting = window.localStorage.getItem(storageKeyStr);
+  } catch (storageErr) {
+    if (options?.failClosed) {
+      const err = new Error("無法存取瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
+      err.isTxLockStorageError = true;
+      err.cause = storageErr;
+      throw err;
     }
-    const nextVersion = Math.max(Number(existing?.lockVersion || 0) + 1, Number(record.lockVersion || 1));
-    const scoped = {
-      ...record,
-      chainId: scopedChain,
-      account: scopedAcc,
-      tabId: record.tabId || existing?.tabId || TX_LOCK_TAB_ID,
-      lockVersion: nextVersion,
-      timestamp: Number(record.timestamp || existing?.timestamp || Date.now()),
-      updatedAt: Date.now(),
-      status: record.status === "confirmed" || record.status === "failed" ? record.status : "pending",
-    };
-    window.localStorage.setItem(storageKeyStr, JSON.stringify(scoped));
-    txLockChannel?.postMessage({ type: "lock", record: scoped });
-    if (scoped.status === "pending" && scoped.txHash) {
-      startTxLockPoller();
-    }
-    updateForceUnlockButtonVisibility();
-    return true;
-  } catch {
     return false;
   }
+  let existing = null;
+  if (rawExisting) {
+    try {
+      existing = JSON.parse(rawExisting);
+    } catch {}
+  }
+  // U-23a Invariant #2: Re-read existing lock before every write and enforce monotonic lockVersion & timestamp guard
+  if (existing && existing.status === "pending") {
+    const existingVer = Number(existing.lockVersion || 0);
+    const incomingVer = Number(record.lockVersion || 0);
+    const existingTs = Math.max(Number(existing.updatedAt || 0), Number(existing.timestamp || 0));
+    const incomingTs = Math.max(Number(record.updatedAt || 0), Number(record.timestamp || 0));
+    if (incomingVer > 0 && existingVer > incomingVer) {
+      return false;
+    }
+    if (typeof record.expectedLockVersion === "number" && existingVer > record.expectedLockVersion) {
+      return false;
+    }
+    if (
+      existing.ownerToken &&
+      record.ownerToken &&
+      existing.ownerToken !== record.ownerToken &&
+      (existingVer > incomingVer || (existingTs >= incomingTs && incomingVer <= existingVer))
+    ) {
+      return false;
+    }
+    if (
+      !record.ownerToken &&
+      existing.ownerToken &&
+      (existingVer > incomingVer || existingTs > incomingTs)
+    ) {
+      return false;
+    }
+  }
+  const nextVersion = Math.max(Number(existing?.lockVersion || 0) + 1, Number(record.lockVersion || 1));
+  const nowTs = Date.now();
+  const scoped = {
+    ...record,
+    chainId: scopedChain,
+    account: scopedAcc,
+    tabId: record.tabId || existing?.tabId || TX_LOCK_TAB_ID,
+    lockVersion: nextVersion,
+    timestamp: Number(record.timestamp || existing?.timestamp || nowTs),
+    updatedAt: Math.max(nowTs, Number(existing?.updatedAt || 0) + 1),
+    status: record.status === "confirmed" || record.status === "failed" ? record.status : "pending",
+  };
+  delete scoped.expectedLockVersion;
+  try {
+    window.localStorage.setItem(storageKeyStr, JSON.stringify(scoped));
+  } catch (storageErr) {
+    if (options?.failClosed) {
+      const err = new Error("無法寫入交易鎖定至瀏覽器本機儲存（localStorage 異常），為防重複送出交易已阻擋本次操作。");
+      err.isTxLockStorageError = true;
+      err.cause = storageErr;
+      throw err;
+    }
+    return false;
+  }
+  record.lockVersion = nextVersion;
+  txLockChannel?.postMessage({ type: "lock", record: scoped });
+  if (scoped.status === "pending" && scoped.txHash) {
+    startTxLockPoller();
+  }
+  updateForceUnlockButtonVisibility();
+  return true;
 }
 
 function clearTxLock(
@@ -1833,7 +1989,7 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null) {
     sendTx: (to, data, gasLimit = "0x186a00") => sendTx(to, data, gasLimit, ctx),
   };
   activeTxContextsByAction.set(actionKey, ctx);
-  writeTxLock({
+  const coreLockRec = {
     actionKey,
     ownerToken: resolvedOwnerToken,
     txHash: null,
@@ -1842,7 +1998,16 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null) {
     chainId: activeChainId,
     timestamp: Date.now(),
     status: "pending",
-  });
+  };
+  const coreLockOk = writeTxLock(coreLockRec, { failClosed: true });
+  if (!coreLockOk) {
+    activeTxContextsByAction.delete(actionKey);
+    inFlightActions.delete(actionKey);
+    const msg = "偵測到較新的交易鎖定或本機儲存衝突，為防重複送出已阻擋本次操作。";
+    playerLog("connLog", msg);
+    throw new Error(msg);
+  }
+  ctx.lockVersion = coreLockRec.lockVersion;
   const prevDisabled = btnEl ? btnEl.disabled : false;
   if (btnEl) btnEl.disabled = true;
   let succeeded = false;
@@ -1905,21 +2070,51 @@ async function executeTx(actionKey, btnEl, fn) {
   inFlightActions.add(actionKey);
   const preDisabled = btnEl ? btnEl.disabled : false;
   if (btnEl) btnEl.disabled = true;
-  const syncExistingLock = readTxLock(actionKey);
+  let syncExistingLock = null;
+  try {
+    syncExistingLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
+  } catch (storageErr) {
+    inFlightActions.delete(actionKey);
+    if (btnEl) btnEl.disabled = preDisabled;
+    playerLog("connLog", storageErr.message || "本機儲存異常，為防重複送出已阻擋操作。");
+    throw storageErr;
+  }
   const syncLockToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let wroteSyncLock = false;
   if (!syncExistingLock) {
-    writeTxLock({
-      actionKey,
-      txHash: null,
-      nonce: null,
-      account: activeAccount,
-      chainId: activeChainId,
-      timestamp: Date.now(),
-      status: "pending",
-      ownerToken: syncLockToken,
-    });
-    wroteSyncLock = true;
+    try {
+      const syncRec = {
+        actionKey,
+        txHash: null,
+        nonce: null,
+        account: activeAccount,
+        chainId: activeChainId,
+        timestamp: Date.now(),
+        status: "pending",
+        ownerToken: syncLockToken,
+      };
+      const wrote = writeTxLock(syncRec, { failClosed: true });
+      if (!wrote) {
+        inFlightActions.delete(actionKey);
+        if (btnEl) btnEl.disabled = preDisabled;
+        playerLog("connLog", "偵測到其他分頁已鎖定此操作，已阻擋重複送出。");
+        return null;
+      }
+      // U-23a: Post-write ownerToken re-verification (guards double-broadcast when navigator.locks is unavailable)
+      const verifiedLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
+      if (!verifiedLock || verifiedLock.ownerToken !== syncLockToken) {
+        inFlightActions.delete(actionKey);
+        if (btnEl) btnEl.disabled = preDisabled;
+        playerLog("connLog", "交易鎖定擁有權驗證失敗（其他分頁搶先寫入），已阻擋重複送出。");
+        return null;
+      }
+      wroteSyncLock = true;
+    } catch (storageErr) {
+      inFlightActions.delete(actionKey);
+      if (btnEl) btnEl.disabled = preDisabled;
+      playerLog("connLog", storageErr.message || "本機儲存寫入失敗，為防重複送出已阻擋操作。");
+      throw storageErr;
+    }
   }
   let handedOffToCore = false;
   let keepDisabledOnExit = false;
@@ -1927,7 +2122,7 @@ async function executeTx(actionKey, btnEl, fn) {
     const useWebLocks = typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function";
     const webLockName = `aether:tx:${txLockScopeChainId(activeChainId)}:${txLockScopeAccount(activeAccount)}:${actionKey}`;
     const checkExistingAndRun = async () => {
-      const existingLock = readTxLock(actionKey);
+      const existingLock = readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true });
       if (existingLock && (!wroteSyncLock || existingLock.ownerToken !== syncLockToken)) {
         const res = await tryResolvePendingTxLock(existingLock);
         if (!res.resolved) {
@@ -1938,6 +2133,27 @@ async function executeTx(actionKey, btnEl, fn) {
           playerLog("connLog", `上一筆操作${shortHash}仍在鏈上確認中，已暫時鎖定防止重送；確認後將自動解鎖。`);
           return null;
         }
+      }
+      // U-23a: When navigator.locks is unavailable, ensure our lock is written and re-verified before handoff
+      if (!useWebLocks) {
+        const fallbackRec = {
+          actionKey,
+          txHash: null,
+          nonce: null,
+          account: activeAccount,
+          chainId: activeChainId,
+          timestamp: Date.now(),
+          status: "pending",
+          ownerToken: syncLockToken,
+        };
+        const fbWrote = writeTxLock(fallbackRec, { failClosed: true });
+        const fbVerified = fbWrote ? readTxLock(actionKey, activeAccount, activeChainId, { failClosed: true }) : null;
+        if (!fbWrote || !fbVerified || fbVerified.ownerToken !== syncLockToken) {
+          keepDisabledOnExit = true;
+          playerLog("connLog", "跨分頁交易鎖驗證未通過，已阻擋重複廣播。");
+          return null;
+        }
+        wroteSyncLock = true;
       }
       handedOffToCore = true;
       return await runExecuteTxCore(actionKey, btnEl, fn, syncLockToken);
@@ -2193,6 +2409,9 @@ let srsInitTimer = null;
 
 if (el("btnRetrySrs")) {
   el("btnRetrySrs").onclick = () => startSrsPreload();
+}
+if (el("btnManualReconcileUnlock")) {
+  el("btnManualReconcileUnlock").onclick = () => manualReconcileUnlockPendingTxLocks();
 }
 if (el("btnForceUnlockTx")) {
   el("btnForceUnlockTx").onclick = () => forceUnlockAllPendingTxLocks();
@@ -3067,13 +3286,14 @@ function getPendingExploreStorageKey() {
 let expiredUnrefundedExplores = [];
 
 // U-22b Gate #6: Shared chunked eth_getLogs helper that ALWAYS uses deployments[chainId].fromBlock (>= 1n) — NEVER fromBlock: 0
-export async function fetchLogsChunked({ address, topics, fromBlock = null, chunkSize = 9500n }) {
+export async function fetchLogsChunked({ address, topics, fromBlock = null, chunkSize = 9500n, throwOnError = false }) {
   if (!address) return [];
   let latestBlock = 0n;
   try {
     const latestHex = await rpc("eth_blockNumber", []);
     latestBlock = BigInt(latestHex || "0x1");
-  } catch {
+  } catch (err) {
+    if (throwOnError) throw err;
     latestBlock = 0n;
   }
   const depFromRaw = fromBlock != null ? BigInt(fromBlock) : BigInt(activeDeployment?.fromBlock || 0);
@@ -3083,23 +3303,25 @@ export async function fetchLogsChunked({ address, topics, fromBlock = null, chun
     startBlock = latestBlock;
   }
   if (latestBlock === 0n || latestBlock - startBlock <= chunkSize) {
-    const res = await rpc("eth_getLogs", [{
+    const req = rpc("eth_getLogs", [{
       address,
       fromBlock: "0x" + startBlock.toString(16),
       toBlock: latestBlock > 0n ? "0x" + latestBlock.toString(16) : "latest",
       topics,
-    }]).catch(() => []);
+    }]);
+    const res = throwOnError ? await req : await req.catch(() => []);
     return Array.isArray(res) ? res : [];
   }
   const allLogs = [];
   for (let cur = startBlock; cur <= latestBlock; cur += chunkSize + 1n) {
     const end = cur + chunkSize < latestBlock ? cur + chunkSize : latestBlock;
-    const part = await rpc("eth_getLogs", [{
+    const req = rpc("eth_getLogs", [{
       address,
       fromBlock: "0x" + cur.toString(16),
       toBlock: "0x" + end.toString(16),
       topics,
-    }]).catch(() => []);
+    }]);
+    const part = throwOnError ? await req : await req.catch(() => []);
     if (Array.isArray(part) && part.length > 0) allLogs.push(...part);
   }
   return allLogs;
@@ -3109,18 +3331,33 @@ export async function checkPendingExploreStatus() {
   const banner = el("explorePendingBanner");
   const clearBtn = el("btnClearExpiredExplore");
   const refundBtn = el("btnClaimExpiredExploreRefund");
+  const retryBtn = el("btnRetryExploreRefundQuery");
   const hideBanner = (keepRefundVisible = false) => {
     if (!keepRefundVisible) {
       if (banner) { banner.style.display = "none"; banner.textContent = ""; }
       if (refundBtn) { refundBtn.style.display = "none"; refundBtn.dataset.chunkId = ""; }
     }
+    if (retryBtn) { retryBtn.style.display = "none"; }
     if (clearBtn) { clearBtn.style.display = "none"; }
+  };
+  const showRpcError = (err) => {
+    const msg = `查詢過期退款失敗：無法連線鏈上節點（${String(err?.message || err || "RPC 異常").slice(0, 80)}），請點擊「重試查詢」再次確認。`;
+    if (banner) {
+      banner.textContent = msg;
+      banner.style.display = "block";
+    }
+    if (retryBtn) {
+      retryBtn.style.display = "";
+      retryBtn.disabled = false;
+    }
+    return { status: "rpc_error", error: String(err?.message || err || "RPC error"), message: msg };
   };
   if (!activeAccount || !deploymentsConfigValid) {
     expiredUnrefundedExplores = [];
     hideBanner(false);
     return { status: "none" };
   }
+  if (retryBtn) retryBtn.style.display = "none";
   let pendingKey = "";
   let savedPending = null;
   try {
@@ -3131,9 +3368,10 @@ export async function checkPendingExploreStatus() {
   }
   const explorationAddr = getContract("exploration");
   let curRound = 0n;
+  let queryRpcError = null;
   if (explorationAddr) {
     try {
-      const beaconAddrRaw = await ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "beacon" })).catch(() => null);
+      const beaconAddrRaw = await ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "beacon" }));
       if (beaconAddrRaw) {
         const beaconAddr = decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "beacon", data: beaconAddrRaw });
         if (beaconAddr && /^0x[0-9a-fA-F]{40}$/.test(beaconAddr)) {
@@ -3141,20 +3379,25 @@ export async function checkPendingExploreStatus() {
           curRound = BigInt(decodeFunctionResult({ abi: BEACON_ROUND_ABI, functionName: "currentRound", data: curRaw }) ?? 0n);
         }
       }
-    } catch {}
+    } catch (beaconErr) {
+      queryRpcError = beaconErr;
+      debugLog("explore-beacon-rpc-error", String(beaconErr));
+    }
   }
 
-  // U-22b Gate #6: ALWAYS scan on-chain ChunkExploreStarted logs (via chunked fromBlock >= 1) to track
-  // expired unrefunded commits INDEPENDENTLY from active explore commits, so starting a new explore NEVER masks older expired refunds.
+  // U-22b / U-23b Gate #6: ALWAYS scan on-chain ChunkExploreStarted logs (via chunked fromBlock >= 1) to track
+  // expired unrefunded commits INDEPENDENTLY from active explore commits.
+  // On RPC failure, NEVER silently hide the banner — render explicit error + retry button.
   const discoveredExpired = [];
   let discoveredActive = null;
-  if (explorationAddr) {
+  if (explorationAddr && !queryRpcError) {
     try {
       const topic0 = abiEventTopic(EXPLORATION_ABI, "ChunkExploreStarted");
       const explorerTopic = "0x" + activeAccount.toLowerCase().replace(/^0x/, "").padStart(64, "0");
       const logs = await fetchLogsChunked({
         address: explorationAddr,
         topics: [topic0, null, null, explorerTopic],
+        throwOnError: true,
       });
       const seenChunks = new Set();
       for (let i = logs.length - 1; i >= 0; i--) {
@@ -3164,7 +3407,7 @@ export async function checkPendingExploreStatus() {
         seenChunks.add(candChunkId);
         const [cRawProbe, refRawProbe] = await Promise.all([
           ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commits", args: [candChunkId] })),
-          ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commitRefunded", args: [candChunkId] })).catch(() => null),
+          ethCall(explorationAddr, encodeFunctionData({ abi: EXPLORATION_ABI, functionName: "commitRefunded", args: [candChunkId] })),
         ]);
         const cProbe = decodeNamedResult(EXPLORATION_ABI, "commits", cRawProbe);
         const alreadyRef = refRawProbe ? Boolean(decodeFunctionResult({ abi: EXPLORATION_ABI, functionName: "commitRefunded", data: refRawProbe })) : false;
@@ -3180,8 +3423,12 @@ export async function checkPendingExploreStatus() {
         }
       }
     } catch (scanErr) {
-      debugLog("fresh-profile-explore-scan-warn", String(scanErr));
+      queryRpcError = scanErr;
+      debugLog("fresh-profile-explore-scan-error", String(scanErr));
     }
+  }
+  if (queryRpcError) {
+    return showRpcError(queryRpcError);
   }
   expiredUnrefundedExplores = discoveredExpired;
 
@@ -3272,8 +3519,14 @@ export async function checkPendingExploreStatus() {
     return { status: "active", chunkId: savedPending.chunkId, targetRound: BigInt(savedPending.targetRound), deadlineRound };
   } catch (err) {
     debugLog("check-pending-explore-warn", String(err));
-    return { status: "unknown" };
+    return showRpcError(err);
   }
+}
+
+if (el("btnRetryExploreRefundQuery")) {
+  el("btnRetryExploreRefundQuery").onclick = () => {
+    checkPendingExploreStatus().catch(() => {});
+  };
 }
 
 if (el("btnClaimExpiredExploreRefund")) {
@@ -4181,38 +4434,65 @@ function collectInMemoryFleetSecrets() {
   return out;
 }
 
+function extractChainIdFromFleetSecretKey(k) {
+  if (typeof k !== "string" || !k.startsWith("aether:fleet:")) return 0;
+  const parts = k.split(":");
+  // aether:fleet:<account>:<chainId>:<fsmAddr>:<fleetId>
+  if (parts.length >= 6 && /^0x[0-9a-fA-F]{40}$/.test(parts[2]) && /^\d+$/.test(parts[3])) {
+    return Number(parts[3]);
+  }
+  // legacy aether:fleet:<chainId>:<fsmAddr>:<fleetId>
+  if (parts.length >= 5 && /^\d+$/.test(parts[2])) {
+    return Number(parts[2]);
+  }
+  return 0;
+}
+
 function restoreInMemoryFleetSecrets(entries, expectedAccount = activeAccount) {
   const normExpected =
     expectedAccount && /^0x[0-9a-fA-F]{40}$/.test(String(expectedAccount).trim())
       ? String(expectedAccount).trim().toLowerCase()
       : null;
+  if (!normExpected) {
+    throw new Error("尚未連線有效錢包帳號，無法還原艦隊金鑰備份。");
+  }
 
-  // Validate all entries before mutating state so cross-account backups are rejected atomically
+  // U-23b Invariant #5: Strictly verify EVERY inner record's account === activeAccount (reject mismatch or missing account; NEVER re-bind!)
   const validRows = [];
   for (const [k, rec] of Object.entries(entries || {})) {
     if (!k.startsWith("aether:fleet:") || !rec || rec.salt === undefined) continue;
     const parts = k.split(":");
     const embeddedAcc = parts.length >= 6 && /^0x[0-9a-fA-F]{40}$/.test(parts[2]) ? parts[2].toLowerCase() : null;
-    if (normExpected && embeddedAcc && embeddedAcc !== normExpected) {
-      throw new Error("備份檔所屬帳號與目前連線錢包帳號不符，已拒絕還原以避免跨帳號污染。");
+    const innerAcc =
+      typeof rec.account === "string" && /^0x[0-9a-fA-F]{40}$/.test(rec.account.trim())
+        ? rec.account.trim().toLowerCase()
+        : null;
+    if (!innerAcc || innerAcc !== normExpected) {
+      throw new Error("備份檔內層帳號缺失或與目前連線錢包帳號不符，已拒絕還原（禁止重新綁定跨帳號金鑰）。");
     }
-    validRows.push([k, rec, parts]);
+    if (embeddedAcc && embeddedAcc !== normExpected) {
+      throw new Error("備份檔鍵名所屬帳號與目前連線錢包帳號不符，已拒絕還原以避免跨帳號污染。");
+    }
+    validRows.push([k, rec, parts, innerAcc]);
   }
 
   let count = 0;
-  for (const [k, rec, parts] of validRows) {
+  for (const [k, rec, parts, innerAcc] of validRows) {
+    const recChainId = Number(rec.chainId || 0) || extractChainIdFromFleetSecretKey(k);
     const normalizedRec = {
       x: String(rec.x ?? "0"),
       y: String(rec.y ?? "0"),
       z: String(rec.z ?? "0"),
       salt: String(rec.salt),
+      account: innerAcc,
+      ...(recChainId > 0 ? { chainId: recChainId } : {}),
     };
     inMemoryFleetSecrets.set(k, normalizedRec);
     const fleetIdPart = parts[parts.length - 1];
     const chainId = activeChainId || activeDeployment?.chainId;
     const fsmAddr = getContract("fsm");
-    if (chainId && fsmAddr && fleetIdPart) {
-      inMemoryFleetSecrets.set(storageKey(chainId, fsmAddr, fleetIdPart), { ...normalizedRec });
+    if (chainId && fsmAddr && fleetIdPart && (!recChainId || recChainId === Number(chainId))) {
+      inMemoryFleetSecrets.set(storageKey(chainId, fsmAddr, fleetIdPart), { ...normalizedRec, chainId: Number(chainId) });
     }
     count++;
   }
@@ -4835,6 +5115,7 @@ if (el("btnExportCliDaemon")) {
       return;
     }
     const normActiveAcc = activeAccount.toLowerCase();
+    const activeCid = Number(requireActiveChainId());
     const rawSecrets = {
       ...collectAetherSecretsFromStorage(window.localStorage),
       ...collectInMemoryFleetSecrets(),
@@ -4845,9 +5126,11 @@ if (el("btnExportCliDaemon")) {
       const recAcc =
         (typeof rec.account === "string" && /^0x[0-9a-fA-F]{40}$/.test(rec.account) ? rec.account.toLowerCase() : "") ||
         extractAccountFromFleetSecretKey(k);
-      // U-22a Invariant #5: Strictly include ONLY entries explicitly owned by activeAccount (forbid anonymous adoption)
+      const recCid = Number(rec.chainId || 0) || extractChainIdFromFleetSecretKey(k);
+      // U-23b Invariant #5: Strictly filter BOTH account === activeAccount AND chainId === activeChainId (no cross-chain mix)
       if (!recAcc || recAcc !== normActiveAcc) continue;
-      secrets[k] = { ...rec, account: normActiveAcc };
+      if (!recCid || recCid !== activeCid) continue;
+      secrets[k] = { ...rec, account: normActiveAcc, chainId: activeCid };
     }
     if (Object.keys(secrets).length === 0) {
       if (out) out.textContent = "警告：目前本機尚無任何艦隊座標／鹽值紀錄（CLI 快照為空），已中止匯出。請先完成鑄造、航行或匯入加密備份。";
@@ -4905,7 +5188,7 @@ if (el("networkSelect")) {
         if (el("chainMismatchText")) el("chainMismatchText").textContent = errMsg;
       }
       document.querySelectorAll("button").forEach((b) => {
-        if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx"].includes(b.id) && b.id.startsWith("btn")) {
+        if (b.id && !["btnConnect", "btnConnectTop", "btnSwitchTargetChain", "btnSwitchChain", "btnClearWal", "btnForceUnlockTx", "btnManualReconcileUnlock"].includes(b.id) && b.id.startsWith("btn")) {
           b.disabled = true;
         }
       });

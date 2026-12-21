@@ -81,26 +81,13 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         vm.prank(alice);
         docking.undock(fid);
 
-        (uint256 iouAmt, uint16 iouResId) = docking.getEvictedHarvestPending(fid, boundPid);
-        assertGt(iouAmt, 0, "natural vein exhaustion must store excess in evictedPending IOU");
-        assertEq(iouResId, 1, "evictedPending resourceId must be 1");
+        // S-35a Invariant #1: natural vein exhaustion creates ZERO ghost IOU; player & owner tradable deltas stay 0.
+        (uint256 iouAmt,) = docking.getEvictedHarvestPending(fid, boundPid);
+        assertEq(iouAmt, 0, "S-35a: natural vein exhaustion must NOT store ghost IOU");
         assertEq(deploy.tokens().balanceOf(alice, 1), 0, "player tradable delta must be 0 on bound harvest");
         assertEq(deploy.tokens().balanceOf(bob, 1), 0, "owner tradable delta must be 0 on bound harvest");
-
-        {
-            uint256 aliceBoundMid = ledger.boundBalance(alice, 1);
-            uint256 bobBoundMid = ledger.boundBalance(bob, 1);
-            vm.roll(block.number + 100_000);
-            vm.prank(alice);
-            docking.claimEvictedHarvestPending(fid, boundPid);
-
-            assertEq(deploy.tokens().balanceOf(alice, 1), 0, "player tradable delta must remain 0 after IOU claim");
-            assertEq(deploy.tokens().balanceOf(bob, 1), 0, "owner tradable delta must remain 0 after IOU claim");
-            uint256 expectedTax = (iouAmt * 1000 + 9_999) / 10_000;
-            assertEq(ledger.boundBalance(bob, 1) - bobBoundMid, expectedTax, "owner bound tax must match locked taxBps");
-            assertGt(ledger.boundBalance(alice, 1) - aliceBoundMid, 0, "player bound net must be positive");
-            assertLe(ledger.boundBalance(alice, 1) - aliceBoundMid, iouAmt - expectedTax, "player bound net <= IOU minus tax");
-        }
+        assertGt(ledger.boundBalance(alice, 1), 0, "player bound net must be positive from real vein");
+        assertGt(ledger.boundBalance(bob, 1), 0, "owner bound tax must be positive from real vein");
     }
 
     function test_S33a_AllSevenMainPlanetIdSettersRejectZeroAndNonOne() public {
@@ -139,6 +126,17 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         freshFsm.setDirectionTokens(address(deploy.tokens()));
         freshFsm.setAuthorizedModule(address(this), true);
 
+        // Zero address, EOA, always-true rejected before fleet creation
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
+        freshFsm.setMoveVerifier(address(0));
+
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
+        freshFsm.setMoveVerifier(makeAddr("eoaVerifier"));
+
+        AlwaysTrueMockVerifierS33a alwaysTrue = new AlwaysTrueMockVerifierS33a();
+        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
+        freshFsm.setMoveVerifier(address(alwaysTrue));
+
         uint256 fId = freshFsm.createFleet(alice, 1, keccak256("start"));
         vm.startPrank(deployer);
         deploy.fuel().mint(alice, 100e18);
@@ -152,23 +150,10 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         vm.expectRevert(abi.encodeWithSignature("InvalidMoveProof(uint256)", fId));
         freshFsm.initiateMove(fId, 1, keccak256("dest"), 1, 0, 0, hex"01");
 
-        // Zero address rejected
-        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
-        freshFsm.setMoveVerifier(address(0));
-
-        // EOA rejected
-        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
-        freshFsm.setMoveVerifier(makeAddr("eoaVerifier"));
-
-        // Always-true mock rejected
-        AlwaysTrueMockVerifierS33a alwaysTrue = new AlwaysTrueMockVerifierS33a();
-        vm.expectRevert(FleetStateMachine.InvalidParam.selector);
-        freshFsm.setMoveVerifier(address(alwaysTrue));
-
-        // Non-trivial mock accepted
+        // S-35a: Once any fleet exists, setMoveVerifier is permanently locked
         NonTrivialMockVerifierS33a nonTrivial = new NonTrivialMockVerifierS33a();
+        vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         freshFsm.setMoveVerifier(address(nonTrivial));
-        assertEq(address(freshFsm.moveVerifier()), address(nonTrivial));
     }
 
     function test_S33a_NonRetroactiveHoverDecayAndHardCutoff() public {
@@ -181,12 +166,14 @@ contract S33a_BoundIOU_Governance_NonRetroTest is Test {
         deploy.ledger().setAuthorizedModule(deployer, true);
         deploy.ledger().creditFleetCargo(fleetId, 1, 400);
         deploy.ledger().touchStorageDecayTimestamp(fleetId, 1);
-        deploy.ledger().setStorageDecayParams(true, 500); // 5% per day
+        CargoLedger ledgerForRevert = deploy.ledger();
+        vm.expectRevert(CargoLedger.ParamLocked.selector);
+        ledgerForRevert.setStorageDecayParams(true, 500); // S-35a: permanently locked off
         vm.stopPrank();
 
         vm.warp(block.timestamp + 1 days);
         uint256 decayBeforeChange = deploy.ledger().pendingStorageDecay(fleetId, 1);
-        assertEq(decayBeforeChange, 20, "1 day at 500 bps/day on 400 should be 20");
+        assertEq(decayBeforeChange, 0, "S-35a: storage decay permanently disabled");
 
         // S-34a: runtime decay change is locked (ParamLocked) -> pending cannot be altered retroactively
         CargoLedger ledgerRef = deploy.ledger();

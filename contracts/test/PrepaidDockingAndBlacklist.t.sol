@@ -302,7 +302,8 @@ contract PrepaidDockingAndBlacklistTest is Test {
         planets.transferFrom(bob, charlie, p1);
         assertFalse(infra.isBlacklisted(p1, alice));
 
-        // Alice can now dock, deposit, and bind beacon again!
+        // Alice can now dock (after 24h free-outer redock cooldown), deposit, and bind beacon again!
+        vm.warp(block.timestamp + 24 hours);
         vm.startPrank(alice);
         LegacyDockAlign.align(vm, planets, fsm, fAlice2, p1);
         docking.dockAtPlanet(fAlice2, p1, 1, 10e18);

@@ -176,28 +176,8 @@ contract GameConfig is Ownable {
         emit GameConfigUpdated(msg.sender);
     }
 
-    function setMainPoolParams(uint256 baseRatePerHour, uint256 totalCapacity, uint256 regenBps) external onlyOwner {
-        if (
-            baseRatePerHour < 1e18 || baseRatePerHour > 10_000e18
-                || totalCapacity < 1_000e18 || totalCapacity > 100_000_000e18
-                || regenBps < 100 || regenBps > 10_000
-        ) {
-            revert InvalidConfigBounds();
-        }
-        uint64 nowTs = uint64(block.timestamp);
-        if (baseRatePerHour != mainPoolBaseRatePerHour) {
-            _pushEpoch(0, _mainPoolRateEpochs, nowTs, baseRatePerHour);
-        }
-        if (regenBps != mainPoolRegenBps) {
-            _pushEpoch(4, _mainPoolRegenBpsEpochs, nowTs, regenBps);
-        }
-        if (totalCapacity != mainPoolTotalCapacity || regenBps != mainPoolRegenBps) {
-            _pushEpoch(6, _mainPoolCapRegenEpochs, nowTs, (totalCapacity / 1e18) * regenBps);
-        }
-        mainPoolBaseRatePerHour = baseRatePerHour;
-        mainPoolTotalCapacity = totalCapacity;
-        mainPoolRegenBps = regenBps;
-        emit GameConfigUpdated(msg.sender);
+    function setMainPoolParams(uint256, uint256, uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     function setMaxDockingFeePerHour(uint256 nextMaxFee) external onlyOwner {

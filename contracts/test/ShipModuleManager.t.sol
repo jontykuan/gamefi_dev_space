@@ -290,7 +290,8 @@ contract ShipModuleManagerTest is Test {
         assertEq(fuel.balanceOf(bob) - bobFuelBefore, beaconShare);
         assertEq(tokens.balanceOf(alice, 4), 67);
 
-        // Re-dock, refill 50 FUEL, then abandonFleet -> 50 FUEL is NOT refunded
+        // Re-dock (after 24h free-outer redock cooldown), refill 50 FUEL, then abandonFleet -> 50 FUEL is NOT refunded
+        vm.warp(block.timestamp + 24 hours);
         LegacyDockAlign.align(vm, planets, fsm, fWar, pHome);
         docking.dockAtPlanet(fWar, pHome, 168, type(uint256).max);
         modules.refillTowModule(fWar);

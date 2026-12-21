@@ -185,7 +185,7 @@ contract FleetStateMachine is IFleetState, Ownable {
     }
 
     function setMoveVerifier(address _moveVerifier) external onlyOwner {
-        if (address(moveVerifier) != address(0)) revert ParamLocked();
+        if (address(moveVerifier) != address(0) || nextFleetId > 1) revert ParamLocked();
         if (_moveVerifier == address(0) || _moveVerifier.code.length == 0) revert InvalidParam();
         bytes32[] memory dummy = new bytes32[](7);
         try IMoveVerifier(_moveVerifier).verify(hex"00", dummy) returns (bool ok) {
@@ -293,8 +293,8 @@ contract FleetStateMachine is IFleetState, Ownable {
         }
     }
 
-    function setFleetFuelBurnBps(uint256 fleetId, uint16 bps) external onlyModuleOrOwner {
-        fleetFuelBurnBpsOverride[fleetId] = bps;
+    function setFleetFuelBurnBps(uint256, uint16) external onlyModuleOrOwner {
+        revert ParamLocked();
     }
 
     /// @notice Player fleet-expansion entry point: burns `fleetBuildFuelCost` FUEL to create a new fleet

@@ -22,8 +22,8 @@ assert.equal(st3.steps.step3, "done");
 assert.equal(st3.steps.step4, "active");
 
 // 2. Verify index.html & app.js U-20b wiring invariants
-const html = fs.readFileSync("client/web/index.html", "utf8");
-const app = fs.readFileSync("client/web/app.js", "utf8");
+const html = fs.readFileSync(fs.existsSync("client/web/index.html") ? "client/web/index.html" : "web/index.html", "utf8");
+const app = fs.readFileSync(fs.existsSync("client/web/app.js") ? "client/web/app.js" : "web/app.js", "utf8");
 assert.ok(html.includes('id="btnTutReturnHarbor"'), "missing btnTutReturnHarbor");
 assert.ok(html.includes('id="btnReturnSilentHarbor"'), "missing btnReturnSilentHarbor");
 assert.ok(html.includes('id="dockCostPreview"'), "missing dockCostPreview");

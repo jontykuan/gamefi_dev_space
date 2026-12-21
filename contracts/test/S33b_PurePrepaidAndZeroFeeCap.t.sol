@@ -93,8 +93,6 @@ contract S33b_PurePrepaidAndZeroFeeCapTest is Test {
         docking.evictExpiredFleet(pid, fid);
 
         // Rolling arrears preview must be 0 on pure-prepaid paid berth
-        (,, uint256 rollingPending,,) = docking.getRollingDockInfo(fid);
-        assertEq(rollingPending, 0, "pure prepaid berth must have 0 rolling arrears");
 
         // Early undock at 12h settles 120 FUEL to bob and refunds 120 FUEL to alice
         uint256 bobBefore = fuel.balanceOf(bob);
@@ -132,8 +130,6 @@ contract S33b_PurePrepaidAndZeroFeeCapTest is Test {
         assertEq(fsm.getFleetInfo(fid).dockedPlanetId, 0);
 
         // Zero unpaid arrears debt left behind
-        (,, uint256 unpaidAfter,,) = docking.getRollingDockInfo(fid);
-        assertEq(unpaidAfter, 0, "zero rolling arrears debt after graduation detach");
     }
 
     function test_S33b_ExpiredPaidBerthEvictableByAnyThirdPartyAndAbandonHasZeroDebt() public {

@@ -81,21 +81,12 @@ library PlanetDockingHarvestLib {
         mapping(uint256 => IPlanetDockingTypes.MiningTaxSchedule) planetMiningTax;
         mapping(uint256 => uint256) fleetLockedMiningTaxBps;
         mapping(uint256 => uint64) mainPaidDockExpiry;
-        mapping(uint256 => uint64) fleetLockedFreeDuration;
-        mapping(uint256 => uint8) fleetLockedRollingMode;
+        mapping(address => mapping(uint256 => uint64)) freeOuterRedockAvailableAt;
         mapping(uint256 => uint64) fleetLockedIdleEvictionAge;
         mapping(address => uint256) mainPhysicalBerthCount;
         uint256 maxMainBerthsPerAccount;
         mapping(uint256 => mapping(uint256 => EvictedHarvestEscrow[])) evictedHarvestPending;
         mapping(uint256 => PrepaidSegment[]) prepaidSegments;
-    }
-
-    error InvalidRollingDockParams();
-
-    struct RollingCfg {
-        bool enabled;
-        uint256 freeDuration;
-        uint256 baseFeePerHour;
     }
 
     error UnauthorizedFleetOwner();
@@ -151,7 +142,6 @@ library PlanetDockingHarvestLib {
     event OwnerPriorityYieldClaimed(
         uint256 indexed planetId, address indexed owner, uint16 resourceId, uint256 amount
     );
-    event RollingDockFeeSettled(uint256 indexed fleetId, address indexed owner, uint256 overtimeSeconds, uint256 feePaid);
 
     function getPlanetOwnerShareBps(ExtStorage storage s, uint256 planetId) public view returns (uint256) {
         IPlanetDockingTypes.PlanetHarvestPool storage pool = s.planetPools[planetId];
@@ -386,11 +376,6 @@ library PlanetDockingHarvestLib {
             uint256 rem = d.facilityRegistry.getVeinRemaining(hs.planetId, resourceId);
             if (amount > rem) {
                 uint256 excess = amount - rem;
-                if (!clampCargo) {
-                    s.fleetPendingSaved[fleetId] += excess;
-                } else {
-                    _storeEvictedPendingAuto(s, d, fleetId, hs.planetId, resourceId, excess);
-                }
                 emit HarvestVeinClamped(hs.planetId, fleetId, resourceId, rem, excess);
                 amount = rem;
             }
@@ -471,9 +456,6 @@ library PlanetDockingHarvestLib {
                     if (reserved > 0) {
                         _storeEvictedPending(s, fleetId, planetId, resourceId, reserved, ownerTaxBps, boundP, true);
                     }
-                    if (uncredited > reserved) {
-                        _storeEvictedPending(s, fleetId, planetId, resourceId, uncredited - reserved, ownerTaxBps, boundP, false);
-                    }
                 }
                 amount = cappedGross;
             }
@@ -522,9 +504,6 @@ library PlanetDockingHarvestLib {
     struct EvictConfig {
         uint256 maxIdleAge;
         uint256 orbitalSafeImmunity;
-        bool rollingEnabled;
-        uint256 rollingFreeDuration;
-        uint256 rollingBaseFeePerHour;
         address mainPlanetPool;
     }
 

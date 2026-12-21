@@ -349,7 +349,7 @@ async function main() {
   assert.equal(t2.percent, 50);
   assert.equal(t2.activeStep, 3);
   assert.equal(t2.steps.step3, "active");
-  assert.equal(t2.steps.step4, "active");
+  assert.equal(t2.steps.step4, "locked");
 
   const t4 = computeTutorialStepStates({ starterClaimed: true, pioneerFleetId: 1n, firstExploreDone: true, stealthOrResponded: true });
   assert.equal(t4.completedCount, 4);

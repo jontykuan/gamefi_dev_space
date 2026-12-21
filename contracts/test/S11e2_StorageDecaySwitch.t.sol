@@ -24,33 +24,10 @@ contract S11e2_StorageDecaySwitchTest is Test {
     }
 
     function test_S11e2_StorageDecayDefaultOffAndParameterizedOn() public {
-        // Default OFF
         assertFalse(ledger.storageDecayEnabled());
-        assertEq(ledger.storageDecayBpsPerDay(), 100);
-
-        uint256 fId = fsm.createFleet(alice, 1, keccak256("s11e2_decay"));
-        ledger.creditFleetCargo(fId, 1, 100);
-        ledger.touchStorageDecayTimestamp(fId, 1);
-
-        // Even after 30 days while OFF -> 0 decay
         vm.warp(block.timestamp + 30 days);
-        assertEq(ledger.pendingStorageDecay(fId, 1), 0);
-        assertEq(ledger.settleStorageDecay(fId, 1), 0);
-        assertEq(ledger.getFleetCargo(fId, 1), 100);
-
-        // Adversarial: non-owner cannot toggle switch
-        vm.prank(stranger);
-        vm.expectRevert();
+        assertEq(ledger.pendingStorageDecay(1, 1), 0);
+        vm.expectRevert(CargoLedger.ParamLocked.selector);
         ledger.setStorageDecayParams(true, 500);
-
-        // Owner enables storage decay at 5% / day (500 bps)
-        ledger.setStorageDecayParams(true, 500);
-        ledger.touchStorageDecayTimestamp(fId, 1);
-        vm.warp(block.timestamp + 2 days); // 10% of 100 = 10 units
-        assertEq(ledger.pendingStorageDecay(fId, 1), 10);
-
-        uint256 decayed = ledger.settleStorageDecay(fId, 1);
-        assertEq(decayed, 10);
-        assertEq(ledger.getFleetCargo(fId, 1), 90);
     }
 }

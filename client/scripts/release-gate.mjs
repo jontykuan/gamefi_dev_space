@@ -47,10 +47,64 @@ import { encodeFunctionData, decodeFunctionResult, parseAbi } from "viem";
 
 const PROBE_ABIS = {
   fuel: parseAbi(["function symbol() view returns (string)"]),
-  fsm: parseAbi(["function spawnCoordHash() view returns (bytes32)"]),
-  mainPool: parseAbi(["function mainPlanetId() view returns (uint256)"]),
+  fsm: parseAbi([
+    "function spawnCoordHash() view returns (bytes32)",
+    "function mainPlanetPool() view returns (address)",
+    "function planetDocking() view returns (address)",
+    "function fuelToken() view returns (address)",
+  ]),
+  mainPool: parseAbi([
+    "function mainPlanetId() view returns (uint256)",
+    "function fleetState() view returns (address)",
+    "function planetDocking() view returns (address)",
+    "function fuel() view returns (address)",
+  ]),
+  docking: parseAbi([
+    "function fleetState() view returns (address)",
+    "function mainPlanetPool() view returns (address)",
+    "function planets() view returns (address)",
+    "function fuelToken() view returns (address)",
+  ]),
   planets: parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]),
 };
+
+export const ALLOWED_BASE_SEPOLIA_RPC_HOSTS = [
+  "sepolia.base.org",
+  "base-sepolia.g.alchemy.com",
+  "base-sepolia.infura.io",
+  "base-sepolia-rpc.publicnode.com",
+  "base-sepolia.publicnode.com",
+  "base-sepolia.drpc.org",
+  "base-sepolia.blockpi.network",
+  "base-sepolia.blastapi.io",
+];
+
+export function isAllowedBaseSepoliaRpcUrl(rpcUrl) {
+  if (typeof rpcUrl !== "string" || !rpcUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rpcUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    return false;
+  }
+  if (ALLOWED_BASE_SEPOLIA_RPC_HOSTS.includes(host)) return true;
+  if (host.endsWith(".base.org") || host.endsWith(".quiknode.pro")) return true;
+  return false;
+}
 
 export function isValidNonZeroAddress(addr) {
   return (
@@ -171,12 +225,42 @@ export async function verifyOnChainContractIdentity(targetChainId, rpcUrl, contr
     throw new Error(`Release gate failed: PlanetNFT(${contracts.planets}).ownerOf(1) invalid`);
   }
 
+  // 3. U-23b Cross-wiring identity verification (FleetStateMachine <-> MainPlanetPool <-> PlanetDocking)
+  // Blocks arbitrary dummy contracts from bypassing the release gate.
+  const crossChecks = [
+    { label: "FleetStateMachine.mainPlanetPool", target: contracts.fsm, abi: PROBE_ABIS.fsm, fn: "mainPlanetPool", expected: contracts.mainPool },
+    { label: "FleetStateMachine.planetDocking", target: contracts.fsm, abi: PROBE_ABIS.fsm, fn: "planetDocking", expected: contracts.docking },
+    { label: "FleetStateMachine.fuelToken", target: contracts.fsm, abi: PROBE_ABIS.fsm, fn: "fuelToken", expected: contracts.fuel },
+    { label: "MainPlanetPool.fleetState", target: contracts.mainPool, abi: PROBE_ABIS.mainPool, fn: "fleetState", expected: contracts.fsm },
+    { label: "MainPlanetPool.planetDocking", target: contracts.mainPool, abi: PROBE_ABIS.mainPool, fn: "planetDocking", expected: contracts.docking },
+    { label: "MainPlanetPool.fuel", target: contracts.mainPool, abi: PROBE_ABIS.mainPool, fn: "fuel", expected: contracts.fuel },
+    { label: "PlanetDocking.fleetState", target: contracts.docking, abi: PROBE_ABIS.docking, fn: "fleetState", expected: contracts.fsm },
+    { label: "PlanetDocking.mainPlanetPool", target: contracts.docking, abi: PROBE_ABIS.docking, fn: "mainPlanetPool", expected: contracts.mainPool },
+    { label: "PlanetDocking.planets", target: contracts.docking, abi: PROBE_ABIS.docking, fn: "planets", expected: contracts.planets },
+    { label: "PlanetDocking.fuelToken", target: contracts.docking, abi: PROBE_ABIS.docking, fn: "fuelToken", expected: contracts.fuel },
+  ];
+  for (const chk of crossChecks) {
+    const raw = await rpcCall(
+      rpcUrl,
+      "eth_call",
+      [{ to: chk.target, data: encodeFunctionData({ abi: chk.abi, functionName: chk.fn }) }, "latest"],
+      fetchImpl
+    );
+    const actual = String(decodeFunctionResult({ abi: chk.abi, functionName: chk.fn, data: raw }) || "").toLowerCase();
+    if (actual !== String(chk.expected || "").toLowerCase()) {
+      throw new Error(
+        `Release gate failed: cross-wiring mismatch at ${chk.label}()=${actual} (expected manifest ${chk.expected})`
+      );
+    }
+  }
+
   return {
     liveChainId,
     fuelSymbol,
     spawnHash,
     mainPlanetId: Number(mainPid),
     verifiedContracts: REQUIRED_CONTRACT_KEYS.length,
+    crossWiringVerified: crossChecks.length,
   };
 }
 
@@ -245,6 +329,11 @@ export async function verifyReleaseGate(options = {}) {
       targetChainId === 84532
         ? env.BASE_SEPOLIA_RPC_URL || net.rpc
         : env.ANVIL_RPC_URL || net.rpc;
+    if (targetChainId === 84532 && !isDevOnly && !isAllowedBaseSepoliaRpcUrl(rpcUrl)) {
+      throw new Error(
+        `[${stage}] Release gate blocked: PRODUCTION 84532 RPC URL is not in the Base Sepolia HTTPS allowlist (${String(rpcUrl || "<empty>")}). Arbitrary local/fake RPC bypass is forbidden.`
+      );
+    }
     onChainProof = await verifyOnChainContractIdentity(targetChainId, rpcUrl, contracts, fetchImpl);
   }
 

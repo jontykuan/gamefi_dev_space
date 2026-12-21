@@ -126,7 +126,7 @@ async function main() {
     const expectedOldCoordHash = await computeCoordHash(handle.api, oldX, oldY, oldZ, oldSalt);
     const res = await generateMoveProof(handle, {
       expectedOldCoordHash,
-      sectorId: 1n,
+      sectorId: 829804551n,
       oldNonce: 0n,
       oldX,
       oldY,

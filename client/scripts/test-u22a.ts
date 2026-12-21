@@ -413,11 +413,16 @@ await runTest("test_U22a_Inv5c_ReleaseGateRejectsWrongChainIdAndDuplicateAddress
       wrongChainManifest,
       JSON.stringify({
         defaultChainId: 84532,
-        networks: { "84532": { ...live31337, chainId: 84532, rpc: mockRpcUrl } },
+        networks: { "84532": { ...live31337, chainId: 84532, rpc: "https://sepolia.base.org" } },
       }, null, 2)
     );
     await assert.rejects(
-      () => verifyReleaseGate({ deploymentsPath: wrongChainManifest, targetChainId: "84532", rpcUrl: mockRpcUrl, label: "test-wrong-chain" }),
+      () =>
+        verifyReleaseGate({
+          deploymentsPath: wrongChainManifest,
+          stage: "test-wrong-chain",
+          fetchImpl: (_url: string, init?: RequestInit) => globalThis.fetch(mockRpcUrl, init),
+        }),
       /chainId.*does not match/i,
       "Release gate must reject mismatched eth_chainId"
     );

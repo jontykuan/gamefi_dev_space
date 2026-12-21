@@ -608,6 +608,11 @@ contract CargoLedger is ICargoLedger, Ownable {
                 _fleetNonLootableIds[fleetId].push(resourceId);
             }
         }
+        if (prev == 0) {
+            lastCargoDecayAt[fleetId][resourceId] = uint64(block.timestamp);
+            cargoDecayCumSnap[fleetId][resourceId] = currentCumStorageDecayBpsSec();
+            _cargoDecaySnapInit[fleetId][resourceId] = true;
+        }
         _fleetCargo[fleetId][resourceId] = prev + amount;
         _fleetTotalCargo[fleetId] = curTotal + addedWeight;
     }
@@ -659,18 +664,8 @@ contract CargoLedger is ICargoLedger, Ownable {
     }
 
     /// @notice S-11e / S-33a: Non-retroactive storage decay configuration via cumulative bps-second integrator.
-    function setStorageDecayParams(bool enabled, uint256 bpsPerDay) external onlyOwner {
-        if (storageDecayLocked) revert ParamLocked();
-        require(bpsPerDay < 10_000, "invalid decay bps");
-        storageDecayLocked = true;
-        cumStorageDecayBpsSec = currentCumStorageDecayBpsSec();
-        lastStorageDecayUpdateAt = uint64(block.timestamp);
-        if (enabled && !storageDecayEnabled) {
-            storageDecayEnabledAt = uint64(block.timestamp);
-        }
-        storageDecayEnabled = enabled;
-        storageDecayBpsPerDay = bpsPerDay;
-        emit StorageDecayParamsUpdated(enabled, bpsPerDay);
+    function setStorageDecayParams(bool, uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     /// @notice S-11e: Stamps initial decay clock for a cargo slot (called when enabling or tracking storage decay).
@@ -696,11 +691,8 @@ contract CargoLedger is ICargoLedger, Ownable {
 
     /// @notice S-11e: Settles accrued storage decay on a cargo slot (no-op when `storageDecayEnabled == false`).
     /// @notice S-12f: Owner updates planet vault storage decay reduction in bps (50%-95%, default 80%).
-    function setPlanetVaultDecayReductionBps(uint256 reductionBps) external onlyOwner {
-        if (vaultDecayLocked) revert ParamLocked();
-        require(reductionBps >= 5_000 && reductionBps <= 9_500, "invalid vault reduction bps");
-        vaultDecayLocked = true;
-        planetVaultDecayReductionBps = reductionBps;
+    function setPlanetVaultDecayReductionBps(uint256) external onlyOwner {
+        revert ParamLocked();
     }
 
     /// @notice S-12f: Quotes storage decay for open fleet cargo vs planet vault over `elapsedSeconds`.

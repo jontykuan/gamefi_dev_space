@@ -545,11 +545,11 @@ export class EncryptedIndexedDbWal {
     try {
       // Wait for any pending serialized writes before reading
       await this.idbQueue;
-      if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
+      if (myGen !== this.generationId || snap.sessionGeneration !== this.sessionGeneration || this.activeAccount !== account || this.activeChainId !== chainId) {
         return this.getAll();
       }
       const rawRecords = await idbGetRecordsByAccount(account);
-      if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
+      if (myGen !== this.generationId || snap.sessionGeneration !== this.sessionGeneration || this.activeAccount !== account || this.activeChainId !== chainId) {
         return this.getAll();
       }
       const decrypted: WalEntry[] = [];
@@ -619,7 +619,7 @@ export class EncryptedIndexedDbWal {
         decrypted.push(entry);
       }
       // Final stale-generation check before committing to memory
-      if (myGen !== this.generationId || this.activeAccount !== account || this.activeChainId !== chainId) {
+      if (myGen !== this.generationId || snap.sessionGeneration !== this.sessionGeneration || this.activeAccount !== account || this.activeChainId !== chainId) {
         return this.getAll();
       }
       const mergedById = new Map<string, WalEntry>();

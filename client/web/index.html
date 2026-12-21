@@ -126,6 +126,7 @@
           <pre id="srsStatus">[系統] 航行證明參數待命（連線錢包後自動預載）。</pre>
           <div class="inline" style="gap:8px;margin-top:6px;">
             <button id="btnRetrySrs" class="btn-secondary" style="display:none;margin:0;width:auto;">重試載入證明參數</button>
+            <button id="btnManualReconcileUnlock" type="button" class="btn-secondary" style="display:none;margin:0;width:auto;">手動對帳解鎖</button>
             <button id="btnForceUnlockTx" type="button" class="btn-secondary" style="display:none;margin:0;width:auto;">手動解除交易鎖</button>
           </div>
         </div>
@@ -360,6 +361,7 @@
           <div class="inline" style="gap:8px;margin-top:6px;">
             <button id="btnExplore" type="button">探索並等待隨機數結算</button>
             <button id="btnClaimExpiredExploreRefund" type="button" class="btn-ok" style="display:none;">領回 25 配給 FUEL</button>
+            <button id="btnRetryExploreRefundQuery" type="button" class="btn-secondary" style="display:none;">重試查詢</button>
             <button id="btnClearExpiredExplore" type="button" class="btn-warn" style="display:none;">清除過期探索紀錄</button>
           </div>
           <div id="reasonExplore" class="disabled-reason"></div>

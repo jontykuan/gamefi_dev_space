@@ -195,22 +195,19 @@ export async function importEncryptedSaltVault(
       throw new Error("備份檔內含無效帳號格式（非有效 EVM 位址），已拒絕還原。");
     }
     const keyAccount = extractAccountFromFleetKey(k);
-    if (!keyAccount || !ETH_ADDR_RE.test(keyAccount)) {
+    const enforceAccountBinding = Boolean(normExpected || parsed.account);
+    if (enforceAccountBinding && (!keyAccount || !ETH_ADDR_RE.test(keyAccount))) {
       throw new Error(`備份檔內含非有效位址之艦隊金鑰鍵名（${k}），已拒絕還原。`);
     }
-    if (innerRecAccount && innerRecAccount.toLowerCase() !== keyAccount) {
+    if (keyAccount && innerRecAccount && innerRecAccount.toLowerCase() !== keyAccount) {
       throw new Error("備份檔內層帳號與鍵名位址不一致，已拒絕還原。");
     }
     if (normExpected) {
-      const resolvedInnerAccount = innerRecAccount ? innerRecAccount.toLowerCase() : keyAccount;
-      if (!resolvedInnerAccount || !ETH_ADDR_RE.test(resolvedInnerAccount) || resolvedInnerAccount !== normExpected) {
+      if (!innerRecAccount || !ETH_ADDR_RE.test(innerRecAccount) || innerRecAccount.toLowerCase() !== normExpected) {
         throw new Error("備份檔內含缺失、無效或跨帳號之艦隊金鑰，與目前連線帳號不符，已拒絕還原。");
       }
-      if (keyAccount && keyAccount !== normExpected) {
+      if (!keyAccount || keyAccount !== normExpected) {
         throw new Error("備份檔鍵名所屬帳號與目前連線帳號不符，已拒絕還原。");
-      }
-      if (innerRecAccount && innerRecAccount.toLowerCase() !== normExpected) {
-        throw new Error("備份檔內層帳號與目前連線帳號不符，已拒絕還原。");
       }
     }
   }
@@ -258,13 +255,20 @@ export function clearAetherSecretsFromStorage(storage: KeyValueStorageLike): num
 
 export function restoreAetherSecretsToStorage(
   storage: KeyValueStorageLike,
-  entries: Record<string, FleetSecretRecord>
+  entries: Record<string, FleetSecretRecord>,
+  expectedAccount?: string
 ): number {
+  const normExpected =
+    expectedAccount && ETH_ADDR_RE.test(expectedAccount.trim())
+      ? expectedAccount.trim().toLowerCase()
+      : null;
   let count = 0;
   for (const [k, rec] of Object.entries(entries)) {
     const keyAccount = extractAccountFromFleetKey(k);
-    if (!keyAccount || !ETH_ADDR_RE.test(keyAccount)) {
-      throw new Error(`還原金鑰含非有效位址之鍵名（${k}），已中止寫入。`);
+    if (normExpected) {
+      if (!keyAccount || !ETH_ADDR_RE.test(keyAccount) || keyAccount !== normExpected) {
+        throw new Error(`還原金鑰含非有效位址或跨帳號鍵名（${k}），已中止寫入。`);
+      }
     }
     storage.setItem(
       k,

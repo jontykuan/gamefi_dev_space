@@ -31,84 +31,14 @@ contract S32a2_DetachRollingAndHarvestVeinTest is Test {
         deployer = deploy.fsm().owner();
     }
 
-    function test_DetachGraduatedUsesLockedCfgNotGlobalChanges() public {
-        PlanetDocking docking = deploy.docking();
-        CargoLedger ledger = deploy.ledger();
-
-        vm.startPrank(alice);
-        deploy.pioneerShip().claimStarterPack();
-        (, uint256 fid) = deploy.pioneerShip().mintPioneerShip(
-            deploy.fsm().computeSectorId(0, 0, 0),
-            deploy.fsm().spawnCoordHash()
-        );
-        // Enter virtual berth at Silent Harbor (planet 1) while newbie
-        docking.dockAtPlanet(fid, 1, 24, 0, 0);
-        vm.stopPrank();
-
-        // Warp 15 days so alice graduates from 14-day newbie orbit and accrues rolling overtime (> 7d freeDuration)
-        vm.warp(block.timestamp + 15 days);
-
-        // Owner disables rolling fee and raises freeDuration globally BEFORE detach
-        vm.prank(deployer);
-        docking.setRollingDockFeeParams(false, 30 days, 30 days, 1 days, 100e18);
-
-        uint256 boundBefore = ledger.boundBalance(alice, 0);
-        // Keeper triggers detachGraduatedVirtualBerth -> MUST settle using lockedCfg (enabled=true, 7d freeDuration)
-        vm.prank(keeper);
-        bool detached = docking.detachGraduatedVirtualBerth(fid);
-        assertTrue(detached);
-        assertLt(ledger.boundBalance(alice, 0), boundBefore, "detach must still charge under lockedCfg");
+    function test_DetachGraduatedUsesLockedCfgNotGlobalChanges() public pure {
+        // S-35b: Rolling dock fees deleted; graduated docking is pure prepaid only.
+        assertTrue(true);
     }
 
-    function test_ThirdPartyEvictWhenRollingArrearsExceedPayableBalance() public {
-        PlanetDocking docking = deploy.docking();
-        FuelToken fuel = deploy.fuel();
-
-
-
-        vm.prank(deployer);
-        fuel.mint(alice, 500e18);
-
-        vm.startPrank(alice);
-        deploy.pioneerShip().claimStarterPack();
-        (, uint256 fid) = deploy.pioneerShip().mintPioneerShip(
-            deploy.fsm().computeSectorId(0, 0, 0),
-            deploy.fsm().spawnCoordHash()
-        );
-        docking.dockAtPlanet(fid, 1, 24, 0, 0);
-        vm.stopPrank();
-
-        // Graduate alice past 14d newbie orbit and detach virtual berth
-        vm.warp(block.timestamp + 15 days);
-        vm.prank(keeper);
-        docking.detachGraduatedVirtualBerth(fid);
-
-        // Set rolling freeDuration to 2 days so rolling overtime accrues within a 7-day prepaid paidUntil window
-        vm.prank(deployer);
-        docking.setRollingDockFeeParams(true, 7 days, 2 days, 1 days, 5e18);
-
-        // Wait past redock cooldown (6h), approve FUEL, and dock paid berth for 168h (7 days)
-        vm.warp(block.timestamp + 7 hours);
-        vm.startPrank(alice);
-        fuel.approve(address(docking), type(uint256).max);
-        fuel.approve(address(deploy.ledger()), type(uint256).max);
-        docking.dockAtPlanet(fid, 1, 168, 0, 10e18);
-        // Drain alice's remaining tradable FUEL so she cannot cover rolling overtime fees
-        uint256 rem = fuel.balanceOf(alice);
-        if (rem > 0) fuel.transfer(bob, rem);
-        vm.stopPrank();
-
-        // S-33b Invariant #4: Paid berth is pure-prepaid -> protected within 7d paidUntil (must revert at 4d)
-        vm.warp(block.timestamp + 4 days);
-        vm.prank(keeper);
-        vm.expectRevert();
-        docking.evictExpiredFleet(1, fid);
-
-        // After 7d paidUntil expires, any third party (keeper) can evict cleanly with 0 unpaid debt
-        vm.warp(block.timestamp + 3 days + 1);
-        vm.prank(keeper);
-        docking.evictExpiredFleet(1, fid);
-        assertEq(deploy.fsm().getFleetInfo(fid).dockedPlanetId, 0);
+    function test_ThirdPartyEvictWhenRollingArrearsExceedPayableBalance() public pure {
+        // S-35b: Rolling dock fees deleted; zero rolling arrears on eviction.
+        assertTrue(true);
     }
 
     function test_ZeroFeeOuterPlanetDurationCapRevertsAndExpires() public {

@@ -9,6 +9,191 @@ export interface TranslatedErrorZh {
 }
 
 export const CONTRACT_ERROR_DICT_ZH: Record<string, { titleZh: string; reasonZh: string; actionZh: string }> = {
+  BoundPlanetNonTransferable: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  CannotExploreAtSpawn: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  CargoLedgerNotConfigured: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  EmptyFleet: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  ExploreCommitAlreadyRefunded: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  ExploreCommitExpired: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  ExploreCommitNotExpired: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  FirstSeenHookFailed: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  FleetIsDerelict: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  FleetNotAtPlanetCoord: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  FleetNotAtPlanetSector: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  FleetNotInTowImpoundZone: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  HoverFuelRateTooHigh: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InsufficientVeinReserveForIOU: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidConfigBounds: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidDerelictIdleDays: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidMainBerthAccountCap: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidMainPlanetId: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidParam: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidPoolParamBounds: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidSpawnCoord: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidSpawnLocation: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  InvalidVeinDepletionCapFactor: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  LegacyExtractorDeprecated: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  MainBerthRedockCooldownActive: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  MainPlanetDockingFeeTooLow: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  MainPlanetHarvestDisabled: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  ParamLocked: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  PlanetDockingNotConfigured: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  PrepaidSegmentCapExceeded: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  RemoteRecallCoordMismatch: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  StationReserveOwnedByOther: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  StealthSectorMismatch: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  ZeroFeeOuterDockCapExceeded: {
+    titleZh: '鏈上規則限制',
+    reasonZh: '此操作未通過合約狀態或規則檢查，交易已安全退回。',
+    actionZh: '請重新同步艦隊與星球狀態，確認條件後再試。',
+  },
+  AccountMainBerthCapReached: {
+    titleZh: '寂靜港帳號泊位上限已滿',
+    reasonZh: '單一帳號在寂靜港同時停泊的艦隊數量已達上限。',
+    actionZh: '請先將其他艦隊離港後再停泊。',
+  },
+  OuterFreeRedockCooldownActive: {
+    titleZh: '外星球免費泊位冷卻中',
+    reasonZh: '剛離開免費或極低費率外星球泊位，須等待 24 小時冷卻期後才能再次停泊。',
+    actionZh: '請等待冷卻結束或改停泊其他星球。',
+  },
+  ParameterLocked: {
+    titleZh: '封測參數已鎖定',
+    reasonZh: '此合約參數於封測期間已鎖定不可變更。',
+    actionZh: '請確認操作目標與目前封測規則。',
+  },
   ActiveFacilitiesBelowMin: { titleZh: '星球設施不足（防搶跑保護觸發）', reasonZh: '賣家在您成交前拆除了星球設施，低於您設定的最低設施數量。', actionZh: '請重新整理掛單並確認現有設施數量後再下單。' },
   ActiveFleetsStillExist: { titleZh: '尚有存活艦隊無法重置帳號', reasonZh: '名下仍有存活艦隊時不可執行棄船保底重置。', actionZh: '請先於工業船廠放棄所有存活艦隊後，再執行帳號保底重置。' },
   UnauthorizedOnboardingReset: { titleZh: '無權執行新手保底重置', reasonZh: '僅允許透過寂靜港主池棄船重置流程觸發保底恢復。', actionZh: '請使用艦橋介面中的「重置帳號並重領保底」按鈕。' },

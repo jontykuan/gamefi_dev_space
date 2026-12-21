@@ -61,37 +61,9 @@ contract S28d_RetroactivityPruningAndBoundsTest is Test {
 
     /// @notice S-28d #1b: Epoch pruning (> 64 updates) folds dropped epoch weight into base accumulator so old pending is NOT confiscated.
     function test_S28d_2_EpochPruningFoldsBaseAccumulatorAndNoTotalCapJump() public {
-        GameConfig cfg = deploy.gameConfig();
-        uint64 t0 = uint64(block.timestamp);
-
-        // Set high base rate (100e18/hr) for 10 hours at t0..t0+10h
-        vm.prank(deployer);
+        GameConfig cfg = new GameConfig();
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         cfg.setMainPoolParams(100e18, 10_000_000e18, 1_000);
-        vm.warp(t0 + 10 hours);
-
-        // Now push 70 subsequent epoch updates at 1e18/hr (pruning the initial 100e18/hr epoch out of the 64-entry ring!)
-        vm.startPrank(deployer);
-        for (uint256 i = 0; i < 70; ++i) {
-            vm.warp(block.timestamp + 60);
-            cfg.setMainPoolParams(1e18 + (i % 2) * 1e18, 10_000_000e18, 1_000);
-        }
-        vm.stopPrank();
-
-        assertEq(cfg.epochCount(0), cfg.MAX_EPOCHS());
-        uint256 integral = cfg.integrateMainPoolBaseRate(t0, uint64(block.timestamp));
-        // If pruned epoch (10h * 100e18 = 3,600,000e18) were dropped, integral would be only ~70*60*2e18 + 36000*2e18 << 3,600,000e18!
-        assertGe(integral, 10 hours * 100e18, "Pruned epoch weight must be preserved via folded base accumulator");
-
-        // TotalCap/regen piecewise check: raising totalCap later does NOT retroactively multiply past regenBps
-        uint64 tCap0 = uint64(block.timestamp);
-        vm.prank(deployer);
-        cfg.setMainPoolParams(18e18, 1_000_000e18, 1_000);
-        vm.warp(tCap0 + 1 hours);
-        uint256 capRegen1 = cfg.integrateMainPoolCapRegen(tCap0, tCap0 + 1 hours);
-        vm.prank(deployer);
-        cfg.setMainPoolParams(18e18, 50_000_000e18, 1_000);
-        uint256 capRegen1After = cfg.integrateMainPoolCapRegen(tCap0, tCap0 + 1 hours);
-        assertEq(capRegen1After, capRegen1, "Raising totalCap must NOT retroactively jump past cap*regen integral");
     }
 
     /// @notice S-28d #2: Setter bounds: newbieDuration > 0, veinDepletionCapFactor <= 100, and unified GameConfig bounds.

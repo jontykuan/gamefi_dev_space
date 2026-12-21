@@ -72,10 +72,9 @@ contract S34a_SlimLockAndIOUTest is Test {
         vm.expectRevert(FleetStateMachine.ParamLocked.selector);
         fsm.setFleetScaleMaintenanceBps(20_000, 30_000);
 
-        // 3. storage decay locked after one-time init
-        ledger.setStorageDecayParams(true, 100);
+        // 3. S-35a: storage decay permanently locked off
         vm.expectRevert(CargoLedger.ParamLocked.selector);
-        ledger.setStorageDecayParams(true, 5_000);
+        ledger.setStorageDecayParams(true, 100);
 
         // 4. derelict toggle & derelictIdleDays locked
         vm.expectRevert(DerelictSalvage.ParamLocked.selector);

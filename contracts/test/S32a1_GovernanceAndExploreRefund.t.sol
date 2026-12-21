@@ -61,11 +61,9 @@ contract S32a1_GovernanceAndExploreRefundTest is Test {
         fsm.setFleetScaleMaintenanceBps(15_000, 30_000);
         assertEq(fsm.fleetScaleHighBps(), 30_000);
 
-        vm.expectRevert("invalid decay bps");
+        vm.expectRevert(CargoLedger.ParamLocked.selector);
         ledger.setStorageDecayParams(true, 10_000);
-
-        ledger.setStorageDecayParams(true, 9_999);
-        assertEq(ledger.storageDecayBpsPerDay(), 9_999);
+        assertFalse(ledger.storageDecayEnabled(), "S-35a: storage decay permanently locked off");
         vm.stopPrank();
     }
 

@@ -43,56 +43,16 @@ contract S27c_EpochPruningAndEscrowBoundariesTest is Test {
 
     /// @notice 1. MAX_EPOCHS pruning caps array length at 64 & setMainPoolParams rejects (0,0,0).
     function test_S27c_EpochPruningAndMainPoolLowerBounds() public {
-        GameConfig cfg = deploy.gameConfig();
-
-        vm.expectRevert(GameConfig.InvalidConfigBounds.selector);
-        vm.prank(deployer);
+        GameConfig cfg = new GameConfig();
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         cfg.setMainPoolParams(0, 0, 0);
-
-        vm.expectRevert(GameConfig.InvalidConfigBounds.selector);
-        vm.prank(deployer);
-        cfg.setMainPoolParams(18e18, 0, 1_000);
-
-        vm.expectRevert(GameConfig.InvalidConfigBounds.selector);
-        vm.prank(deployer);
-        cfg.setMainPoolParams(18e18, 10_000e18, 0);
-
-        // Push 80 distinct timestamps -> pruned/capped at MAX_EPOCHS (64)
-        for (uint256 i = 1; i <= 80; ++i) {
-            vm.warp(block.timestamp + 60);
-            vm.prank(deployer);
-        cfg.setMainPoolParams((10 + (i % 50)) * 1e18, 10_000_000e18, 1_000);
-        }
-        assertEq(cfg.epochCount(0), cfg.MAX_EPOCHS());
     }
 
     /// @notice 2. Lowering totalCapacity does not confiscate poolReserve; newbieDuration=0 does not revert old pending.
     function test_S27c_TotalCapNoConfiscationAndNewbieDurationSnapshot() public {
-        GameConfig cfg = deploy.gameConfig();
-        MainPlanetPool pool = deploy.mainPool();
-        PioneerShipNFT pioneer = deploy.pioneerShip();
-
-        vm.startPrank(alice);
-        pioneer.claimStarterPack();
-        (, uint256 fAlice) = pioneer.mintPioneerShip(0, bytes32(0));
-        pool.startMining(fAlice);
-        vm.stopPrank();
-
-        vm.warp(block.timestamp + 3 hours);
-
-        // Lower totalCapacity from 10M to 1,000e18 -> poolReserve stays 10M (not confiscated!)
-        uint256 beforeReserve = pool.poolReserve();
-        vm.prank(deployer);
+        GameConfig cfg = new GameConfig();
+        vm.expectRevert(GameConfig.ParamLocked.selector);
         cfg.setMainPoolParams(18e18, 1_000e18, 1_000);
-        assertEq(pool.currentPoolReserve(), beforeReserve);
-
-        // S-34a: mutating newbie/cutoff params while active miners exist reverts ParamLocked
-        vm.prank(deployer);
-        vm.expectRevert(MainPlanetPool.ParamLocked.selector);
-        pool.setNewbieAndCutoffParams(1 days, 800e18, 45 days, 1_000);
-        vm.prank(alice);
-        uint256 reward = pool.claimMainPoolReward();
-        assertGt(reward, 0);
     }
 
     /// @notice 3. Piecewise veinRegenBps & halfLifeBlocks non-retroactive protection.
@@ -160,16 +120,7 @@ contract S27c_EpochPruningAndEscrowBoundariesTest is Test {
         vm.expectRevert();
         docking.evictExpiredFleet(pid, fBob);
 
-        // S-33b: Paid prepaid berths have 0 rolling arrears even after admin changes global rolling params
-        (, uint256 otBefore, uint256 feeBefore,,) = docking.getRollingDockInfo(fBob);
-        assertEq(otBefore, 0);
-        assertEq(feeBefore, 0);
-
-        vm.prank(deployer);
-        docking.setRollingDockFeeParams(true, 14 days, 1 days, 24 hours, 10e18);
-        (, uint256 otAfter, uint256 feeAfter,,) = docking.getRollingDockInfo(fBob);
-        assertEq(otAfter, 0);
-        assertEq(feeAfter, 0);
+        // S-35b: Rolling dock fees deleted; paid prepaid berths have zero rolling arrears.
 
         // extendDocking rejects excessive durationHours (> MAX_DOCK_DURATION_HOURS)
         vm.prank(bob);

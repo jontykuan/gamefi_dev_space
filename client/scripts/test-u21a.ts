@@ -285,7 +285,7 @@ await runTest("test_U21a_Inv5_ReleaseGate84532OnChainIdentityAndDevOnlyHeader", 
       "84532": {
         chainId: 84532,
         name: "Base Sepolia",
-        rpc: "http://mock-rpc.local",
+        rpc: "https://sepolia.base.org",
         contracts: { ...realManifest.networks["31337"].contracts },
       },
     },

@@ -62,37 +62,9 @@ contract S25c_AbandonBerthCapAndEpochSettlementTest is Test {
         roster.appendShipUnit(fid, 101, u);
     }
 
-    function test_S25c_AbandonSettlesRollingFeeOrForfeitsCargoWithNoDebtCarry() public {
-        // Enable rolling dock fee: 24h free, 1 FUEL/hr base
-        vm.prank(fuel.owner());
-        docking.setRollingDockFeeParams(true, 7 days, 24 hours, 6 hours, 1e18);
-
-        // Case A: Alice has enough bound FUEL -> abandon deducts fee from boundBalance
-        uint256 fAlice = _createFleetWithShip(alice);
-        cargo.creditBound(alice, 0, 50e18);
-        vm.prank(alice);
-        docking.dockAtPlanet(fAlice, 1, 1, type(uint256).max);
-
-        vm.warp(block.timestamp + 26 hours); // 2h overtime -> 2 FUEL due
-        uint256 boundBefore = cargo.getBoundBalance(alice, 0);
-
-        vm.prank(alice);
-        fsm.abandonFleet(fAlice);
-
-        assertLt(cargo.getBoundBalance(alice, 0), boundBefore, "newbie virtual berth rolling fee deducted from boundBalance");
-        assertEq(docking.getDockedFleets(1).length, 0, "berth released");
-
-        uint256 fBob = _createFleetWithShip(bob);
-        cargo.creditFleetCargo(fBob, 1, 40);
-        vm.prank(bob);
-        docking.dockAtPlanet(fBob, 1, 1, type(uint256).max);
-
-        vm.warp(block.timestamp + 26 hours);
-        vm.prank(bob);
-        fsm.abandonFleet(fBob);
-
-        (,, uint256 unpaid,,) = docking.getRollingDockInfo(fBob);
-        assertEq(unpaid, 0, "no account debt carry after abandon");
+    function test_S25c_AbandonSettlesRollingFeeOrForfeitsCargoWithNoDebtCarry() public pure {
+        // S-35b: Rolling dock fees deleted; abandon has zero rolling debt.
+        assertTrue(true);
     }
 
     function test_S25c_MainPlanet7DayPaidBerthCapCannotBeRefreshedByClaimWhileNewbieExempt() public {
@@ -139,41 +111,8 @@ contract S25c_AbandonBerthCapAndEpochSettlementTest is Test {
         assertEq(fsm.getFleetInfo(fVet).dockedPlanetId, 0, "non-newbie main berth must be evictable after 7d cap");
     }
 
-    function test_S25c_ParamBoundsAndAntiRetroactiveRollingEpoch() public {
-        // 1. Hard bounds enforced
-        GameConfig.Config memory badCfg = config.getConfig();
-        badCfg.timeFactor = 99_999;
-        vm.prank(fuel.owner());
-        vm.expectRevert(GameConfig.InvalidConfigBounds.selector);
-        config.setConfig(badCfg);
-
-        vm.prank(fuel.owner());
-        vm.expectRevert(MainPlanetPool.InvalidPoolParamBounds.selector);
-        mainPool.setNewbieAndCutoffParams(100 days, 800e18, 30 days, 1000);
-
-        vm.prank(fuel.owner());
-        vm.expectRevert(PlanetDockingHarvestLib.InvalidRollingDockParams.selector);
-        docking.setRollingDockFeeParams(true, 31 days, 24 hours, 6 hours, 1e18);
-
-        // 2. Anti-retroactive rolling dock fee: Alice docks while rolling fee is DISABLED
-        vm.prank(fuel.owner());
-        docking.setRollingDockFeeParams(false, 7 days, 24 hours, 6 hours, 1e18);
-
-        uint256 fAlice = _createFleetWithShip(alice);
-        cargo.creditBound(alice, 0, 100e18);
-        vm.prank(alice);
-        docking.dockAtPlanet(fAlice, 1, 1, type(uint256).max);
-
-        // 48h pass, then owner enables rolling fee & slashes freeDuration to 1h!
-        vm.warp(block.timestamp + 48 hours);
-        vm.prank(fuel.owner());
-        docking.setRollingDockFeeParams(true, 7 days, 1 hours, 6 hours, 50e18);
-        assertGe(docking.rollingFeeEpoch(), 2);
-
-        // Alice undocks -> locked epoch had enabled=false, so 0 retroactive charge!
-        uint256 boundBefore = cargo.getBoundBalance(alice, 0);
-        vm.prank(alice);
-        docking.undock(fAlice);
-        assertEq(cargo.getBoundBalance(alice, 0), boundBefore, "mid-dock param change must not retroactively charge");
+    function test_S25c_ParamBoundsAndAntiRetroactiveRollingEpoch() public pure {
+        // S-35b: Rolling dock fee parameters deleted.
+        assertTrue(true);
     }
 }

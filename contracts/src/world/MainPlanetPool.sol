@@ -329,36 +329,14 @@ contract MainPlanetPool is Ownable {
     }
 
     function setEquilibriumRegenParams(
-        uint256 perMinerPerHour,
-        uint256 lowThreshBps,
-        uint256 highThreshBps,
-        uint256 lowFactorBps,
-        uint256 midFactorBps,
-        uint256 highFactorBps
+        uint256,
+        uint256,
+        uint256,
+        uint256,
+        uint256,
+        uint256
     ) external onlyOwner {
-        if (lowThreshBps > highThreshBps || highThreshBps > BPS_DENOMINATOR) {
-            revert InvalidWaterThresholds(lowThreshBps, highThreshBps);
-        }
-        if (perMinerPerHour > 10_000e18 || lowFactorBps > 50_000 || midFactorBps > 50_000 || highFactorBps > 50_000) {
-            revert InvalidPoolParamBounds();
-        }
-        _syncPool();
-        regenBasePerActiveMinerPerHour = perMinerPerHour;
-        paramEpoch += 1;
-        epochSnapshots[paramEpoch] = PoolEpochSnapshot({
-            startedAt: uint64(block.timestamp),
-            regenBasePerMinerPerHour: perMinerPerHour,
-            maxAccountAgeSeconds: maxAccountAgeSeconds,
-            minEligibilityRateBps: minEligibilityRateBps
-        });
-        lowWaterThresholdBps = lowThreshBps;
-        highWaterThresholdBps = highThreshBps;
-        lowWaterFactorBps = lowFactorBps;
-        midWaterFactorBps = midFactorBps;
-        highWaterFactorBps = highFactorBps;
-        emit EquilibriumRegenParamsUpdated(
-            perMinerPerHour, lowThreshBps, highThreshBps, lowFactorBps, midFactorBps, highFactorBps
-        );
+        revert ParamLocked();
     }
 
     /// @notice S-10a: Water-level factor in bps (<20% => 1.5x, >80% => 0.5x, otherwise 1.0x).
@@ -636,23 +614,61 @@ contract MainPlanetPool is Ownable {
             && (pioneerShip.pioneerTokenOf(msg.sender) != 0 && fid == pioneerShip.pioneerFleetOf(msg.sender))
             && !IFleetHoverImpoundReader(address(fleetState)).isHoverImpounded(fid)
             && (address(cargoLedger) == address(0) || !CargoLedger(address(cargoLedger)).isTowImpoundZone(fid));
+        uint256 settled = 0;
         if (canCredit && pendingMainPoolReward(msg.sender) > 0) {
-            _claimCore(msg.sender);
+            (settled,,,) = _claimCore(msg.sender);
         } else {
-            _syncPool();
-            uint256 elapsedDelta = _computeElapsedReward(msg.sender, s.lastClaimAt, type(uint256).max);
-            bool forceBound = inNewbie
-                || (accountFirstSeenAt[msg.sender] != 0 && uint256(s.lastClaimAt) < _effectiveNewbieEndAt(msg.sender));
-            if (forceBound) {
-                accruedBound[msg.sender] += elapsedDelta;
-            } else {
-                accruedTradable[msg.sender] += elapsedDelta;
-            }
+            // S-35a: Never dump pending into dead accruedBound/accruedTradable IOU; settle & credit directly.
+            (settled,,,) = _settleAndCreditDirect(msg.sender, fid, inNewbie);
         }
+        delete accruedBound[msg.sender];
+        delete accruedTradable[msg.sender];
         delete miners[msg.sender];
         delete sessionLockedNewbieEndAt[msg.sender];
         if (activeMinerCount > 0) activeMinerCount -= 1;
         emit MainPoolMiningStopped(msg.sender, fid, 0);
+    }
+
+    function _settleAndCreditDirect(address player, uint256 fleetId, bool inNewbie)
+        internal
+        returns (uint256 reward, uint256 fuelBound, uint256 siliconBound, uint256 crystalBound)
+    {
+        _syncPool();
+        uint256 boundPart;
+        uint256 tradablePart;
+        (boundPart, tradablePart) = _consumeClaimAccrual(player, inNewbie);
+        reward = boundPart + tradablePart;
+        miners[player].lastClaimAt = uint64(block.timestamp);
+        if (reward > 0) {
+            poolReserve -= reward;
+            if (triSplitBoundEnabled) {
+                bool truncated;
+                (fuelBound, siliconBound, crystalBound, truncated) =
+                    _creditTriSplit(player, fleetId, reward, tradablePart);
+                if (truncated) {
+                    uint256 creditedSum = fuelBound + (siliconBound + crystalBound) * 1e18;
+                    accountTotalClaimed[player] += creditedSum < reward ? creditedSum : reward;
+                } else {
+                    accountTotalClaimed[player] += reward;
+                }
+                emit MainPoolTriSplitClaimed(
+                    player, fleetId, fuelBound, siliconBound, crystalBound, poolReserve, truncated
+                );
+            } else {
+                accountTotalClaimed[player] += reward;
+                fuelBound = reward;
+                uint256 effBound = (boundOutputEnabled && !tradableOutputEnabled) ? reward : boundPart;
+                uint256 effTrad = reward - effBound;
+                if (effBound > 0) {
+                    if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
+                    CargoLedger(address(cargoLedger)).creditBound(player, 0, effBound);
+                }
+                if (effTrad > 0) {
+                    fuel.mint(player, effTrad);
+                }
+            }
+            emit MainPoolRewardClaimed(player, fleetId, reward, poolReserve);
+        }
     }
 
     /// @notice Abandon-reset (PRD v5.7.2): resets `accountCreatedBlock` to recover base rate ONLY when
@@ -747,48 +763,16 @@ contract MainPlanetPool is Ownable {
             revert FleetNotEligibleToMine(s.fleetId, info.state);
         }
 
-        _syncPool();
-        uint256 boundPart;
-        uint256 tradablePart;
-        (boundPart, tradablePart) = _consumeClaimAccrual(player, inNewbie);
-        reward = boundPart + tradablePart;
-        s.lastClaimAt = uint64(block.timestamp);
-        if (reward > 0) {
-            poolReserve -= reward;
-            if (triSplitBoundEnabled) {
-                bool truncated;
-                (fuelBound, siliconBound, crystalBound, truncated) =
-                    _creditTriSplit(player, s.fleetId, reward, tradablePart);
-                if (truncated) {
-                    uint256 creditedSum = fuelBound + (siliconBound + crystalBound) * 1e18;
-                    accountTotalClaimed[player] += creditedSum < reward ? creditedSum : reward;
-                } else {
-                    accountTotalClaimed[player] += reward;
-                }
-                emit MainPoolTriSplitClaimed(
-                    player, s.fleetId, fuelBound, siliconBound, crystalBound, poolReserve, truncated
-                );
-            } else {
-                accountTotalClaimed[player] += reward;
-                fuelBound = reward;
-                uint256 effBound = (boundOutputEnabled && !tradableOutputEnabled) ? reward : boundPart;
-                uint256 effTrad = reward - effBound;
-                if (effBound > 0) {
-                    if (address(cargoLedger) == address(0)) revert CargoLedgerNotConfigured();
-                    CargoLedger(address(cargoLedger)).creditBound(player, 0, effBound);
-                }
-                if (effTrad > 0) {
-                    fuel.mint(player, effTrad);
-                }
-            }
-        }
+        (reward, fuelBound, siliconBound, crystalBound) = _settleAndCreditDirect(player, s.fleetId, inNewbie);
 
         if (!isInNewbieOrbit(player) && planetDocking != address(0)) {
             IPlanetDockingBerthReleaseMPP(planetDocking).detachGraduatedVirtualBerth(s.fleetId);
         }
 
         fleetState.touchAction(s.fleetId);
-        emit MainPoolRewardClaimed(player, s.fleetId, reward, poolReserve);
+        if (reward == 0) {
+            emit MainPoolRewardClaimed(player, s.fleetId, 0, poolReserve);
+        }
     }
 
     function _creditTriSplit(address player, uint256 fleetId, uint256 reward, uint256 tradablePart)

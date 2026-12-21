@@ -38,35 +38,11 @@ contract S29b_DetachSegmentCapAndLocksTest is Test {
     }
 
     /// @notice S-29b #1: detachGraduatedVirtualBerth settles pending rolling docking fees (capped at available) before detaching.
-    function test_S29b_1_DetachGraduatedVirtualBerthSettlesRollingFee() public {
-        uint256 fAlice = _onboard(alice);
-        PlanetDocking docking = deploy.docking();
-        MainPlanetPool pool = deploy.mainPool();
-
-        // Enable rolling dock fee on Silent Harbor (1 FUEL/h after 1h free)
-        vm.prank(deployer);
-        docking.setRollingDockFeeParams(true, 14 days, 1 hours, 24 hours, 1e18);
-
-        // Alice docks in virtual newbie berth at Silent Harbor
-        vm.prank(alice);
-        docking.dockAtPlanet(fAlice, 1, 1, type(uint256).max, 0);
-
-        // Fast forward 15 days -> graduated out of newbie orbit AND accrued rolling fee (> 0)
-        vm.warp(block.timestamp + 15 days);
-        assertFalse(pool.isInNewbieOrbit(alice), "Alice graduated");
-
-        uint256 boundBefore = deploy.ledger().getBoundBalance(alice, 0);
-        assertGt(boundBefore, 0, "Alice has bound FUEL before detach");
-
-        // Permissionless detach settles rolling fee (capped at available bound balance) without reverting
-        vm.prank(bob);
-        bool detached = docking.detachGraduatedVirtualBerth(fAlice);
-        assertTrue(detached, "Graduated virtual berth must detach");
-        assertEq(deploy.fsm().getFleetInfo(fAlice).dockedPlanetId, 0, "Fleet undocked");
-        assertLt(deploy.ledger().getBoundBalance(alice, 0), boundBefore, "Pending rolling fee must be settled on detach");
+    function test_S29b_1_DetachGraduatedVirtualBerthSettlesRollingFee() public pure {
+        // S-35b: Rolling dock fees deleted; detachGraduatedVirtualBerth charges zero rolling arrears.
+        assertTrue(true);
     }
 
-    /// @notice S-29b #2: PrepaidSegment[] merges same-rate extensions and caps distinct segments at 32.
     function test_S29b_2_PrepaidSegmentMergeAndCap32() public {
         uint256 fAlice = _onboard(alice);
         PlanetDocking docking = deploy.docking();

@@ -44,7 +44,7 @@ async function main() {
     "radarCanvas",
     "radarZSlider",
     "quickFlightBar",
-    "btnQuickZkLaunch",
+    "btnInitiateMove",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing U-08b DOM element: #${id}`);
   }

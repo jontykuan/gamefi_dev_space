@@ -272,7 +272,7 @@ contract S22_SpatialAndEconomicFixesTest is Test {
         uint256 boundAfterDay15 = ledger.getBoundBalance(alice, 0);
 
         assertEq(tradableAfterDay15, tradableBefore, "Cross-newbie-orbit delayed claim must grant 0 tradable FUEL");
-        assertEq(boundAfterDay15, claimedFuel, "Cross-newbie-orbit delayed claim credits 100% bound FUEL after S-29b detach rolling fee settlement");
+        assertEq(boundAfterDay15, boundBefore + claimedFuel, "Cross-newbie-orbit delayed claim credits 100% bound FUEL with zero rolling fee deduction");
 
         // S-28b: graduation detaches virtual berth; re-dock into a physical berth for post-graduation tradable claim
         assertEq(fsm.getFleetInfo(fAlice).dockedPlanetId, 0, "Virtual berth detached on graduation");

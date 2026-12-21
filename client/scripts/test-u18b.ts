@@ -1,7 +1,7 @@
 import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) (globalThis as any).crypto = webcrypto;
 import assert from "node:assert/strict";
-import { EncryptedIndexedDbWal } from "../src/u01/pending-wal.ts";
+import { EncryptedIndexedDbWal, buildScopedWalRecordKey } from "../src/u01/pending-wal.ts";
 
 // Minimal in-memory IndexedDB mock supporting EncryptedIndexedDbWal operations
 function installMockIndexedDb(options: { failNextPut?: boolean } = {}) {
@@ -101,7 +101,7 @@ async function seedLegacyV3Record(
     salt: "0x1234",
     targetCoordHash: "0xabcd",
   });
-  const aadV3 = (wal as any).buildAadV3(account, chainId, id, "1", "move");
+  const aadV3 = new TextEncoder().encode(JSON.stringify(["aether:wal:v3", account.toLowerCase(), chainId, id, "1", "move"]));
   const cipherBuf = await globalThis.crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: aadV3 },
     key,
@@ -125,7 +125,7 @@ async function seedLegacyV3Record(
 }
 
 async function main() {
-  const { storeMap, setFailNextPut } = installMockIndexedDb();
+  const { storeMap } = installMockIndexedDb();
   const account = "0x1111111111111111111111111111111111111111";
   const chainId = 31337;
 
@@ -134,41 +134,39 @@ async function main() {
   const cryptoKey = await globalThis.crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
   wal.setSessionKey(account, cryptoKey, chainId);
 
-  // 1. Seed legacy v3 record and verify in-place upgrade to v4 on reloadFromIdb()
+  // 1. Seed legacy v3 record and verify U-19b permanently rejects v3 without auto-upgrade
   const recId = "wal-v3-legacy-1";
   await seedLegacyV3Record(wal, storeMap, account, chainId, recId);
   assert.equal(storeMap.get(recId).aadVersion, 3, "pre-seeded record must start as aadVersion 3");
 
-  const loaded = await wal.reloadFromIdb();
-  assert.equal(loaded.length, 1, "v3 record should decrypt and load");
-  assert.equal(loaded[0].id, recId);
-  assert.equal(loaded[0].toX, "10");
-
-  const upgradedRec = storeMap.get(recId);
-  assert.equal(upgradedRec.aadVersion, 4, "v3 record must be upgraded in-place to aadVersion 4 in IDB");
-
-  // 2. Verify metadata tampering on upgraded v4 record fails AES-GCM decryption
-  upgradedRec.status = "confirmed"; // tamper metadata
-  storeMap.set(recId, upgradedRec);
-  const afterTamper = await wal.reloadFromIdb();
-  assert.equal(afterTamper.length, 0, "tampered v4 metadata must fail AES-GCM decryption and be rejected");
-
-  // 3. Verify failed v3->v4 upgrade isolates record and throws explicit error
-  storeMap.clear();
-  const failId = "wal-v3-fail-upgrade";
-  await seedLegacyV3Record(wal, storeMap, account, chainId, failId);
-  setFailNextPut(true);
-  let threw = false;
+  let v3Rejected = false;
   try {
     await wal.reloadFromIdb();
   } catch (err: any) {
-    threw = true;
-    assert.match(String(err.message), /v3→v4 升級失敗/);
+    v3Rejected = /aadVersion=3|清除本機快取/.test(String(err?.message || err));
   }
-  assert.equal(threw, true, "v3->v4 upgrade failure must throw explicit error");
-  assert.equal(wal.getAll().length, 0, "failed v3 record must be isolated and not loaded into memory");
+  assert.equal(v3Rejected, true, "legacy v3 record must be rejected instead of auto-upgraded");
+  assert.equal(wal.getAll().length, 0, "rejected v3 record must remain isolated out of memory");
 
-  console.log("[U-18b WAL] ALL 3 v3->v4 upgrade & tamper-isolation tests PASSED");
+  // 2. Verify v4 record writes under scoped key & metadata tampering fails AES-GCM decryption
+  storeMap.clear();
+  const added = await wal.appendAsync({
+    fleetId: "1",
+    action: "move",
+    fromX: "0", fromY: "0", fromZ: "0",
+    toX: "10", toY: "20", toZ: "30",
+    salt: "0x1234",
+    targetCoordHash: "0xabcd",
+  });
+  const scopedKey = buildScopedWalRecordKey(chainId, account, added.id);
+  const v4Rec = storeMap.get(scopedKey);
+  assert.equal(v4Rec.aadVersion, 4, "new WAL record must use aadVersion 4");
+  v4Rec.status = "confirmed"; // tamper metadata
+  storeMap.set(scopedKey, v4Rec);
+  const afterTamper = await wal.reloadFromIdb();
+  assert.equal(afterTamper.length, 0, "tampered v4 metadata must fail AES-GCM decryption and be rejected");
+
+  console.log("[U-18b WAL] ALL v4 AAD tamper & legacy v3 isolation tests PASSED");
   process.exit(0);
 }
 
