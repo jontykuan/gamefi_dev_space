@@ -312,6 +312,12 @@ export async function verifyReleaseGate(options = {}) {
   if (!net || typeof net !== "object") {
     throw new Error(`[${stage}] Release gate blocked: missing network entry for chainId ${targetChainId} in deployments.json`);
   }
+  // U-24d: Strictly enforce numeric net.chainId === targetChainId BEFORE any RPC call
+  if (typeof net.chainId !== "number" || !Number.isInteger(net.chainId) || net.chainId !== targetChainId) {
+    throw new Error(
+      `[${stage}] Release gate blocked: network "${targetChainId}" requires numeric net.chainId === ${targetChainId} (got ${typeof net.chainId}: ${JSON.stringify(net.chainId)}).`
+    );
+  }
 
   const contracts = net.contracts || {};
   const missingOrInvalid = [];

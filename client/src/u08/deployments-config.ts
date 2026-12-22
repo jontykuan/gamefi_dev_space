@@ -114,17 +114,40 @@ export const TACTICAL_HINTS_ZH = {
  * - Positive integer chainId (matching expectedChainId if provided)
  * - Every required contract address is a valid 40-hex EVM address and NOT the zero address.
  */
+export interface DeploymentValidationOptions {
+  manifestKey?: string | number | null;
+  defaultChainId?: number | string | null;
+  isProductionBundle?: boolean;
+}
+
 export function validateDeploymentConfig(
   dep: NetworkDeployment | null | undefined,
-  expectedChainId?: number | null
+  expectedChainId?: number | null,
+  options?: DeploymentValidationOptions
 ): { ok: true } | { ok: false; errors: string[] } {
   const errors: string[] = [];
+  const manifestKeyRaw = options?.manifestKey;
+  const manifestKeyStr =
+    manifestKeyRaw !== undefined && manifestKeyRaw !== null ? String(manifestKeyRaw).trim() : "";
+  const manifestKeyNum = manifestKeyStr !== "" ? Number(manifestKeyStr) : null;
+  const defaultCidNum =
+    options?.defaultChainId !== undefined && options?.defaultChainId !== null
+      ? Number(options.defaultChainId)
+      : null;
+  const isProdBundle = options?.isProductionBundle === true;
+
+  if (isProdBundle && defaultCidNum !== null && defaultCidNum !== 84532) {
+    errors.push(`PRODUCTION bundle 禁止將 defaultChainId 竄改為 ${String(options?.defaultChainId)}（必須為 84532）`);
+  }
   if (!dep || typeof dep !== "object") {
-    return { ok: false, errors: ["deployments.json 缺少有效的網路部署設定。"] };
+    return { ok: false, errors: errors.length > 0 ? errors : ["deployments.json 缺少有效的網路部署設定。"] };
   }
   const cid = Number(dep.chainId);
-  if (!Number.isInteger(cid) || cid <= 0) {
-    errors.push(`無效的目標鏈編號 (chainId=${String(dep.chainId)})`);
+  if (typeof dep.chainId !== "number" || !Number.isInteger(cid) || cid <= 0) {
+    errors.push(`無效的目標鏈編號 (chainId=${String(dep.chainId)}，必須為正整數 number)`);
+  }
+  if (manifestKeyNum !== null && Number.isInteger(manifestKeyNum) && manifestKeyNum > 0 && cid !== manifestKeyNum) {
+    errors.push(`manifest key (${manifestKeyStr}) 與 net.chainId (${String(dep.chainId)}) 不符`);
   }
   if (expectedChainId != null && Number(expectedChainId) > 0 && cid !== Number(expectedChainId)) {
     errors.push(`網路 chainId 不符：預期 ${expectedChainId}，設定檔為 ${cid}`);
@@ -178,9 +201,15 @@ export function validateDeploymentConfig(
       errors.push(`無效的部署起始區塊 fromBlock=${String(dep.fromBlock)}（必須為正整數）`);
     }
   }
-  // U-24b / U-24c: Decide 84532 anchor enforcement by ACTUAL connected/target chainId, NEVER trusting manifest-declared chainId alone
+  // U-24b / U-24c / U-24d: Decide 84532 anchor enforcement without relying on wallet connection:
+  // enforce when expectedChainId, manifestKey, defaultChainId (in production), or net.chainId is 84532.
   const expectedCidNum = expectedChainId !== undefined && expectedChainId !== null ? Number(expectedChainId) : null;
-  if (expectedCidNum === 84532 || cid === 84532) {
+  const shouldEnforce84532 =
+    expectedCidNum === 84532 ||
+    cid === 84532 ||
+    manifestKeyNum === 84532 ||
+    (isProdBundle && defaultCidNum !== null && defaultCidNum !== 84532);
+  if (shouldEnforce84532) {
     if (cid !== 84532) {
       errors.push(`實際目標鏈為 Base Sepolia (84532)，但設定檔 chainId 為 ${String(cid)}（禁止降級竄改繞過錨點校驗）`);
     }

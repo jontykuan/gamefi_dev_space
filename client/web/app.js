@@ -347,7 +347,7 @@ function resetAccountSession(nextAccount = null) {
     "ex", "ey", "ez", "exploreFleetId", "fleetId", "econFleetId", "lensFleetIds",
     "recoverFleetId", "recoverNonce", "mothballFleetId", "abandonFleetId",
     "shipBuildFleetId", "dismantleFleetId", "shipListFleetId", "shipBuyTargetFleetId",
-    "orderFillId", "orderFillAmount",
+    "orderFillId", "orderFillAmount", "saltBackupJson",
   ]) {
     if (el(fieldId)) el(fieldId).value = "";
   }
@@ -823,8 +823,8 @@ function renderDeploymentsTable() {
 
 const verifiedRpcChains = new Set();
 
-function applyDeploymentsValidation(dep, expectedChainId = null) {
-  const res = validateDeploymentConfig(dep, expectedChainId);
+function applyDeploymentsValidation(dep, expectedChainId = null, validationOptions = undefined) {
+  const res = validateDeploymentConfig(dep, expectedChainId, validationOptions);
   deploymentsConfigValid = res.ok;
   deploymentsConfigErrors = res.ok ? [] : res.errors;
   if (!res.ok) {
@@ -887,10 +887,20 @@ export async function initDeploymentsConfig(preferredChainId = null) {
       }
     } catch {}
   }
+  const resolvedManifestKey =
+    resolvedPreferred != null && String(resolvedPreferred).trim() !== ""
+      ? String(resolvedPreferred).trim()
+      : String(deploymentsManifest?.defaultChainId ?? "").trim();
+  const isProductionBundle =
+    typeof globalThis !== "undefined" && globalThis.__AETHER_RELEASE_MODE__ === "PRODUCTION";
   activeDeployment = selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
   if (activeDeployment) lastValidDeployment = activeDeployment;
   const observedExpectedCid = activeChainId || preferredChainId;
-  applyDeploymentsValidation(activeDeployment, observedExpectedCid);
+  applyDeploymentsValidation(activeDeployment, observedExpectedCid, {
+    manifestKey: resolvedManifestKey || null,
+    defaultChainId: deploymentsManifest?.defaultChainId,
+    isProductionBundle,
+  });
   renderDeploymentsTable();
   renderWalLog();
   reconcilePendingTxLocksOnLoad().catch(() => {});
@@ -1851,9 +1861,12 @@ function isDefinitePreBroadcastError(err) {
     return true;
   }
   const code = err.code ?? err.cause?.code;
-  if (code === 4001 || code === "ACTION_REJECTED") return true;
+  if (code === 4001 || code === 4100 || code === 4901 || code === "ACTION_REJECTED") return true;
   const msg = String(err.message || err.shortMessage || err || "");
   if (/user rejected|user denied|rejected the request|denied transaction signature/i.test(msg)) {
+    return true;
+  }
+  if (/from\s*(?:address\s*)?mismatch|chain\s*(?:id\s*)?mismatch|account\s*mismatch|unauthorized|requested method and\/or account has not been authorized/i.test(msg)) {
     return true;
   }
   if (/execution reverted|insufficient funds|nonce too low|intrinsic gas too low|gas required exceeds allowance/i.test(msg)) {
@@ -1886,13 +1899,26 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   const expectedAccount = parentCtx?.account ? String(parentCtx.account).trim().toLowerCase() : null;
   const expectedChainId = parentCtx?.chainId != null ? Number(parentCtx.chainId) : null;
   const senderAccount = activeAccount;
+  const releasePreBroadcastLock = () => {
+    if (parentCtx?.actionKey) {
+      clearTxLock(
+        parentCtx.actionKey,
+        "failed",
+        parentCtx.account || senderAccount,
+        expectedChainId || targetChainId,
+        parentCtx.ownerToken || null
+      );
+    }
+  };
   if (expectedChainId && Number(targetChainId) !== expectedChainId) {
+    releasePreBroadcastLock();
     const chainSwErr = new Error(`偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${targetChainId}），已中止廣播以防誤送至錯誤網路。`);
     chainSwErr.isChainSwitched = true;
     chainSwErr.isDefinitePreBroadcast = true;
     throw chainSwErr;
   }
   if (expectedAccount && String(senderAccount).trim().toLowerCase() !== expectedAccount) {
+    releasePreBroadcastLock();
     const accSwErr = new Error(`偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
     accSwErr.isAccountSwitched = true;
     accSwErr.isDefinitePreBroadcast = true;
@@ -1914,22 +1940,57 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
       ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00")
       : gasLimit;
 
-  // Re-check account/chain synchronously right before invoking wallet/RPC eth_sendTransaction (U-24c)
+  // U-24d: Query live wallet eth_accounts & eth_chainId right before eth_sendTransaction
+  // (catches unhandled account/chain switches even when global activeAccount/activeChainId are stale)
+  if (window.ethereum?.request && (expectedAccount || expectedChainId)) {
+    let liveAccs;
+    let liveChainHex;
+    try {
+      [liveAccs, liveChainHex] = await Promise.all([
+        window.ethereum.request({ method: "eth_accounts" }),
+        window.ethereum.request({ method: "eth_chainId" }),
+      ]);
+    } catch (preQueryErr) {
+      releasePreBroadcastLock();
+      const errMsg = preQueryErr instanceof Error ? preQueryErr.message : String(preQueryErr);
+      const wrapErr = new Error(`廣播前即時核對錢包狀態失敗（確定尚未送出交易）：${errMsg}`);
+      wrapErr.isDefinitePreBroadcast = true;
+      wrapErr.cause = preQueryErr;
+      throw wrapErr;
+    }
+    const liveWalletChain =
+      typeof liveChainHex === "string" && liveChainHex.startsWith("0x")
+        ? parseInt(liveChainHex, 16)
+        : Number(liveChainHex);
+    const liveWalletAcc = Array.isArray(liveAccs) && liveAccs[0] ? String(liveAccs[0]).trim().toLowerCase() : "";
+    if (expectedChainId && (!Number.isFinite(liveWalletChain) || liveWalletChain !== expectedChainId)) {
+      releasePreBroadcastLock();
+      const chainSwErr = new Error(`廣播前即時核對偵測到錢包網路已切換（預期鏈 ${expectedChainId}，目前 ${String(liveChainHex)}），已中止廣播並釋放鎖定。`);
+      chainSwErr.isChainSwitched = true;
+      chainSwErr.isDefinitePreBroadcast = true;
+      throw chainSwErr;
+    }
+    if (expectedAccount && liveWalletAcc !== expectedAccount) {
+      releasePreBroadcastLock();
+      const accSwErr = new Error(`廣播前即時核對偵測到錢包帳號已切換或中斷（確定未送出），已立即中止並釋放鎖定。`);
+      accSwErr.isAccountSwitched = true;
+      accSwErr.isDefinitePreBroadcast = true;
+      throw accSwErr;
+    }
+  }
+
+  // Re-check global account/chain synchronously right before invoking wallet/RPC eth_sendTransaction (U-24c / U-24d)
   const liveAccCheck = String(activeAccount || "").trim().toLowerCase();
   const liveChainCheck = Number(activeChainId || targetChainId);
   if (expectedChainId && liveChainCheck !== expectedChainId) {
-    if (parentCtx?.actionKey) {
-      clearTxLock(parentCtx.actionKey, "failed", parentCtx.account || senderAccount, expectedChainId, parentCtx.ownerToken || null);
-    }
+    releasePreBroadcastLock();
     const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播並釋放鎖定。`);
     chainSwErr.isChainSwitched = true;
     chainSwErr.isDefinitePreBroadcast = true;
     throw chainSwErr;
   }
   if (expectedAccount && liveAccCheck !== expectedAccount) {
-    if (parentCtx?.actionKey) {
-      clearTxLock(parentCtx.actionKey, "failed", parentCtx.account || senderAccount, expectedChainId || targetChainId, parentCtx.ownerToken || null);
-    }
+    releasePreBroadcastLock();
     const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作並釋放鎖定。`);
     accSwErr.isAccountSwitched = true;
     accSwErr.isDefinitePreBroadcast = true;
@@ -1979,6 +2040,16 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
       });
       startTxLockPoller();
       playerLog("connLog", "交易廣播結果未知（RPC 逾時或連線中斷），已維持交易鎖定（fail-closed）防止重複送出；請待確認後使用手動對帳解鎖。");
+    } else {
+      releasePreBroadcastLock();
+      const errCode = sendErr?.code ?? sendErr?.cause?.code;
+      const errMsg = String(sendErr?.message || sendErr?.shortMessage || sendErr || "");
+      if (errCode === 4100 || errCode === 4901 || /from\s*(?:address\s*)?mismatch|chain\s*(?:id\s*)?mismatch|account\s*mismatch/i.test(errMsg)) {
+        if (sendErr && typeof sendErr === "object") {
+          sendErr.isDefinitePreBroadcast = true;
+        }
+        playerLog("connLog", "偵測到帳號或網路已切換／未授權，確定未廣播交易，已立即釋放鎖定。");
+      }
     }
     throw sendErr;
   }
@@ -4811,13 +4882,39 @@ if (el("btnExportSalt")) {
 
 if (el("btnCopySalt")) {
   el("btnCopySalt").onclick = async () => {
-    if (!activeAccount || !/^0x[0-9a-fA-F]{40}$/.test(activeAccount)) {
-      el("saltVaultLog").textContent = "未連線有效錢包帳號，禁止複製或匯出任何金鑰備份。";
+    const normActive = activeAccount ? String(activeAccount).trim() : "";
+    if (
+      !normActive ||
+      !/^0x[0-9a-fA-F]{40}$/.test(normActive) ||
+      normActive.toLowerCase() === "0x0000000000000000000000000000000000000000"
+    ) {
+      el("saltVaultLog").textContent = "未連線有效錢包帳號（禁止零地址），禁止複製或匯出任何金鑰備份。";
       return;
     }
     const text = el("saltBackupJson")?.value?.trim();
     if (!text) {
       el("saltVaultLog").textContent = "尚未產生備份 JSON，請先點擊「匯出並下載備份檔」。";
+      return;
+    }
+    // U-24d: Verify backup JSON belongs strictly to activeAccount before copying
+    let parsedBackup = null;
+    try {
+      parsedBackup = JSON.parse(text);
+    } catch {
+      el("saltVaultLog").textContent = "備份 JSON 格式無效，禁止複製。";
+      return;
+    }
+    const backupAcc = parsedBackup?.account ? String(parsedBackup.account).trim() : "";
+    if (
+      !backupAcc ||
+      !/^0x[0-9a-fA-F]{40}$/.test(backupAcc) ||
+      backupAcc.toLowerCase() === "0x0000000000000000000000000000000000000000"
+    ) {
+      el("saltVaultLog").textContent = "備份內容缺少有效帳號欄位（禁止零地址或匿名備份），禁止複製。";
+      return;
+    }
+    if (backupAcc.toLowerCase() !== normActive.toLowerCase()) {
+      el("saltVaultLog").textContent = "備份內容所屬帳號與目前連線錢包不符，禁止複製其他帳號的備份。";
       return;
     }
     try {
