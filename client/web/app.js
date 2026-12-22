@@ -854,12 +854,26 @@ async function ensureRpcMatchesDeployment(dep, options = {}) {
   const signal = options?.signal;
   const res = await verifyDeploymentRpcChainId(dep, undefined, signal);
   if (!res.ok) {
+    if (signal?.aborted || res.aborted) {
+      const ab = new Error(res.error || "RPC 鏈編號驗證已中止（暫時性逾時）");
+      ab.name = "AbortError";
+      ab.isDefinitePreBroadcast = true;
+      ab.isPreBroadcastTimeout = true;
+      throw ab;
+    }
     deploymentsConfigValid = false;
     deploymentsConfigErrors = [res.error];
     throw new Error(res.error);
   }
   const codeRes = await verifyDeploymentOnChain(dep, undefined, signal);
   if (!codeRes.ok) {
+    if (signal?.aborted || codeRes.aborted) {
+      const ab = new Error(codeRes.error || "RPC 鏈上合約驗證已中止（暫時性逾時）");
+      ab.name = "AbortError";
+      ab.isDefinitePreBroadcast = true;
+      ab.isPreBroadcastTimeout = true;
+      throw ab;
+    }
     deploymentsConfigValid = false;
     deploymentsConfigErrors = [codeRes.error];
     throw new Error(codeRes.error);
@@ -870,12 +884,15 @@ async function ensureRpcMatchesDeployment(dep, options = {}) {
 
 export async function initDeploymentsConfig(preferredChainId = undefined) {
   deploymentsManifest = await loadDeploymentsManifest();
+  // U-24g: Strictly distinguish omitted (undefined) from explicit null or ""
+  const isExplicitNullPreferred = preferredChainId === null;
   const isExplicitEmptyPreferred =
     typeof preferredChainId === "string" && preferredChainId.trim() === "";
+  const isInvalidExplicitPreferred = isExplicitNullPreferred || isExplicitEmptyPreferred;
   let resolvedPreferred = preferredChainId;
   if (
-    !isExplicitEmptyPreferred &&
-    resolvedPreferred == null &&
+    !isInvalidExplicitPreferred &&
+    resolvedPreferred === undefined &&
     typeof window !== "undefined" &&
     window.ethereum?.request
   ) {
@@ -896,27 +913,31 @@ export async function initDeploymentsConfig(preferredChainId = undefined) {
     } catch {}
   }
   const rawDefaultCid = deploymentsManifest?.defaultChainId;
-  const resolvedManifestKey = isExplicitEmptyPreferred
-    ? ""
-    : resolvedPreferred != null && String(resolvedPreferred).trim() !== ""
-      ? String(resolvedPreferred).trim()
-      : rawDefaultCid === null
-        ? "null"
-        : rawDefaultCid === undefined
-          ? "undefined"
-          : String(rawDefaultCid).trim();
+  const resolvedManifestKey = isExplicitNullPreferred
+    ? "null"
+    : isExplicitEmptyPreferred
+      ? ""
+      : resolvedPreferred !== undefined && String(resolvedPreferred).trim() !== ""
+        ? String(resolvedPreferred).trim()
+        : rawDefaultCid === null
+          ? "null"
+          : rawDefaultCid === undefined
+            ? "undefined"
+            : String(rawDefaultCid).trim();
   const isProductionBundle =
     typeof globalThis !== "undefined" && globalThis.__AETHER_RELEASE_MODE__ === "PRODUCTION";
-  activeDeployment = isExplicitEmptyPreferred
+  const candidateDeployment = isInvalidExplicitPreferred
     ? null
     : selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
-  if (activeDeployment) lastValidDeployment = activeDeployment;
-  const observedExpectedCid = activeChainId || (isExplicitEmptyPreferred ? null : preferredChainId);
-  applyDeploymentsValidation(activeDeployment, observedExpectedCid, {
+  const observedExpectedCid = activeChainId || (isInvalidExplicitPreferred ? null : preferredChainId);
+  // U-24g: Atomic assignment — validate FIRST, assign activeDeployment ONLY after all checks pass
+  applyDeploymentsValidation(candidateDeployment, observedExpectedCid, {
     manifestKey: resolvedManifestKey,
     defaultChainId: deploymentsManifest?.defaultChainId,
     isProductionBundle,
   });
+  activeDeployment = candidateDeployment;
+  if (activeDeployment) lastValidDeployment = activeDeployment;
   renderDeploymentsTable();
   renderWalLog();
   reconcilePendingTxLocksOnLoad().catch(() => {});
@@ -1949,13 +1970,6 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
     }
   };
 
-  if (!deploymentsConfigValid) {
-    releasePreBroadcastLock();
-    const cfgErr = new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
-    cfgErr.isDefinitePreBroadcast = true;
-    throw cfgErr;
-  }
-
   // U-24b P0 #3: Reset per-tx flags on parentCtx at the start of every new tx in a multi-tx action
   // so a previously confirmed approve tx NEVER masks a subsequent main tx's broadcastUnknown/timedOut!
   if (parentCtx) {
@@ -1986,6 +2000,11 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   let resolvedGas;
 
   const preparePreBroadcast = async () => {
+    if (!deploymentsConfigValid) {
+      const cfgErr = new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
+      cfgErr.isDefinitePreBroadcast = true;
+      throw cfgErr;
+    }
     const reqOpts = preAbortController ? { signal: preAbortController.signal } : {};
 
     await ensureWalletChainMatchesDeployment(reqOpts);
@@ -2339,7 +2358,18 @@ async function waitForReceipt(txHash, timeoutMs = 45000, options = {}) {
 }
 
 async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAccount = activeAccount, scopeChainId = activeChainId, prevDisabledOverride = undefined) {
+  const prevDisabled = prevDisabledOverride !== undefined ? Boolean(prevDisabledOverride) : (btnEl ? btnEl.disabled : false);
+  const resolvedOwnerToken = ownerToken || `core-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const cleanupEarlyReject = () => {
+    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
+    clearTxLock(actionKey, "failed", scopeAccount, scopeChainId, resolvedOwnerToken);
+    const sameContext =
+      txLockScopeAccount(scopeAccount) === txLockScopeAccount(activeAccount) &&
+      Number(scopeChainId || 0) === Number(activeChainId || 0);
+    if (btnEl && sameContext) btnEl.disabled = prevDisabled;
+  };
   if (!activeDeployment || !deploymentsConfigValid) {
+    cleanupEarlyReject();
     const msg = `合約部署設定無效或尚未通過校驗：${deploymentsConfigErrors.join("；") || "請切換至正確網路"}`;
     debugLog("tx-blocked-invalid-deployment", { actionKey, msg });
     throw new Error(msg);
@@ -2348,11 +2378,11 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAc
   if (!liveCheck.ok) {
     deploymentsConfigValid = false;
     deploymentsConfigErrors = liveCheck.errors;
+    cleanupEarlyReject();
     const msg = `合約部署設定校驗失敗：${liveCheck.errors.join("；")}`;
     throw new Error(msg);
   }
   addInFlightAction(actionKey, scopeAccount, scopeChainId);
-  const resolvedOwnerToken = ownerToken || `core-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   // U-24 P0 #2: Strictly local ctx — never stored in any shared/global map by actionKey
   const ctx = {
     actionKey,
@@ -2384,17 +2414,17 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAc
   try {
     coreLockOk = writeTxLock(coreLockRec, { failClosed: true });
   } catch (storageErr) {
-    deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
+    cleanupEarlyReject();
     throw storageErr;
   }
   if (!coreLockOk) {
     deleteInFlightAction(actionKey, scopeAccount, scopeChainId);
+    if (btnEl) btnEl.disabled = prevDisabled;
     const msg = "偵測到較新的交易鎖定或本機儲存衝突，為防重複送出已阻擋本次操作。";
     playerLog("connLog", msg);
     throw new Error(msg);
   }
   ctx.lockVersion = coreLockRec.lockVersion;
-  const prevDisabled = prevDisabledOverride !== undefined ? Boolean(prevDisabledOverride) : (btnEl ? btnEl.disabled : false);
   if (btnEl) btnEl.disabled = true;
   let succeeded = false;
   try {

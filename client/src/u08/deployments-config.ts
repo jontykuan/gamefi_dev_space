@@ -285,11 +285,20 @@ export function selectNetworkDeployment(
 /**
  * U-13b: Verify live RPC eth_chainId matches deployment chainId.
  */
+function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err && typeof err === "object") {
+    const e = err as { name?: string; code?: string; message?: string };
+    if (e.name === "AbortError" || e.code === "ABORT_ERR") return true;
+  }
+  return false;
+}
+
 export async function verifyDeploymentRpcChainId(
   dep: NetworkDeployment,
   fetchImpl?: typeof fetch,
   signal?: AbortSignal
-): Promise<{ ok: true; rpcChainId: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; rpcChainId: number } | { ok: false; error: string; aborted?: boolean }> {
   const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetcher || !dep?.rpc) {
     return { ok: false, error: "無法連線 RPC 驗證鏈編號" };
@@ -315,6 +324,9 @@ export async function verifyDeploymentRpcChainId(
     }
     return { ok: true, rpcChainId };
   } catch (err) {
+    if (isAbortLikeError(err, signal)) {
+      return { ok: false, aborted: true, error: `RPC eth_chainId 驗證已中止（暫時性逾時）：${String(err)}` };
+    }
     return { ok: false, error: `RPC eth_chainId 驗證失敗：${String(err)}` };
   }
 }
@@ -326,7 +338,7 @@ export async function verifyDeploymentOnChain(
   dep: NetworkDeployment,
   fetchImpl?: typeof fetch,
   signal?: AbortSignal
-): Promise<{ ok: true; checkedContracts: string[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; checkedContracts: string[] } | { ok: false; error: string; aborted?: boolean }> {
   const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetcher || !dep?.rpc || !dep?.contracts) {
     return { ok: false, error: "無法連線 RPC 驗證合約位元碼" };
@@ -461,6 +473,9 @@ export async function verifyDeploymentOnChain(
     }
     return { ok: true, checkedContracts };
   } catch (err) {
+    if (isAbortLikeError(err, signal)) {
+      return { ok: false, aborted: true, error: `鏈上合約位元碼驗證已中止（暫時性逾時）：${String(err)}` };
+    }
     return { ok: false, error: `鏈上合約位元碼驗證失敗：${String(err)}` };
   }
 }
