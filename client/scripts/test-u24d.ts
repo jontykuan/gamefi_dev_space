@@ -78,7 +78,7 @@ function extractFn(src: string, startMarker: string, endMarker: string): string 
 
 async function test1_UnhandledAccountAndChainSwitchRace() {
   const appSrc = fs.readFileSync(APP_JS_PATH, "utf-8");
-  const isDefiniteSrc = extractFn(appSrc, "function isDefinitePreBroadcastError(", "\nasync function sendTx(");
+  const isDefiniteSrc = extractFn(appSrc, "const PRE_BROADCAST_QUERY_TIMEOUT_MS =", "\nasync function sendTx(");
   const sendTxSrc = extractFn(appSrc, "async function sendTx(", "\nfunction isReceiptSuccess(");
 
   const storage = makeMemoryStorage();
@@ -103,6 +103,8 @@ async function test1_UnhandledAccountAndChainSwitchRace() {
     Promise,
     RegExp,
     parseInt,
+    setTimeout,
+    clearTimeout,
     deploymentsConfigValid: true,
     deploymentsConfigErrors: [],
     activeAccount: ACC_A,

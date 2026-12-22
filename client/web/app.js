@@ -887,10 +887,15 @@ export async function initDeploymentsConfig(preferredChainId = null) {
       }
     } catch {}
   }
+  const rawDefaultCid = deploymentsManifest?.defaultChainId;
   const resolvedManifestKey =
     resolvedPreferred != null && String(resolvedPreferred).trim() !== ""
       ? String(resolvedPreferred).trim()
-      : String(deploymentsManifest?.defaultChainId ?? "").trim();
+      : rawDefaultCid === null
+        ? "null"
+        : rawDefaultCid === undefined
+          ? "undefined"
+          : String(rawDefaultCid).trim();
   const isProductionBundle =
     typeof globalThis !== "undefined" && globalThis.__AETHER_RELEASE_MODE__ === "PRODUCTION";
   activeDeployment = selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
@@ -1855,6 +1860,34 @@ async function estimateGasWithBuffer(from, to, data, fallbackGasHex = "0x186a00"
   return fallbackGasHex;
 }
 
+const PRE_BROADCAST_QUERY_TIMEOUT_MS = 12_000;
+
+function resolvePreBroadcastTimeoutMs(parentCtx = null) {
+  const ctxMs = parentCtx?.preBroadcastTimeoutMs;
+  if (typeof ctxMs === "number" && Number.isFinite(ctxMs) && ctxMs > 0) return ctxMs;
+  const globalMs = typeof globalThis !== "undefined" ? globalThis.__PRE_BROADCAST_QUERY_TIMEOUT_MS__ : undefined;
+  if (typeof globalMs === "number" && Number.isFinite(globalMs) && globalMs > 0) return globalMs;
+  return PRE_BROADCAST_QUERY_TIMEOUT_MS;
+}
+
+function withPreBroadcastTimeout(promise, label, timeoutMs) {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      const tErr = new Error(`廣播前查詢（${label}）逾時（${timeoutMs}ms），確定尚未送出交易，已釋放鎖定，請重試。`);
+      tErr.isDefinitePreBroadcast = true;
+      tErr.isPreBroadcastTimeout = true;
+      reject(tErr);
+    }, timeoutMs);
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => {
+      if (timerId !== null) clearTimeout(timerId);
+    }),
+    timeoutPromise,
+  ]);
+}
+
 function isDefinitePreBroadcastError(err) {
   if (!err) return false;
   if (err.isDefinitePreBroadcast === true || err.isAccountSwitched === true || err.isChainSwitched === true) {
@@ -1901,13 +1934,21 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
   const senderAccount = activeAccount;
   const releasePreBroadcastLock = () => {
     if (parentCtx?.actionKey) {
+      const lockAcc = parentCtx.account || senderAccount;
+      const lockCid = expectedChainId || targetChainId;
       clearTxLock(
         parentCtx.actionKey,
         "failed",
-        parentCtx.account || senderAccount,
-        expectedChainId || targetChainId,
+        lockAcc,
+        lockCid,
         parentCtx.ownerToken || null
       );
+      if (typeof deleteInFlightAction === "function") {
+        deleteInFlightAction(parentCtx.actionKey, lockAcc, lockCid);
+      }
+    }
+    if (parentCtx?.btnEl) {
+      parentCtx.btnEl.disabled = Boolean(parentCtx.prevDisabled);
     }
   };
   if (expectedChainId && Number(targetChainId) !== expectedChainId) {
@@ -1934,27 +1975,70 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
     parentCtx.txHash = null;
   }
 
-  const nonceBeforeSend = await fetchAccountNonce(senderAccount);
-  const resolvedGas =
-    !gasLimit || gasLimit === "auto"
-      ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00")
-      : gasLimit;
+  // U-24e: Unified timeout for ALL pre-broadcast queries (nonce, gas, eth_accounts, eth_chainId).
+  // Strictly NEVER applied to eth_sendTransaction itself!
+  const preTimeoutMs = resolvePreBroadcastTimeoutMs(parentCtx);
+  let nonceBeforeSend;
+  try {
+    nonceBeforeSend = await withPreBroadcastTimeout(
+      fetchAccountNonce(senderAccount),
+      "nonce",
+      preTimeoutMs
+    );
+  } catch (nonceErr) {
+    releasePreBroadcastLock();
+    const errMsg = nonceErr instanceof Error ? nonceErr.message : String(nonceErr);
+    playerLog("connLog", `廣播前查詢 nonce 失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
+    const wrapErr = new Error(`廣播前查詢 nonce 失敗或逾時（確定尚未送出交易），請重試：${errMsg}`);
+    wrapErr.isDefinitePreBroadcast = true;
+    if (nonceErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
+    wrapErr.cause = nonceErr;
+    throw wrapErr;
+  }
 
-  // U-24d: Query live wallet eth_accounts & eth_chainId right before eth_sendTransaction
+  let resolvedGas;
+  if (!gasLimit || gasLimit === "auto") {
+    try {
+      resolvedGas = await withPreBroadcastTimeout(
+        estimateGasWithBuffer(senderAccount, to, data, "0x186a00"),
+        "gas 估算",
+        preTimeoutMs
+      );
+    } catch (gasErr) {
+      releasePreBroadcastLock();
+      const errMsg = gasErr instanceof Error ? gasErr.message : String(gasErr);
+      playerLog("connLog", `廣播前 gas 估算失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
+      const wrapErr = new Error(`廣播前 gas 估算失敗或逾時（確定尚未送出交易），請重試：${errMsg}`);
+      wrapErr.isDefinitePreBroadcast = true;
+      if (gasErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
+      wrapErr.cause = gasErr;
+      throw wrapErr;
+    }
+  } else {
+    resolvedGas = gasLimit;
+  }
+
+  // U-24d / U-24e: Query live wallet eth_accounts & eth_chainId right before eth_sendTransaction
   // (catches unhandled account/chain switches even when global activeAccount/activeChainId are stale)
   if (window.ethereum?.request && (expectedAccount || expectedChainId)) {
     let liveAccs;
     let liveChainHex;
     try {
-      [liveAccs, liveChainHex] = await Promise.all([
-        window.ethereum.request({ method: "eth_accounts" }),
-        window.ethereum.request({ method: "eth_chainId" }),
-      ]);
+      [liveAccs, liveChainHex] = await withPreBroadcastTimeout(
+        Promise.all([
+          window.ethereum.request({ method: "eth_accounts" }),
+          window.ethereum.request({ method: "eth_chainId" }),
+        ]),
+        "eth_accounts / eth_chainId",
+        preTimeoutMs
+      );
     } catch (preQueryErr) {
       releasePreBroadcastLock();
       const errMsg = preQueryErr instanceof Error ? preQueryErr.message : String(preQueryErr);
+      playerLog("connLog", `廣播前即時核對錢包狀態失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
       const wrapErr = new Error(`廣播前即時核對錢包狀態失敗（確定尚未送出交易）：${errMsg}`);
       wrapErr.isDefinitePreBroadcast = true;
+      if (preQueryErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
       wrapErr.cause = preQueryErr;
       throw wrapErr;
     }

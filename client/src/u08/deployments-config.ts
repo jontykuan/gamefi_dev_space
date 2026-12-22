@@ -136,8 +136,20 @@ export function validateDeploymentConfig(
       : null;
   const isProdBundle = options?.isProductionBundle === true;
 
-  if (isProdBundle && defaultCidNum !== null && defaultCidNum !== 84532) {
-    errors.push(`PRODUCTION bundle 禁止將 defaultChainId 竄改為 ${String(options?.defaultChainId)}（必須為 84532）`);
+  // U-24e: PRODUCTION mode strict whitelist — blocks null, undefined, missing, string "84532", and non-84532 values
+  if (isProdBundle) {
+    const rawDefault = options?.defaultChainId;
+    if (typeof rawDefault !== "number" || !Number.isInteger(rawDefault) || rawDefault !== 84532) {
+      errors.push(
+        `PRODUCTION bundle defaultChainId 必須嚴格為數值 84532（目前為 ${typeof rawDefault}: ${String(rawDefault)}）`
+      );
+    }
+    const rawKey = options?.manifestKey;
+    if (typeof rawKey !== "string" || rawKey.trim() !== "84532") {
+      errors.push(
+        `PRODUCTION bundle manifestKey 必須嚴格為 "84532"（目前為 ${typeof rawKey}: ${String(rawKey)}）`
+      );
+    }
   }
   if (!dep || typeof dep !== "object") {
     return { ok: false, errors: errors.length > 0 ? errors : ["deployments.json 缺少有效的網路部署設定。"] };
@@ -205,10 +217,10 @@ export function validateDeploymentConfig(
   // enforce when expectedChainId, manifestKey, defaultChainId (in production), or net.chainId is 84532.
   const expectedCidNum = expectedChainId !== undefined && expectedChainId !== null ? Number(expectedChainId) : null;
   const shouldEnforce84532 =
+    isProdBundle ||
     expectedCidNum === 84532 ||
     cid === 84532 ||
-    manifestKeyNum === 84532 ||
-    (isProdBundle && defaultCidNum !== null && defaultCidNum !== 84532);
+    manifestKeyNum === 84532;
   if (shouldEnforce84532) {
     if (cid !== 84532) {
       errors.push(`實際目標鏈為 Base Sepolia (84532)，但設定檔 chainId 為 ${String(cid)}（禁止降級竄改繞過錨點校驗）`);
