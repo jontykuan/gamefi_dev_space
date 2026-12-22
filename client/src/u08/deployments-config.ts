@@ -287,7 +287,8 @@ export function selectNetworkDeployment(
  */
 export async function verifyDeploymentRpcChainId(
   dep: NetworkDeployment,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  signal?: AbortSignal
 ): Promise<{ ok: true; rpcChainId: number } | { ok: false; error: string }> {
   const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetcher || !dep?.rpc) {
@@ -298,6 +299,7 @@ export async function verifyDeploymentRpcChainId(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) return { ok: false, error: `RPC HTTP ${res.status}` };
     const json = (await res.json()) as { result?: string; error?: { message?: string } };
@@ -322,7 +324,8 @@ export async function verifyDeploymentRpcChainId(
  */
 export async function verifyDeploymentOnChain(
   dep: NetworkDeployment,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  signal?: AbortSignal
 ): Promise<{ ok: true; checkedContracts: string[] } | { ok: false; error: string }> {
   const fetcher = fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetcher || !dep?.rpc || !dep?.contracts) {
@@ -333,6 +336,7 @@ export async function verifyDeploymentOnChain(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
     const json = (await res.json()) as { result?: string; error?: { message?: string } };

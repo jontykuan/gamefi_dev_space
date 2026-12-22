@@ -847,17 +847,18 @@ function applyDeploymentsValidation(dep, expectedChainId = null, validationOptio
   return true;
 }
 
-async function ensureRpcMatchesDeployment(dep) {
+async function ensureRpcMatchesDeployment(dep, options = {}) {
   if (!dep) throw new Error("找不到目標網路部署設定");
   const cacheKey = `${dep.chainId}:${dep.rpc}`;
   if (verifiedRpcChains.has(cacheKey)) return true;
-  const res = await verifyDeploymentRpcChainId(dep);
+  const signal = options?.signal;
+  const res = await verifyDeploymentRpcChainId(dep, undefined, signal);
   if (!res.ok) {
     deploymentsConfigValid = false;
     deploymentsConfigErrors = [res.error];
     throw new Error(res.error);
   }
-  const codeRes = await verifyDeploymentOnChain(dep);
+  const codeRes = await verifyDeploymentOnChain(dep, undefined, signal);
   if (!codeRes.ok) {
     deploymentsConfigValid = false;
     deploymentsConfigErrors = [codeRes.error];
@@ -867,10 +868,17 @@ async function ensureRpcMatchesDeployment(dep) {
   return true;
 }
 
-export async function initDeploymentsConfig(preferredChainId = null) {
+export async function initDeploymentsConfig(preferredChainId = undefined) {
   deploymentsManifest = await loadDeploymentsManifest();
+  const isExplicitEmptyPreferred =
+    typeof preferredChainId === "string" && preferredChainId.trim() === "";
   let resolvedPreferred = preferredChainId;
-  if (resolvedPreferred == null && typeof window !== "undefined" && window.ethereum?.request) {
+  if (
+    !isExplicitEmptyPreferred &&
+    resolvedPreferred == null &&
+    typeof window !== "undefined" &&
+    window.ethereum?.request
+  ) {
     try {
       const chainHex = await Promise.race([
         window.ethereum.request({ method: "eth_chainId" }),
@@ -888,8 +896,9 @@ export async function initDeploymentsConfig(preferredChainId = null) {
     } catch {}
   }
   const rawDefaultCid = deploymentsManifest?.defaultChainId;
-  const resolvedManifestKey =
-    resolvedPreferred != null && String(resolvedPreferred).trim() !== ""
+  const resolvedManifestKey = isExplicitEmptyPreferred
+    ? ""
+    : resolvedPreferred != null && String(resolvedPreferred).trim() !== ""
       ? String(resolvedPreferred).trim()
       : rawDefaultCid === null
         ? "null"
@@ -898,11 +907,13 @@ export async function initDeploymentsConfig(preferredChainId = null) {
           : String(rawDefaultCid).trim();
   const isProductionBundle =
     typeof globalThis !== "undefined" && globalThis.__AETHER_RELEASE_MODE__ === "PRODUCTION";
-  activeDeployment = selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
+  activeDeployment = isExplicitEmptyPreferred
+    ? null
+    : selectNetworkDeployment(deploymentsManifest, resolvedPreferred);
   if (activeDeployment) lastValidDeployment = activeDeployment;
-  const observedExpectedCid = activeChainId || preferredChainId;
+  const observedExpectedCid = activeChainId || (isExplicitEmptyPreferred ? null : preferredChainId);
   applyDeploymentsValidation(activeDeployment, observedExpectedCid, {
-    manifestKey: resolvedManifestKey || null,
+    manifestKey: resolvedManifestKey,
     defaultChainId: deploymentsManifest?.defaultChainId,
     isProductionBundle,
   });
@@ -992,12 +1003,13 @@ function toBytes32Hex(val) {
   return `0x${bn.toString(16).padStart(64, "0")}`;
 }
 
-async function rpc(method, params = []) {
+async function rpc(method, params = [], options = {}) {
   const url = getRpcUrl();
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   const json = await res.json();
   if (json.error) throw new Error(json.error.message || JSON.stringify(json.error));
@@ -1044,14 +1056,14 @@ function updateChainMismatchBanner(walletChainId) {
   }
 }
 
-async function ensureWalletChainMatchesDeployment() {
+async function ensureWalletChainMatchesDeployment(options = {}) {
   const targetChainId = Number(activeDeployment?.chainId || 0);
   if (!targetChainId) return;
   let chainHex = null;
   if (window.ethereum) {
     chainHex = await window.ethereum.request({ method: "eth_chainId" });
   } else {
-    chainHex = await rpc("eth_chainId");
+    chainHex = await rpc("eth_chainId", [], options);
   }
   const walletChainId = parseInt(chainHex, 16);
   activeChainId = walletChainId;
@@ -1066,7 +1078,7 @@ async function ensureWalletChainMatchesDeployment() {
     );
   }
   if (activeDeployment?.rpc) {
-    await ensureRpcMatchesDeployment(activeDeployment);
+    await ensureRpcMatchesDeployment(activeDeployment, options);
   }
 }
 
@@ -1694,12 +1706,12 @@ if (txLockChannel) {
   };
 }
 
-async function fetchAccountNonce(account) {
+async function fetchAccountNonce(account, options = {}) {
   if (!account) return null;
   try {
     const hex = window.ethereum
       ? await window.ethereum.request({ method: "eth_getTransactionCount", params: [account, "pending"] })
-      : await rpc("eth_getTransactionCount", [account, "pending"]);
+      : await rpc("eth_getTransactionCount", [account, "pending"], options);
     return parseInt(hex, 16);
   } catch {
     return null;
@@ -1840,11 +1852,11 @@ async function tryResolvePendingTxLock(lock) {
   return { resolved: false, outcome: "pending" };
 }
 
-async function estimateGasWithBuffer(from, to, data, fallbackGasHex = "0x186a00") {
+async function estimateGasWithBuffer(from, to, data, fallbackGasHex = "0x186a00", options = {}) {
   try {
     const rawEst = window.ethereum
       ? await window.ethereum.request({ method: "eth_estimateGas", params: [{ from, to, data }] })
-      : await rpc("eth_estimateGas", [{ from, to, data }]);
+      : await rpc("eth_estimateGas", [{ from, to, data }], options);
     if (rawEst) {
       const est = BigInt(rawEst);
       if (est > 0n) {
@@ -1909,33 +1921,18 @@ function isDefinitePreBroadcastError(err) {
 }
 
 async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
-  if (!deploymentsConfigValid) {
-    throw new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
-  }
-  await ensureWalletChainMatchesDeployment();
-  const targetChainId = requireActiveChainId();
-  const chainIdHex = `0x${targetChainId.toString(16)}`;
-  if (window.ethereum) {
-    const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
-    activeAccount = accounts[0];
-  } else if (!activeAccount) {
-    const accs = await rpc("eth_accounts");
-    activeAccount = accs[0];
-  }
-  if (!activeAccount) {
-    throw new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
-  }
   // U-24 P0 #2: Strictly local explicitTxCtx — ZERO global shared-map fallback!
   const parentCtx = explicitTxCtx || null;
-
-  // U-24b P0 #4: Bind (chainId, account) to action start; force-verify BEFORE every sendTx!
   const expectedAccount = parentCtx?.account ? String(parentCtx.account).trim().toLowerCase() : null;
   const expectedChainId = parentCtx?.chainId != null ? Number(parentCtx.chainId) : null;
-  const senderAccount = activeAccount;
+
+  let senderAccount = activeAccount || parentCtx?.account || null;
+  let targetChainId = expectedChainId || Number(activeChainId || activeDeployment?.chainId || 0);
+
   const releasePreBroadcastLock = () => {
     if (parentCtx?.actionKey) {
-      const lockAcc = parentCtx.account || senderAccount;
-      const lockCid = expectedChainId || targetChainId;
+      const lockAcc = parentCtx.account || senderAccount || activeAccount;
+      const lockCid = expectedChainId || targetChainId || activeChainId;
       clearTxLock(
         parentCtx.actionKey,
         "failed",
@@ -1951,19 +1948,12 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
       parentCtx.btnEl.disabled = Boolean(parentCtx.prevDisabled);
     }
   };
-  if (expectedChainId && Number(targetChainId) !== expectedChainId) {
+
+  if (!deploymentsConfigValid) {
     releasePreBroadcastLock();
-    const chainSwErr = new Error(`偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${targetChainId}），已中止廣播以防誤送至錯誤網路。`);
-    chainSwErr.isChainSwitched = true;
-    chainSwErr.isDefinitePreBroadcast = true;
-    throw chainSwErr;
-  }
-  if (expectedAccount && String(senderAccount).trim().toLowerCase() !== expectedAccount) {
-    releasePreBroadcastLock();
-    const accSwErr = new Error(`偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
-    accSwErr.isAccountSwitched = true;
-    accSwErr.isDefinitePreBroadcast = true;
-    throw accSwErr;
+    const cfgErr = new Error(`合約部署設定尚未通過校驗：${deploymentsConfigErrors.join("；")}`);
+    cfgErr.isDefinitePreBroadcast = true;
+    throw cfgErr;
   }
 
   // U-24b P0 #3: Reset per-tx flags on parentCtx at the start of every new tx in a multi-tx action
@@ -1975,110 +1965,150 @@ async function sendTx(to, data, gasLimit = "0x186a00", explicitTxCtx = null) {
     parentCtx.txHash = null;
   }
 
-  // U-24e: Unified timeout for ALL pre-broadcast queries (nonce, gas, eth_accounts, eth_chainId).
-  // Strictly NEVER applied to eth_sendTransaction itself!
+  // U-24f: Single unified pre-broadcast timeout + AbortController + preBroadcastAborted gate
+  // Covers ALL async steps BEFORE eth_sendTransaction (early eth_chainId, ensureWalletChainMatchesDeployment,
+  // ensureRpcMatchesDeployment fetch, eth_requestAccounts, eth_accounts, nonce, gas estimation).
+  // Strictly cancelled BEFORE eth_sendTransaction so slow signing NEVER auto-releases tx_lock!
   const preTimeoutMs = resolvePreBroadcastTimeoutMs(parentCtx);
+  const preAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let preBroadcastAborted = false;
+  let preTimerId = null;
+
+  const abortErr = () => {
+    const e = new Error(`廣播前準備階段逾時（${preTimeoutMs}ms），確定尚未送出交易，已釋放鎖定，請重試。`);
+    e.isDefinitePreBroadcast = true;
+    e.isPreBroadcastTimeout = true;
+    return e;
+  };
+
+  let chainIdHex;
   let nonceBeforeSend;
-  try {
-    nonceBeforeSend = await withPreBroadcastTimeout(
-      fetchAccountNonce(senderAccount),
-      "nonce",
-      preTimeoutMs
-    );
-  } catch (nonceErr) {
-    releasePreBroadcastLock();
-    const errMsg = nonceErr instanceof Error ? nonceErr.message : String(nonceErr);
-    playerLog("connLog", `廣播前查詢 nonce 失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
-    const wrapErr = new Error(`廣播前查詢 nonce 失敗或逾時（確定尚未送出交易），請重試：${errMsg}`);
-    wrapErr.isDefinitePreBroadcast = true;
-    if (nonceErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
-    wrapErr.cause = nonceErr;
-    throw wrapErr;
-  }
-
   let resolvedGas;
-  if (!gasLimit || gasLimit === "auto") {
-    try {
-      resolvedGas = await withPreBroadcastTimeout(
-        estimateGasWithBuffer(senderAccount, to, data, "0x186a00"),
-        "gas 估算",
-        preTimeoutMs
-      );
-    } catch (gasErr) {
-      releasePreBroadcastLock();
-      const errMsg = gasErr instanceof Error ? gasErr.message : String(gasErr);
-      playerLog("connLog", `廣播前 gas 估算失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
-      const wrapErr = new Error(`廣播前 gas 估算失敗或逾時（確定尚未送出交易），請重試：${errMsg}`);
-      wrapErr.isDefinitePreBroadcast = true;
-      if (gasErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
-      wrapErr.cause = gasErr;
-      throw wrapErr;
-    }
-  } else {
-    resolvedGas = gasLimit;
-  }
 
-  // U-24d / U-24e: Query live wallet eth_accounts & eth_chainId right before eth_sendTransaction
-  // (catches unhandled account/chain switches even when global activeAccount/activeChainId are stale)
-  if (window.ethereum?.request && (expectedAccount || expectedChainId)) {
-    let liveAccs;
-    let liveChainHex;
-    try {
-      [liveAccs, liveChainHex] = await withPreBroadcastTimeout(
-        Promise.all([
-          window.ethereum.request({ method: "eth_accounts" }),
-          window.ethereum.request({ method: "eth_chainId" }),
-        ]),
-        "eth_accounts / eth_chainId",
-        preTimeoutMs
-      );
-    } catch (preQueryErr) {
-      releasePreBroadcastLock();
-      const errMsg = preQueryErr instanceof Error ? preQueryErr.message : String(preQueryErr);
-      playerLog("connLog", `廣播前即時核對錢包狀態失敗／逾時（確定未送出），已釋放鎖定：${errMsg}`);
-      const wrapErr = new Error(`廣播前即時核對錢包狀態失敗（確定尚未送出交易）：${errMsg}`);
-      wrapErr.isDefinitePreBroadcast = true;
-      if (preQueryErr?.isPreBroadcastTimeout) wrapErr.isPreBroadcastTimeout = true;
-      wrapErr.cause = preQueryErr;
-      throw wrapErr;
+  const preparePreBroadcast = async () => {
+    const reqOpts = preAbortController ? { signal: preAbortController.signal } : {};
+
+    await ensureWalletChainMatchesDeployment(reqOpts);
+    if (preBroadcastAborted) throw abortErr();
+
+    targetChainId = requireActiveChainId();
+    chainIdHex = `0x${targetChainId.toString(16)}`;
+
+    if (window.ethereum) {
+      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      if (preBroadcastAborted) throw abortErr();
+      activeAccount = accounts[0];
+    } else if (!activeAccount) {
+      const accs = await rpc("eth_accounts", [], reqOpts);
+      if (preBroadcastAborted) throw abortErr();
+      activeAccount = accs[0];
     }
-    const liveWalletChain =
-      typeof liveChainHex === "string" && liveChainHex.startsWith("0x")
-        ? parseInt(liveChainHex, 16)
-        : Number(liveChainHex);
-    const liveWalletAcc = Array.isArray(liveAccs) && liveAccs[0] ? String(liveAccs[0]).trim().toLowerCase() : "";
-    if (expectedChainId && (!Number.isFinite(liveWalletChain) || liveWalletChain !== expectedChainId)) {
-      releasePreBroadcastLock();
-      const chainSwErr = new Error(`廣播前即時核對偵測到錢包網路已切換（預期鏈 ${expectedChainId}，目前 ${String(liveChainHex)}），已中止廣播並釋放鎖定。`);
+    if (!activeAccount) {
+      const noAccErr = new Error("無可用簽名帳戶（請連接錢包或使用已解鎖帳戶的本地網路）");
+      noAccErr.isDefinitePreBroadcast = true;
+      throw noAccErr;
+    }
+
+    senderAccount = activeAccount;
+    if (expectedChainId && Number(targetChainId) !== expectedChainId) {
+      const chainSwErr = new Error(`偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${targetChainId}），已中止廣播以防誤送至錯誤網路。`);
       chainSwErr.isChainSwitched = true;
       chainSwErr.isDefinitePreBroadcast = true;
       throw chainSwErr;
     }
-    if (expectedAccount && liveWalletAcc !== expectedAccount) {
-      releasePreBroadcastLock();
-      const accSwErr = new Error(`廣播前即時核對偵測到錢包帳號已切換或中斷（確定未送出），已立即中止並釋放鎖定。`);
+    if (expectedAccount && String(senderAccount).trim().toLowerCase() !== expectedAccount) {
+      const accSwErr = new Error(`偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作。`);
       accSwErr.isAccountSwitched = true;
       accSwErr.isDefinitePreBroadcast = true;
       throw accSwErr;
     }
+
+    nonceBeforeSend = await fetchAccountNonce(senderAccount, reqOpts);
+    if (preBroadcastAborted) throw abortErr();
+
+    resolvedGas =
+      !gasLimit || gasLimit === "auto"
+        ? await estimateGasWithBuffer(senderAccount, to, data, "0x186a00", reqOpts)
+        : gasLimit;
+    if (preBroadcastAborted) throw abortErr();
+
+    // U-24d / U-24f: Live wallet eth_accounts & eth_chainId re-check before eth_sendTransaction
+    if (window.ethereum?.request && (expectedAccount || expectedChainId)) {
+      const [liveAccs, liveChainHex] = await Promise.all([
+        window.ethereum.request({ method: "eth_accounts" }),
+        window.ethereum.request({ method: "eth_chainId" }),
+      ]);
+      if (preBroadcastAborted) throw abortErr();
+      const liveWalletChain =
+        typeof liveChainHex === "string" && liveChainHex.startsWith("0x")
+          ? parseInt(liveChainHex, 16)
+          : Number(liveChainHex);
+      const liveWalletAcc = Array.isArray(liveAccs) && liveAccs[0] ? String(liveAccs[0]).trim().toLowerCase() : "";
+      if (expectedChainId && (!Number.isFinite(liveWalletChain) || liveWalletChain !== expectedChainId)) {
+        const chainSwErr = new Error(`廣播前即時核對偵測到錢包網路已切換（預期鏈 ${expectedChainId}，目前 ${String(liveChainHex)}），已中止廣播並釋放鎖定。`);
+        chainSwErr.isChainSwitched = true;
+        chainSwErr.isDefinitePreBroadcast = true;
+        throw chainSwErr;
+      }
+      if (expectedAccount && liveWalletAcc !== expectedAccount) {
+        const accSwErr = new Error(`廣播前即時核對偵測到錢包帳號已切換或中斷（確定未送出），已立即中止並釋放鎖定。`);
+        accSwErr.isAccountSwitched = true;
+        accSwErr.isDefinitePreBroadcast = true;
+        throw accSwErr;
+      }
+    }
+
+    // Re-check global account/chain synchronously right before invoking wallet/RPC eth_sendTransaction
+    const liveAccCheck = String(activeAccount || "").trim().toLowerCase();
+    const liveChainCheck = Number(activeChainId || targetChainId);
+    if (expectedChainId && liveChainCheck !== expectedChainId) {
+      const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播並釋放鎖定。`);
+      chainSwErr.isChainSwitched = true;
+      chainSwErr.isDefinitePreBroadcast = true;
+      throw chainSwErr;
+    }
+    if (expectedAccount && liveAccCheck !== expectedAccount) {
+      const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作並釋放鎖定。`);
+      accSwErr.isAccountSwitched = true;
+      accSwErr.isDefinitePreBroadcast = true;
+      throw accSwErr;
+    }
+  };
+
+  try {
+    const preTimeoutPromise = new Promise((_, reject) => {
+      preTimerId = setTimeout(() => {
+        preBroadcastAborted = true;
+        try {
+          preAbortController?.abort();
+        } catch {}
+        reject(abortErr());
+      }, preTimeoutMs);
+    });
+    await Promise.race([preparePreBroadcast(), preTimeoutPromise]);
+  } catch (preErr) {
+    preBroadcastAborted = true;
+    try {
+      preAbortController?.abort();
+    } catch {}
+    releasePreBroadcastLock();
+    if (preErr && typeof preErr === "object") {
+      preErr.isDefinitePreBroadcast = true;
+    }
+    const errMsg = preErr instanceof Error ? preErr.message : String(preErr);
+    playerLog("connLog", `廣播前準備中止（確定未送出），已釋放鎖定：${errMsg}`);
+    throw preErr;
+  } finally {
+    if (preTimerId !== null) {
+      clearTimeout(preTimerId);
+      preTimerId = null;
+    }
   }
 
-  // Re-check global account/chain synchronously right before invoking wallet/RPC eth_sendTransaction (U-24c / U-24d)
-  const liveAccCheck = String(activeAccount || "").trim().toLowerCase();
-  const liveChainCheck = Number(activeChainId || targetChainId);
-  if (expectedChainId && liveChainCheck !== expectedChainId) {
+  // U-24f: Hard gate immediately before eth_sendTransaction — late responses can NEVER trigger broadcast
+  if (preBroadcastAborted) {
     releasePreBroadcastLock();
-    const chainSwErr = new Error(`簽名前偵測到網路已切換（預期鏈 ${expectedChainId}，目前 ${liveChainCheck}），已中止廣播並釋放鎖定。`);
-    chainSwErr.isChainSwitched = true;
-    chainSwErr.isDefinitePreBroadcast = true;
-    throw chainSwErr;
-  }
-  if (expectedAccount && liveAccCheck !== expectedAccount) {
-    releasePreBroadcastLock();
-    const accSwErr = new Error(`簽名前偵測到錢包帳號已切換，為防誤用新帳號廣播交易，已立即中止本次操作並釋放鎖定。`);
-    accSwErr.isAccountSwitched = true;
-    accSwErr.isDefinitePreBroadcast = true;
-    throw accSwErr;
+    throw abortErr();
   }
 
   let txHash;
@@ -2332,6 +2362,8 @@ async function runExecuteTxCore(actionKey, btnEl, fn, ownerToken = null, scopeAc
     nonce: null,
     account: scopeAccount,
     chainId: scopeChainId,
+    btnEl,
+    prevDisabled: prevDisabledOverride !== undefined ? Boolean(prevDisabledOverride) : (btnEl ? btnEl.disabled : false),
     timedOut: false,
     broadcastUnknown: false,
     confirmedOnChain: false,
