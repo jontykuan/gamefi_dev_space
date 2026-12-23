@@ -510,12 +510,12 @@ async function main() {
     }
   });
 
-  // 6. deployments.json hardcoded 84532 fromBlock (72481997) & 12 coreAddressAnchors enforced
+  // 6. deployments.json hardcoded 84532 fromBlock (75323117) & 12 coreAddressAnchors enforced
   await runTest("test_U24_Deployments84532FromBlockAndCoreAnchorsEnforced", async () => {
     const manifest = JSON.parse(fs.readFileSync(DEPLOYMENTS_PATH, "utf8"));
     const net84532 = manifest.networks["84532"];
-    assert.equal(net84532.fromBlock, PINNED_84532_FROM_BLOCK, "84532 fromBlock must be pinned to 72481997");
-    assert.equal(PINNED_84532_FROM_BLOCK, 72481997);
+    assert.equal(net84532.fromBlock, PINNED_84532_FROM_BLOCK, "84532 fromBlock must be pinned to 75323117");
+    assert.equal(PINNED_84532_FROM_BLOCK, 75323117);
     assert.ok(net84532.coreAddressAnchors, "84532 must define coreAddressAnchors");
     for (const [k, addr] of Object.entries(PINNED_84532_CORE_ANCHORS)) {
       assert.equal(
@@ -563,12 +563,12 @@ async function main() {
       fs.writeFileSync(fake1Path, JSON.stringify(fake1, null, 2));
       await assert.rejects(
         () => verifyReleaseGate({ deploymentsPath: fake1Path, env: {}, stage: "test-u24-fromblock" }),
-        /fromBlock.*72481997/i
+        /fromBlock.*75323117/i
       );
 
       const fake2Path = path.join(tmpDir, "bad-anchor.json");
       const fake2 = structuredClone(fake1);
-      fake2.networks["84532"].fromBlock = 72481997;
+      fake2.networks["84532"].fromBlock = 75323117;
       fake2.networks["84532"].contracts.fsm = "0x1111111111111111111111111111111111111111";
       fs.writeFileSync(fake2Path, JSON.stringify(fake2, null, 2));
       await assert.rejects(

@@ -64,21 +64,21 @@ export const REQUIRED_DEPLOYMENT_CONTRACT_KEYS: readonly (keyof DeploymentContra
   "combat",
 ] as const;
 
-export const PINNED_84532_FROM_BLOCK = 72481997;
+export const PINNED_84532_FROM_BLOCK = 75323117;
 
 export const PINNED_84532_CORE_ANCHORS: Readonly<Record<string, `0x${string}`>> = Object.freeze({
-  fsm: "0x78a70e1ca4bf68284bc616ebcf34a6a06fa8274e",
-  fuel: "0x47b1ca340c2c932e20091bd382e80989501091e2",
-  planets: "0xe0b6600f5fbb44c7f4e1ef3fbe32e88a233f9df3",
-  docking: "0x1c23a6d89f95ef3148bcda8e242cab145bf9c0e4",
-  mainPool: "0x0c8b5822b6e02cda722174f19a1439a7495a3fa6",
-  exploration: "0x8f8058cfae2fa14b16620e3d130445390c1cf1c1",
-  pioneer: "0x978e3286eb805934215a88694d80b09aded68d90",
-  radar: "0x1aa0558d85a0d734fd051e17ed0d29c6e01ac09c",
-  hasher: "0x608fc878f19cd281509339df37aa607036e4d4b8",
-  infra: "0xbc9337c815525c89ebb5b7990e7422ba17eb40f2",
-  market: "0x8fc705522756cfd4e1e72a83c770b31bc9edb497",
-  ledger: "0x416c42991d05b31e9a6dc209e91ad22b79d87ae6",
+  fsm: "0xfff5ab824d64f91584f0a64ba892a7082f3412e0",
+  fuel: "0x22143ab430362e10707d4d7a4c4b71b9407b86e7",
+  planets: "0xe9e928a3ea0ee10171042e32abfd529163d2b678",
+  docking: "0x972cc967bb65e06b5c1fcf416a4646bd412fb4e4",
+  mainPool: "0xf765e2c02872dbe3b3deb9011e5a0b58aa4d8790",
+  exploration: "0x7a3f6475a957e4f3ec524be58bcae646257b2d09",
+  pioneer: "0x678ca7f45a531380dce15e2c3d657f36f7b798c2",
+  radar: "0x6c48e9caeb43e5e30314a5a32e877851bf967a44",
+  hasher: "0xf12cb5db18ad5874b35eea3895ccbb9f47e9c4e8",
+  infra: "0xe254e54107097ba68f76b284dbf59da3fa324481",
+  market: "0x2b4d5992f492b15f034266d6732887e1f72e5a2d",
+  ledger: "0xead5ed7de289f2f7935d7b5a07311628bd00da58",
 });
 
 export interface NetworkDeployment {
