@@ -103,13 +103,13 @@ contract LastmoorV22CombatTest is Test {
     }
 
     function _mintShip(address to, uint16 shipType) internal returns (uint256) {
-        vm.prank(address(planets));
+        vm.prank(address(fleets));
         return ships.mintShip(to, shipType);
     }
 
     function _scanChallenge(address scanner, uint256 scannerFleet) internal returns (uint256 cid) {
         vm.prank(scanner);
-        uint256[] memory cids = radar.scanSector(scannerFleet, [uint32(100), uint32(100), uint32(100)], 0, 1);
+        uint256[] memory cids = radar.scanSector(scannerFleet, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
         require(cids.length > 0, "no challenge");
         return cids[0];
     }
@@ -272,7 +272,7 @@ contract LastmoorV22CombatTest is Test {
         // Bob cannot scan to initiate combat while holding disabled ship
         vm.prank(bob);
         vm.expectRevert(CombatRadar.FleetCannotScan.selector);
-        radar.scanSector(bobFleet, [uint32(100), uint32(100), uint32(100)], 0, 1);
+        radar.scanSector(bobFleet, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
 
         uint256[] memory bobBatch = new uint256[](1);
         bobBatch[0] = b1;
@@ -307,8 +307,10 @@ contract LastmoorV22CombatTest is Test {
         assertEq(ships.getShip(b1).durability, 20);
 
         // Repairing b1 above 20% unlocks Bob's fleet
-        vm.prank(address(planets));
-        ships.repairShip(b1, 500, 100);
+        vm.prank(address(nav));
+        vault.mintResource(bob, LastmoorKeys.ID_SILICON_IRON, 500e18);
+        vm.prank(bob);
+        ships.emergencyRepairShip(b1);
         assertEq(ships.disabledActiveShipCount(bob), 0);
         assertFalse(ships.hasDisabledActiveShip(bob));
     }
@@ -509,7 +511,7 @@ contract LastmoorV22CombatTest is Test {
 
             uint256 before = vault.balanceOf(scanner, LastmoorKeys.ID_FUEL);
             vm.prank(scanner);
-            radar.scanSector(fid, [uint32(10), uint32(10), uint32(10)], 0, 1);
+            radar.scanSector(fid, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
             assertEq(before - vault.balanceOf(scanner, LastmoorKeys.ID_FUEL), expected[i]);
         }
 
@@ -517,7 +519,7 @@ contract LastmoorV22CombatTest is Test {
         vm.warp(block.timestamp + 10 minutes);
         uint256 beforeReset = vault.balanceOf(alice, LastmoorKeys.ID_FUEL);
         vm.prank(alice);
-        radar.scanSector(aliceFleet, [uint32(10), uint32(10), uint32(10)], 0, 1);
+        radar.scanSector(aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
         assertEq(beforeReset - vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 10e18);
     }
 
@@ -587,7 +589,7 @@ contract LastmoorV22CombatTest is Test {
 
         // Alice initiates direct targeted challenge against Bob's address + coordinate
         vm.prank(alice);
-        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, [uint32(100), uint32(100), uint32(100)]);
+        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
         assertGt(cid1, 0);
 
         // During PRE_LOCK_WINDOW (< 2 min), spatial lock is NOT active yet -> Bob can dock to escape!
@@ -605,7 +607,7 @@ contract LastmoorV22CombatTest is Test {
         planets.undock(bobFleet);
         vm.warp(block.timestamp + 6 minutes);
         vm.prank(alice);
-        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, [uint32(100), uint32(100), uint32(100)]);
+        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
 
         // Bob fails to leave before PRE_LOCK_WINDOW ends -> caught in spatial lock!
         vm.warp(block.timestamp + 2 minutes);
@@ -646,9 +648,16 @@ contract LastmoorV22CombatTest is Test {
         vm.expectRevert(ShipRegistry.FleetNotAtShipyard.selector);
         ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
 
-        // Bob IS at pid's coordHash -> mints Assault ship successfully
+        // v2.3.1: Bob must be actively docked (not just at coordHash) to build at shipyard
         vm.prank(bob);
+        vm.expectRevert(ShipRegistry.FleetNotAtShipyard.selector);
+        ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
+
+        vm.startPrank(bob);
+        planets.dock(bobFleet, pid, 2);
         uint256 newShip = ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
+        planets.undock(bobFleet);
+        vm.stopPrank();
         assertEq(ships.ownerOf(newShip), bob);
         assertEq(ships.getShip(newShip).shipType, LastmoorKeys.SHIP_ASSAULT);
 
@@ -668,9 +677,11 @@ contract LastmoorV22CombatTest is Test {
         assertEq(ships.getShip(newShip).shield, 0);
         assertFalse(ships.hasDisabledActiveShip(bob));
 
-        // Shipyard repair restores full durability (1000) AND full shield (200)
-        vm.prank(bob);
+        // Shipyard repair requires active dock and restores full durability (1000) AND full shield (200)
+        vm.startPrank(bob);
+        planets.dock(bobFleet, pid, 2);
         ships.shipyardRepairShip(newShip, pid);
+        vm.stopPrank();
         assertEq(ships.getShip(newShip).durability, 1000);
         assertEq(ships.getShip(newShip).shield, 200);
     }

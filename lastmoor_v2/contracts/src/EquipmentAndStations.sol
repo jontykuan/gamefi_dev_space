@@ -16,20 +16,27 @@ import {
 import {IRandomnessBeacon} from "./interfaces/IRandomnessBeacon.sol";
 
 /// @title EquipmentAndStations
-/// @notice Wave 2 (E06): Ship-bound standard gear slots, Ancient Gear ERC-721 NFTs (capped <=+15%,
-///         limited primary sale, combat defeat drop), Drand two-step Derelict Station exploration,
-///         and Vanguard (401) special ship blueprint redemption.
+/// @notice Hardened v2.3.1 (K Rulings #1 & #2):
+///         - Ship-bound standard gear slots & Ancient Gear ERC-721 NFTs (capped <=+15%, NEVER lootable in combat)
+///         - `onBattleSettled` restricted strictly to COMBAT_ENGINE (condition wear only, zero gear drops)
+///         - One-time consumable Derelict Stations spawned via NavigationEngine (consumed upon explore start).
 contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations {
     struct StdGear {
         uint8 weaponLv;
         uint8 armorLv;
-        uint8 condition; // 0..100
+        uint8 condition;
     }
 
     struct AncientGear {
-        uint16 atkBps; // bonus bps (<= MAX_ANCIENT_BONUS_BPS)
-        uint16 defBps; // bonus bps (<= MAX_ANCIENT_BONUS_BPS)
+        uint16 atkBps;
+        uint16 defBps;
         uint8 tier;
+    }
+
+    struct DerelictStation {
+        bytes32 coordHash;
+        uint64 sectorId;
+        bool active;
     }
 
     struct ExploreSession {
@@ -40,9 +47,9 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
 
     IWorldCore public immutable worldCore;
 
-    uint16 public constant MAX_ANCIENT_BONUS_BPS = 1_500; // +15% max multiplicative cap
+    uint16 public constant MAX_ANCIENT_BONUS_BPS = 1_500;
     uint8 public constant MAX_STD_LEVEL = 3;
-    uint16 public constant STD_BONUS_PER_LEVEL_BPS = 200; // +2% per level
+    uint16 public constant STD_BONUS_PER_LEVEL_BPS = 200;
     uint256 public constant MAX_PRIMARY_SUPPLY = 100;
     uint256 public constant MAX_TOTAL_ANCIENT_SUPPLY = 500;
 
@@ -52,17 +59,17 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     uint256 public constant VANGUARD_CRYSTAL_COST = 200e18;
 
     uint256 public nextGearId = 1;
+    uint256 public nextStationId = 1;
     uint256 public primarySold;
     uint256 public primaryPriceWei = 0.05 ether;
     uint256 public treasuryBalance;
 
     mapping(uint256 => StdGear) public shipStdGear;
     mapping(uint256 => AncientGear) public ancientGears;
-    mapping(uint256 => uint256) public equippedToShip; // gearId => shipId
-    mapping(uint256 => uint256) public shipEquippedAncientGear; // shipId => gearId
+    mapping(uint256 => uint256) public equippedToShip;
+    mapping(uint256 => uint256) public shipEquippedAncientGear;
+    mapping(uint256 => DerelictStation) public derelictStations;
     mapping(address => ExploreSession) public exploreSessions;
-
-    bool private _inBattleDrop;
 
     error GamePaused();
     error Unauthorized();
@@ -75,6 +82,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     error SoldOut();
     error InvalidPayment();
     error ExploreStateInvalid();
+    error StationUnavailable();
     error RandomnessNotReady();
     error TransferFailed();
 
@@ -83,7 +91,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     event AncientGearMinted(uint256 indexed gearId, address indexed to, uint16 atkBps, uint16 defBps, uint8 source);
     event AncientGearEquipped(uint256 indexed gearId, uint256 indexed shipId);
     event AncientGearUnequipped(uint256 indexed gearId, uint256 indexed shipId);
-    event AncientGearDropped(uint256 indexed challengeId, uint256 indexed gearId, address indexed from, address to);
+    event DerelictStationSpawned(uint256 indexed stationId, bytes32 coordHash, uint64 sectorId);
     event StationExploreStarted(address indexed player, uint256 indexed stationId, uint64 targetRound);
     event StationExploreClaimed(address indexed player, uint256 indexed stationId, uint8 rewardType, uint256 rewardVal);
     event VanguardRedeemed(address indexed player, uint256 indexed shipId, uint256 indexed planetId);
@@ -93,17 +101,8 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
         _;
     }
 
-    modifier onlyModule() {
-        _checkModule();
-        _;
-    }
-
     function _checkNotPaused() internal view {
         if (worldCore.paused()) revert GamePaused();
-    }
-
-    function _checkModule() internal view {
-        if (!worldCore.isModule(msg.sender)) revert Unauthorized();
     }
 
     function _mod(bytes32 key) internal view returns (address) {
@@ -150,7 +149,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
         emit StdGearRepaired(shipId, 100);
     }
 
-    // ─── Ancient Gear NFTs (Limited Primary Sale + Equip + Combat Drop) ───
+    // ─── Ancient Gear NFTs (Limited Primary Sale + Equip; NEVER Lootable) ───
 
     function buyAncientGearPrimary() external payable nonReentrant whenNotPaused returns (uint256 gearId) {
         if (primarySold >= MAX_PRIMARY_SUPPLY) revert SoldOut();
@@ -208,47 +207,37 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
         }
     }
 
-    function onBattleSettled(
-        uint256 challengeId,
-        address winner,
-        address loser,
-        uint256[] calldata loserShipIds,
-        bool isTimeout
-    ) external onlyModule {
+    /// @notice Strictly COMBAT_ENGINE only; K Ruling #2: equipment & items are NEVER looted (wear only).
+    function onBattleSettled(uint256, address, address, uint256[] calldata loserShipIds, bool isTimeout) external {
+        if (msg.sender != _mod(LastmoorKeys.COMBAT_ENGINE)) revert Unauthorized();
         if (isTimeout || loserShipIds.length == 0) return;
-
-        uint256 count = 0;
-        uint256[] memory candidates = new uint256[](loserShipIds.length);
         for (uint256 i = 0; i < loserShipIds.length; ++i) {
-            uint256 sid = loserShipIds[i];
-            StdGear storage sg = shipStdGear[sid];
+            StdGear storage sg = shipStdGear[loserShipIds[i]];
             sg.condition = sg.condition > 20 ? sg.condition - 20 : 0;
-
-            uint256 gid = shipEquippedAncientGear[sid];
-            if (gid != 0 && _ownerOf(gid) == loser) candidates[count++] = gid;
-        }
-
-        if (count > 0) {
-            uint256 dropGearId = candidates[uint256(keccak256(abi.encode(challengeId, loserShipIds))) % count];
-            uint256 sid = equippedToShip[dropGearId];
-            equippedToShip[dropGearId] = 0;
-            shipEquippedAncientGear[sid] = 0;
-
-            _inBattleDrop = true;
-            _transfer(loser, winner, dropGearId);
-            _inBattleDrop = false;
-            emit AncientGearDropped(challengeId, dropGearId, loser, winner);
         }
     }
 
-    // ─── Derelict Station Exploration (Drand Two-Step) ───
+    // ─── One-Time Consumable Derelict Stations (K Ruling #1) ───
+
+    function spawnDerelictStation(bytes32 coordHash, uint64 sectorId) external returns (uint256 stationId) {
+        if (msg.sender != _mod(LastmoorKeys.NAVIGATION_ENGINE)) revert Unauthorized();
+        if (coordHash == bytes32(0)) revert StationUnavailable();
+        stationId = nextStationId++;
+        derelictStations[stationId] = DerelictStation({coordHash: coordHash, sectorId: sectorId, active: true});
+        emit DerelictStationSpawned(stationId, coordHash, sectorId);
+    }
 
     function startStationExplore(uint256 stationId) external whenNotPaused {
         if (exploreSessions[msg.sender].active) revert ExploreStateInvalid();
+        DerelictStation storage st = derelictStations[stationId];
+        if (!st.active) revert StationUnavailable();
+
         uint256 fid = _requireFleetUnlocked(msg.sender);
-        if (IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY)).getFleet(fid).status != LastmoorKeys.STATUS_ACTIVE) {
-            revert Unavailable();
-        }
+        IFleetRegistry.Fleet memory f = IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY)).getFleet(fid);
+        if (f.status != LastmoorKeys.STATUS_ACTIVE || f.coordHash != st.coordHash) revert StationUnavailable();
+
+        // Permanently consume this derelict station immediately upon explore start (K Ruling #1)
+        st.active = false;
 
         uint64 targetRound =
             IRandomnessBeacon(_mod(LastmoorKeys.DRAND_BEACON)).targetRoundAfter(EXPLORE_DRAND_DELAY);
@@ -327,7 +316,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
 
     function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
         address cur = _ownerOf(tokenId);
-        if (cur != address(0) && to != address(0) && !_inBattleDrop && equippedToShip[tokenId] != 0) {
+        if (cur != address(0) && to != address(0) && equippedToShip[tokenId] != 0) {
             revert GearEquipped();
         }
         return super._update(to, tokenId, auth);
@@ -350,8 +339,11 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     function _requireDockedShipyard(address player, uint256 planetId, uint8 minLevel) internal view {
         uint256 fid = _requireFleetUnlocked(player);
         IPlanetManager planets = IPlanetManager(_mod(LastmoorKeys.PLANET_MANAGER));
-        (uint256 dockedPlanet,, bool docked) = planets.getDockSession(fid);
-        if (!docked || dockedPlanet != planetId || planets.getPlanetBuildingLevel(planetId, LastmoorKeys.LINE_SHIPYARD) < minLevel) {
+        (uint256 dockedPlanet, uint64 paidUntil, bool docked) = planets.getDockSession(fid);
+        if (
+            !docked || dockedPlanet != planetId || worldCore.gameTime() >= paidUntil
+                || planets.getPlanetBuildingLevel(planetId, LastmoorKeys.LINE_SHIPYARD) < minLevel
+        ) {
             revert ShipyardRequired();
         }
     }

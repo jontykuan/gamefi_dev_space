@@ -108,7 +108,7 @@ contract LastmoorV2AdversarialTest is Test {
         NavigationEngine.MoveExploreIntent memory emptyIntent;
         vm.prank(alice);
         nav.initiateMove(fid, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + 3800);
         vm.prank(alice);
         nav.selfFinalize(fid);
     }
@@ -189,18 +189,22 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(keeper);
         nav.completeMove(fid);
 
+        // v2.3.1: Transfer remains blocked while pendingMove is active (prevents bricking + escrow griefing)
         vm.prank(alice);
+        vm.expectRevert(FleetRegistry.CannotTransferWhileMoving.selector);
         fleets.transferFrom(alice, bob, fid);
 
-        vm.prank(keeper);
-        vm.expectRevert(NavigationEngine.OwnershipChanged.selector);
-        nav.finalizeExplore(fid, hex"deadbeef");
-
+        // After SELF_FINALIZE_GRACE (1 hour), alice can selfFinalize, recover escrow, and transfer cleanly
         uint256 balBefore = alice.balance;
+        vm.warp(block.timestamp + 3601);
         vm.prank(alice);
-        nav.cancelStaleEscrow(fid);
-        assertEq(alice.balance - balBefore, 0.02 ether, "alice must recover 100% stale escrow");
+        nav.selfFinalize(fid);
+        assertEq(alice.balance - balBefore, 0.02 ether, "alice recovers escrow on selfFinalize");
         assertEq(address(nav).balance, 0);
+
+        vm.prank(alice);
+        fleets.transferFrom(alice, bob, fid);
+        assertEq(fleets.ownerOf(fid), bob);
     }
 
     function test_Adversarial_EmergencySelfRepairCannotEscapeActiveOrDockedOrP2P() public {
@@ -253,20 +257,16 @@ contract LastmoorV2AdversarialTest is Test {
         vm.expectRevert(FleetRegistry.NotEligibleForDerelict.selector);
         fleets.markDerelict(fid);
 
-        // After prepaid 500h expires, markDerelict succeeds and evict releases berth without resurrecting DERELICT!
+        // v2.3.1: After prepaid 500h expires, markDerelict succeeds AND immediately releases berth without resurrecting DERELICT!
         vm.warp(block.timestamp + 500 hours);
         fleets.markDerelict(fid);
         assertEq(fleets.getFleet(fid).status, LastmoorKeys.STATUS_DERELICT);
-
-        vm.prank(keeper);
-        planets.evict(fid);
-        assertEq(planets.getPlanetMarketSnapshot(pid).activeBerths, 0, "berth must be released");
-        assertEq(fleets.getFleet(fid).status, LastmoorKeys.STATUS_DERELICT, "evict must never resurrect DERELICT");
+        assertEq(planets.getPlanetMarketSnapshot(pid).activeBerths, 0, "berth must be released immediately on markDerelict");
     }
 
     function test_Adversarial_RadarSkipsDocked_AntiStacking_SpatialLock_AndMinTier() public {
         uint256 aliceFleet = _spawnAliceAndMoveToS2();
-        vm.prank(address(planets));
+        vm.prank(address(nav));
         uint256 bobFleet = fleets.mintTieredFleet(bob, H2, S2, 2);
 
         vm.prank(bob);
@@ -316,7 +316,7 @@ contract LastmoorV2AdversarialTest is Test {
 
     function test_Adversarial_RadarBoundarySectorDedup() public {
         uint64 cornerSector = 0;
-        vm.startPrank(address(planets));
+        vm.startPrank(address(nav));
         uint256 scannerF = fleets.mintTieredFleet(bob, keccak256("scan"), cornerSector, 2);
         uint256 targetF = fleets.mintTieredFleet(alice, keccak256("tgt"), cornerSector, 2);
         vm.stopPrank();

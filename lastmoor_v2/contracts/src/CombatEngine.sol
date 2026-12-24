@@ -13,9 +13,8 @@ import {
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title CombatEngine
-/// @notice Layer-2 combat engine: dual batch-stake commit-reveal, configurable FUEL deposit,
-///         permissionless timeout & resumable batched settlement (pairwise simultaneous + tail-stop focus fire,
-///         1.4x counter triangle, equipment multiplicative bonuses, Ancient Gear drop hook).
+/// @notice Hardened v2.3.1 Layer-2 combat engine: scoped radar RBAC, MIN_COMBAT_DEPOSIT_FUEL anti-griefing floor,
+///         pre-settlement cancelByEvade safety, K Ruling 2.1A 2:1 shield math, and equipment condition wear hook.
 contract CombatEngine is ICombatEngine {
     uint8 public constant PHASE_NONE = 0;
     uint8 public constant PHASE_COMMIT = 1;
@@ -29,6 +28,7 @@ contract CombatEngine is ICombatEngine {
     uint64 public constant REVEAL_WINDOW = 10 minutes;
     uint16 public constant COUNTER_BPS = 14_000;
     uint16 public constant MAX_LOOT_BPS = 5_000;
+    uint256 public constant MIN_COMBAT_DEPOSIT_FUEL = 200e18;
 
     struct Battle {
         uint256 attackerFleetId;
@@ -84,8 +84,8 @@ contract CombatEngine is ICombatEngine {
         _;
     }
 
-    modifier onlyModule() {
-        _checkModule();
+    modifier onlyRadar() {
+        _checkRadar();
         _;
     }
 
@@ -93,8 +93,8 @@ contract CombatEngine is ICombatEngine {
         if (worldCore.paused()) revert GamePaused();
     }
 
-    function _checkModule() internal view {
-        if (!worldCore.isModule(msg.sender)) revert Unauthorized();
+    function _checkRadar() internal view {
+        if (msg.sender != worldCore.modules(LastmoorKeys.COMBAT_RADAR)) revert Unauthorized();
     }
 
     function _mod(bytes32 key) internal view returns (address) {
@@ -139,7 +139,7 @@ contract CombatEngine is ICombatEngine {
         address attacker,
         address defender,
         uint64 commitDeadline
-    ) external onlyModule {
+    ) external onlyRadar {
         Battle storage b = _battles[challengeId];
         b.attackerFleetId = attackerFleetId;
         b.defenderFleetId = defenderFleetId;
@@ -150,9 +150,10 @@ contract CombatEngine is ICombatEngine {
         emit BattleRegistered(challengeId, attackerFleetId, defenderFleetId, commitDeadline);
     }
 
-    function cancelByEvade(uint256 challengeId) external onlyModule {
+    /// @notice Allows radar evade/escape cancellation before settlement starts (G6-A05).
+    function cancelByEvade(uint256 challengeId) external onlyRadar {
         Battle storage b = _battles[challengeId];
-        if (b.phase != PHASE_COMMIT) revert InvalidPhase();
+        if (b.phase == PHASE_NONE || b.phase >= PHASE_SETTLE_PAIRS) revert InvalidPhase();
         _abortBattle(challengeId, b, false);
     }
 
@@ -182,11 +183,10 @@ contract CombatEngine is ICombatEngine {
             if (ships.hasDisabledActiveShip(b.attacker)) revert DisabledShipInFleet();
             b.attMaxDur = ships.lockShipsForCombat(b.attacker, sortedShipIds, uint64(challengeId));
             uint256 dep = _sumDeposit(ships, sortedShipIds);
+            if (dep < MIN_COMBAT_DEPOSIT_FUEL) dep = MIN_COMBAT_DEPOSIT_FUEL;
             b.depositFuel = dep;
-            if (dep > 0) {
-                IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT))
-                    .transferResource(b.attacker, address(this), LastmoorKeys.ID_FUEL, dep);
-            }
+            IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT))
+                .transferResource(b.attacker, address(this), LastmoorKeys.ID_FUEL, dep);
             _attSorted[challengeId] = sortedShipIds;
             b.attCommitHash = orderCommitHash;
             b.attCommitted = true;
@@ -206,7 +206,6 @@ contract CombatEngine is ICombatEngine {
         }
     }
 
-    /// @notice O(N) bitmap-verified permutation reveal matching `orderCommitHash`.
     function revealFormation(uint256 challengeId, uint16[] calldata permIndices, bytes32 salt) external whenNotPaused {
         Battle storage b = _battles[challengeId];
         if (b.phase != PHASE_REVEAL) revert InvalidPhase();
@@ -237,7 +236,6 @@ contract CombatEngine is ICombatEngine {
         }
     }
 
-    /// @notice Permissionless timeout resolution enforcing K's forfeit rules (50% loot or 100% deposit forfeit).
     function resolveTimeout(uint256 challengeId) external whenNotPaused {
         Battle storage b = _battles[challengeId];
         uint64 gt = worldCore.gameTime();
@@ -257,7 +255,6 @@ contract CombatEngine is ICombatEngine {
         revert InvalidPhase();
     }
 
-    /// @notice Permissionless resumable batched settlement supporting unbounded fleet sizes.
     function settleCombatBatch(uint256 challengeId, uint256 maxSteps) external whenNotPaused {
         if (maxSteps == 0) revert InvalidSteps();
         Battle storage b = _battles[challengeId];
@@ -455,7 +452,7 @@ contract CombatEngine is ICombatEngine {
         }
 
         address eq = _mod(LastmoorKeys.EQUIPMENT_AND_STATIONS);
-        if (eq != address(0) && (lootBps > 0 || !isTimeout)) {
+        if (eq != address(0) && !isTimeout) {
             uint256[] storage loserShips = attackerWon
                 ? (_defOrder[cid].length > 0 ? _defOrder[cid] : _defSorted[cid])
                 : (_attOrder[cid].length > 0 ? _attOrder[cid] : _attSorted[cid]);

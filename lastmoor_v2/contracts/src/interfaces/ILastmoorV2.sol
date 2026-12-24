@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 /// @title LastmoorV2Types & Module Interfaces
-/// @notice Shared constants, enums, structs, and cross-module interfaces for Lastmoor v2.3 (SSOT).
+/// @notice Shared constants, enums, structs, and cross-module interfaces for Lastmoor v2.3.1 (SSOT).
 library LastmoorKeys {
     bytes32 internal constant FLEET_REGISTRY = keccak256("FLEET_REGISTRY");
     bytes32 internal constant SHIP_REGISTRY = keccak256("SHIP_REGISTRY");
@@ -77,6 +77,11 @@ library LastmoorKeys {
         uint64 dz = az >= bz ? az - bz : bz - az;
         return dx + dy + dz;
     }
+
+    function coordToSector(uint32[3] calldata c) internal pure returns (uint64) {
+        if (c[0] > MAX_COORD || c[1] > MAX_COORD || c[2] > MAX_COORD) revert();
+        return (uint64(c[0] >> 3) << 32) | (uint64(c[1] >> 3) << 16) | uint64(c[2] >> 3);
+    }
 }
 
 interface IWorldCore {
@@ -97,7 +102,6 @@ interface IResourceVault {
     function transferResource(address from, address to, uint256 id, uint256 amount) external;
     function creditFleetCargo(uint256 fleetId, uint256 id, uint256 amount) external;
     function debitFleetCargo(uint256 fleetId, uint256 id, uint256 amount) external;
-    function lootFleetCargo(uint256 victimFleetId, uint256 attackerFleetId, uint16 lootBps) external returns (uint256);
     function lockLootSnapshot(uint256 challengeId, uint256 victimFleetId) external;
     function settleLootSnapshot(uint256 challengeId, uint256 attackerFleetId, uint16 lootBps) external returns (uint256);
     function unlockLootSnapshot(uint256 challengeId) external;
@@ -163,6 +167,10 @@ interface IFleetRegistry {
     function popNextValidDerelict() external returns (uint256 fleetId, uint8 tier, uint256 purgedCount);
 }
 
+interface INavigationEngine {
+    function hasPendingMove(uint256 fleetId) external view returns (bool);
+}
+
 interface IPlanetManager {
     function hasAdjacentCommRelay(uint64 sectorA, uint64 sectorB) external view returns (bool);
     function getPublicPlanetCoord(uint256 planetId) external view returns (bytes32 zeroSaltCoordHash, uint64 sectorId, bool isPublic);
@@ -174,17 +182,28 @@ interface IPlanetManager {
     function getPlanetVein(uint256 planetId) external view returns (uint256);
     function consumeVein(uint256 planetId, uint256 maxAmount) external returns (uint256 taken);
     function getPlanetBuildingLevel(uint256 planetId, uint8 line) external view returns (uint8);
+    function getPlanetActiveBerths(uint256 planetId) external view returns (uint16);
+    function getPlanetMiningTaxBps(uint256 planetId) external view returns (uint16);
+    function getPlanetCoordHash(uint256 planetId) external view returns (bytes32);
+    function releaseDerelictBerth(uint256 fleetId) external;
 }
 
 interface IFuelEconomy {
     function registerPlanet(uint256 planetId, bytes32 coordHash) external;
     function fuelExtractorLevel(uint256 planetId) external view returns (uint8);
     function planetResourceType(uint256 planetId) external view returns (uint256);
-    function settleFuelHarvestForFleet(uint256 fleetId) external returns (uint256 netFuel, uint256 taxPaid);
+    function settlePlanetFuel(uint256 planetId) external returns (uint256 minted);
+}
+
+interface IMiningStakeManager {
+    function planetStakedShipCount(uint256 planetId) external view returns (uint256);
+    function planetFuelReserve(uint256 planetId) external view returns (uint256);
+    function checkpointPlanet(uint256 planetId) external;
 }
 
 interface ICombatRadar {
     function hasActiveSpatialLock(uint256 fleetId) external view returns (bool);
+    function activeScannerChallengeCount(uint256 fleetId) external view returns (uint256);
     function clearChallengeOnSettlement(uint256 challengeId, uint256 targetFleetId) external;
     function clearTowOnTransfer(uint256 fleetId) external;
 }
@@ -211,6 +230,7 @@ interface IEquipmentAndStations {
         uint256[] calldata loserShipIds,
         bool isTimeout
     ) external;
+    function spawnDerelictStation(bytes32 coordHash, uint64 sectorId) external returns (uint256 stationId);
     function shipEquippedAncientGear(uint256 shipId) external view returns (uint256);
     function equippedToShip(uint256 gearId) external view returns (uint256);
 }

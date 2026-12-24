@@ -143,30 +143,24 @@ contract LastmoorV23EconomyTest is Test {
         // Set tight global cap (10e18/hr) to test MasterChef dampening mid-session
         fuelEconomy.setGlobalFuelCap(10e18);
 
-        vm.prank(alice);
-        planets.dock(aliceFleet, planet1, 10);
-        vm.prank(alice);
-        fuelEconomy.startFuelHarvest(aliceFleet, planet1);
-
-        // Warp 1h at full cap -> upgrade FuelExtractor to Lv 2 (baseline doubles, dampening kicks in) -> warp 1h
+        // Warp 1h at full cap -> upgrade FuelExtractor to Lv 2 (auto-settles 1h first, dampening kicks in) -> warp 1h
+        uint256 bobFuelBefore = vault.balanceOf(bob, LastmoorKeys.ID_FUEL);
         vm.warp(block.timestamp + 3600);
         vm.prank(bob);
         fuelEconomy.upgradeFuelExtractor(planet1);
         vm.warp(block.timestamp + 3600);
 
-        // Early undock after 2h (with 8h still left on paidUntil) MUST auto-settle only 2h, NEVER 10h!
-        uint256 fuelBefore = vault.fleetCargo(aliceFleet, LastmoorKeys.ID_FUEL);
-        vm.prank(alice);
-        planets.undock(aliceFleet);
-        uint256 harvested = vault.fleetCargo(aliceFleet, LastmoorKeys.ID_FUEL) - fuelBefore;
-        // Max possible in 2h under 10e18/hr cap is <= 20e18 gross (18e18 net after 10% tax)
+        // Per-planet fuel settlement strictly obeys 10e18/hr global cap (<= 20e18 across 2h)
+        vm.prank(bob);
+        fuelEconomy.settlePlanetFuel(planet1);
+        uint256 harvested = vault.balanceOf(bob, LastmoorKeys.ID_FUEL) - bobFuelBefore;
         assertGt(harvested, 0);
-        assertLe(harvested, 18e18, "early undock must never mint future paidUntil hours or exceed global cap");
+        assertLe(harvested, 20e18, "per-planet fuel emission must never exceed global cap");
 
-        // Session is now closed -> cannot double-settle
-        vm.prank(alice);
-        vm.expectRevert(FuelEconomy.NotHarvesting.selector);
-        fuelEconomy.settleFuelHarvest(aliceFleet);
+        // Immediate re-settle mints 0 (no double-claim)
+        vm.prank(bob);
+        uint256 second = fuelEconomy.settlePlanetFuel(planet1);
+        assertEq(second, 0, "immediate re-settle must mint 0");
 
         // Tow Beacon crafting at Shipyard works
         vm.prank(alice);
@@ -196,13 +190,24 @@ contract LastmoorV23EconomyTest is Test {
         (uint256 net, uint256 tax) = planets.settleMining(aliceFleet);
         assertEq(net + tax, 3600 * planets.BASE_MINING_RATE_PER_SEC(), "mining must clamp to paidUntil and lockedLevel");
 
-        // Refining requires LINE_REFINING >= 1 and recipeId == 1
+        // Expired dock cannot start refining (v2.3.1)
+        vm.prank(alice);
+        vm.expectRevert(PlanetManager.InvalidState.selector);
+        planets.startRefining(aliceFleet, planet1, 1);
+
+        // Undock and re-dock fresh -> refining requires LINE_REFINING >= 1 and recipeId == 1
+        vm.prank(alice);
+        planets.undock(aliceFleet);
+        vm.prank(alice);
+        planets.dock(aliceFleet, planet1, 2);
+
         vm.prank(alice);
         vm.expectRevert(PlanetManager.InvalidRecipe.selector);
         planets.startRefining(aliceFleet, planet1, 1);
 
         vm.prank(bob);
         planets.upgradeBuilding(planet1, LastmoorKeys.LINE_REFINING);
+
         vm.prank(alice);
         vm.expectRevert(PlanetManager.InvalidRecipe.selector);
         planets.startRefining(aliceFleet, planet1, 99);
@@ -282,7 +287,7 @@ contract LastmoorV23EconomyTest is Test {
         planets.undock(bobFleet);
         vm.prank(alice);
         vm.expectRevert(MarketExchange.CannotP2POnPlanetCoord.selector);
-        market.createDeepSpaceOrder(aliceFleet, [uint32(1), uint32(2), uint32(3)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18);
+        market.createDeepSpaceOrder(aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18);
 
         // Move both to non-planet DEEP_HASH -> P2P works!
         vm.startPrank(address(nav));
@@ -294,17 +299,13 @@ contract LastmoorV23EconomyTest is Test {
 
         vm.prank(alice);
         uint256 p2pId = market.createDeepSpaceOrder(
-            aliceFleet, [uint32(100), uint32(200), uint32(300)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
+            aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
         );
         vm.prank(bob);
         market.fillDeepSpaceOrder(p2pId, bobFleet);
 
-        // 3. Legacy CombatRadar.executeAttack disabled when COMBAT_ENGINE active
-        vm.prank(alice);
-        uint256 cid = radar.challengeTarget(aliceFleet, bob, [uint32(100), uint32(200), uint32(300)]);
-        vm.warp(block.timestamp + 20 minutes);
-        vm.prank(alice);
-        vm.expectRevert(CombatRadar.UseCombatEngine.selector);
-        radar.executeAttack(cid);
+        // 3. Legacy CombatRadar.executeAttack completely removed from bytecode
+        (bool okLegacy,) = address(radar).call(abi.encodeWithSignature("executeAttack(uint256)", 1));
+        assertFalse(okLegacy, "legacy executeAttack must not exist");
     }
 }

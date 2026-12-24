@@ -12,8 +12,8 @@ import {
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title ItemConsumables
-/// @notice Wave 2 (E05): Craft and use Repair Kits, Shield Cells, and Tow Beacons with strict
-///         combat/spatial-lock/staked/derelict guards.
+/// @notice Hardened v2.3.1 consumables: proportional fleet durability recovery in useRepairKit
+///         (eliminates 1-point ship damage farming +2500 bps fleet durability).
 contract ItemConsumables {
     IWorldCore public immutable worldCore;
 
@@ -51,7 +51,6 @@ contract ItemConsumables {
         worldCore = IWorldCore(worldCore_);
     }
 
-    /// @notice Craft Repair Kits (20), Shield Cells (21), or Tow Beacons (10) while docked at a planet with Refining or Shipyard.
     function craftConsumable(uint256 itemId, uint256 quantity) external whenNotPaused {
         if (quantity == 0) revert InvalidQuantity();
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
@@ -61,8 +60,8 @@ contract ItemConsumables {
         if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fid)) revert FleetSpatiallyLocked();
 
         IPlanetManager planets = IPlanetManager(worldCore.modules(LastmoorKeys.PLANET_MANAGER));
-        (uint256 planetId,, bool docked) = planets.getDockSession(fid);
-        if (!docked) revert PlanetFacilityRequired();
+        (uint256 planetId, uint64 paidUntil, bool docked) = planets.getDockSession(fid);
+        if (!docked || worldCore.gameTime() >= paidUntil) revert PlanetFacilityRequired();
         if (
             planets.getPlanetBuildingLevel(planetId, LastmoorKeys.LINE_REFINING) == 0
                 && planets.getPlanetBuildingLevel(planetId, LastmoorKeys.LINE_SHIPYARD) == 0
@@ -100,11 +99,15 @@ contract ItemConsumables {
         if (addDur == 0) addDur = 1;
         uint32 newDur = s.durability + addDur;
         if (newDur > s.maxDurability) newDur = s.maxDurability;
+        uint32 actualAdded = newDur - s.durability;
 
         ships.repairShip(shipId, newDur, s.shield);
 
-        if (f.durabilityBps < 10_000) {
-            uint16 newFleetBps = f.durabilityBps + FLEET_REPAIR_BUMP_BPS;
+        // Proportional fleet durability recovery; < 5% actual ship repair grants 0 fleet bump (G6-B06)
+        if (f.durabilityBps < 10_000 && uint256(actualAdded) * 100 >= uint256(s.maxDurability) * 5) {
+            uint256 bump = (uint256(actualAdded) * 5_000) / uint256(s.maxDurability);
+            if (bump > FLEET_REPAIR_BUMP_BPS) bump = FLEET_REPAIR_BUMP_BPS;
+            uint16 newFleetBps = f.durabilityBps + uint16(bump);
             if (newFleetBps > 10_000) newFleetBps = 10_000;
             fleets.repairFleet(fid, newFleetBps);
         }

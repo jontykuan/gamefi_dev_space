@@ -5,13 +5,22 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IRandomnessBeacon} from "./interfaces/IRandomnessBeacon.sol";
-import {IWorldCore, IResourceVault, IFleetRegistry, IPlanetManager, LastmoorKeys} from "./interfaces/ILastmoorV2.sol";
+import {
+    IWorldCore,
+    IResourceVault,
+    IFleetRegistry,
+    IPlanetManager,
+    ICombatRadar,
+    IEquipmentAndStations,
+    INavigationEngine,
+    LastmoorKeys
+} from "./interfaces/ILastmoorV2.sol";
 
 /// @title NavigationEngine
-/// @notice Movement (`move_abs.nr`, 8 public inputs), buy-and-burn 3-axis fuel via ResourceVault,
-///         EIP-712 intent binding maxEscrowWei & drandTargetOffset, anti-overwrite Gas Escrow,
-///         ownership-transfer invalidation + stale escrow refund, and permissionless `drand` explore.
-contract NavigationEngine is EIP712 {
+/// @notice Hardened v2.3.1 Movement (`move_abs.nr`, 8 public inputs), spatial-lock gate, buy-and-burn 3-axis fuel,
+///         EIP-712 intent, basefee-capped keeper gas escrow, pause/grace-gated selfFinalize, and drand explore
+///         (including one-time Derelict Station spawns).
+contract NavigationEngine is EIP712, INavigationEngine {
     using ECDSA for bytes32;
 
     enum ExploreOutcome {
@@ -19,7 +28,7 @@ contract NavigationEngine is EIP712 {
         NEW_PLANET,
         DERELICT_FLEET,
         ABANDONED_PLANET,
-        ABANDONED_STATION // Reserved; weight = 0 at launch
+        ABANDONED_STATION
     }
 
     uint8 public constant STEP_COMPLETE_MOVE = 1 << 0;
@@ -36,7 +45,7 @@ contract NavigationEngine is EIP712 {
         uint256 maxGasPrice;
         uint256 maxEscrowWei;
         uint64 drandTargetOffset;
-        uint64 deadline; // Checked against WorldCore.gameTime()
+        uint64 deadline;
     }
 
     struct PendingMove {
@@ -44,7 +53,7 @@ contract NavigationEngine is EIP712 {
         bytes32 newCoordHash;
         uint64 newSectorId;
         uint64 arrivalGameTime;
-        uint64 targetDrandRound; // Derived from REAL block.timestamp (never gameTime)
+        uint64 targetDrandRound;
         uint256 gasEscrowWei;
         uint256 maxGasPrice;
         uint64 intentDeadline;
@@ -60,6 +69,8 @@ contract NavigationEngine is EIP712 {
 
     uint64 public constant DRAND_GENESIS = 1692803367;
     uint64 public constant DRAND_PERIOD = 3;
+    uint64 public constant SELF_FINALIZE_GRACE = 1 hours;
+    uint256 internal constant MAX_KEEPER_PRIORITY_FEE = 2 gwei;
 
     IWorldCore public immutable worldCore;
 
@@ -68,13 +79,14 @@ contract NavigationEngine is EIP712 {
     uint16 public weightNewPlanet = 2000;
     uint16 public weightDerelictFleet = 1000;
     uint16 public weightAbandonedPlanet = 500;
-    uint16 public weightAbandonedStation = 0;
+    uint16 public weightAbandonedStation = 500;
 
     mapping(uint256 => PendingMove) public pendingMoves;
 
     error GamePaused();
     error NotFleetOwner();
     error FleetNotActive();
+    error FleetSpatiallyLocked();
     error PendingMoveAlreadyActive();
     error DurabilityTooLow();
     error ZeroDistanceMove();
@@ -97,6 +109,7 @@ contract NavigationEngine is EIP712 {
     error DrandRoundNotReached();
     error InvalidDrandSig();
     error EthTransferFailed();
+    error SelfFinalizeTooEarly();
 
     event MoveInitiated(
         uint256 indexed fleetId,
@@ -122,12 +135,20 @@ contract NavigationEngine is EIP712 {
     event StaleEscrowRefunded(uint256 indexed fleetId, address indexed player, uint256 amountWei);
 
     modifier whenNotPaused() {
-        if (worldCore.paused()) revert GamePaused();
+        _checkNotPaused();
         _;
+    }
+
+    function _checkNotPaused() internal view {
+        if (worldCore.paused()) revert GamePaused();
     }
 
     constructor(address worldCore_) EIP712("LastmoorNavigation", "2.1") {
         worldCore = IWorldCore(worldCore_);
+    }
+
+    function hasPendingMove(uint256 fleetId) external view returns (bool) {
+        return pendingMoves[fleetId].active;
     }
 
     function initiateMove(
@@ -141,7 +162,6 @@ contract NavigationEngine is EIP712 {
     ) external payable whenNotPaused {
         if (pendingMoves[fleetId].active) revert PendingMoveAlreadyActive();
         if (sig.length == 0 && msg.value > 0) revert EscrowRequiresIntent();
-
         (bool useFreeDeparture, uint256 fuelBurned, uint32 moveNonce) =
             _verifyAndChargeMove(fleetId, proof, newCoordHash, newSectorId, absDelta);
 
@@ -227,24 +247,14 @@ contract NavigationEngine is EIP712 {
         uint256 escrow = pm.gasEscrowWei;
         pm.gasEscrowWei = 0;
 
-        uint256 keeperPaid = 0;
-        uint256 playerRefund = escrow;
-        if (isKeeper && escrow > 0) {
-            uint256 gasUsed = gasStart - gasleft() + 35_000;
-            uint256 reimbursement = gasUsed * tx.gasprice + keeperTipWei;
-            keeperPaid = reimbursement > escrow ? escrow : reimbursement;
-            playerRefund = escrow - keeperPaid;
-            _sendEth(msg.sender, keeperPaid);
-        }
-        if (playerRefund > 0) {
-            _sendEth(pm.player, playerRefund);
-        }
+        (uint256 keeperPaid, uint256 playerRefund) =
+            _settleEscrow(isKeeper, gasStart, escrow, pm.maxGasPrice, pm.player);
 
         emit ExploreFinalized(fleetId, outcome, discoveredId, purgedCount, msg.sender, keeperPaid, playerRefund);
     }
 
-    /// @notice Safety exit: player settles own pending move/explore and reclaims 100% of Gas Escrow.
-    function selfFinalize(uint256 fleetId) external {
+    /// @notice Safety exit: player settles own pending move/explore after grace window (not while paused).
+    function selfFinalize(uint256 fleetId) external whenNotPaused {
         PendingMove storage pm = pendingMoves[fleetId];
         if (!pm.active) revert MoveNotActive();
         if (pm.player != msg.sender) revert NotFleetOwner();
@@ -252,8 +262,10 @@ contract NavigationEngine is EIP712 {
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         if (fleets.getFleet(fleetId).owner != pm.player) revert OwnershipChanged();
 
+        uint64 gt = worldCore.gameTime();
+        if (gt < pm.arrivalGameTime + SELF_FINALIZE_GRACE) revert SelfFinalizeTooEarly();
+
         if (!pm.moveCompleted) {
-            if (worldCore.gameTime() < pm.arrivalGameTime) revert ArrivalNotReached();
             pm.moveCompleted = true;
             fleets.completeFleetMove(fleetId, pm.newCoordHash, pm.newSectorId);
             emit MoveCompleted(fleetId, pm.newCoordHash, pm.newSectorId, msg.sender);
@@ -270,12 +282,18 @@ contract NavigationEngine is EIP712 {
         emit ExploreFinalized(fleetId, ExploreOutcome.EMPTY, 0, 0, msg.sender, 0, escrow);
     }
 
-    /// @notice Reclaims 100% ETH escrow if fleet ownership changed or fleet became derelict after moveCompleted.
+    /// @notice Reclaims 100% ETH escrow if fleet became derelict or ownership changed.
     function cancelStaleEscrow(uint256 fleetId) external {
         PendingMove storage pm = pendingMoves[fleetId];
         if (!pm.active) revert MoveNotActive();
         if (pm.player != msg.sender) revert NotFleetOwner();
 
+        {
+            address radar = worldCore.modules(LastmoorKeys.COMBAT_RADAR);
+            if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) {
+                revert FleetSpatiallyLocked();
+            }
+        }
         IFleetRegistry.Fleet memory f =
             IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).getFleet(fleetId);
         if (f.owner == pm.player && f.status != LastmoorKeys.STATUS_DERELICT) revert EscrowNotStale();
@@ -317,6 +335,29 @@ contract NavigationEngine is EIP712 {
         );
     }
 
+    function _settleEscrow(bool isKeeper, uint256 gasStart, uint256 escrow, uint256 maxGasPrice, address player)
+        internal
+        returns (uint256 keeperPaid, uint256 playerRefund)
+    {
+        playerRefund = escrow;
+        if (isKeeper && escrow > 0) {
+            uint256 gasUsed = gasStart - gasleft() + 35_000;
+            uint256 cap = maxGasPrice;
+            if (block.basefee > 0) {
+                uint256 baseCap = block.basefee + MAX_KEEPER_PRIORITY_FEE;
+                if (baseCap < cap) cap = baseCap;
+            }
+            uint256 effPrice = tx.gasprice < cap ? tx.gasprice : cap;
+            uint256 reimbursement = gasUsed * effPrice + keeperTipWei;
+            keeperPaid = reimbursement > escrow ? escrow : reimbursement;
+            playerRefund = escrow - keeperPaid;
+            _sendEth(msg.sender, keeperPaid);
+        }
+        if (playerRefund > 0) {
+            _sendEth(player, playerRefund);
+        }
+    }
+
     function _verifyAndChargeMove(
         uint256 fleetId,
         bytes calldata proof,
@@ -329,6 +370,12 @@ contract NavigationEngine is EIP712 {
         if (f.owner != msg.sender) revert NotFleetOwner();
         if (f.status != LastmoorKeys.STATUS_ACTIVE) revert FleetNotActive();
         if (f.durabilityBps < 2000) revert DurabilityTooLow();
+        {
+            address radarAddr = worldCore.modules(LastmoorKeys.COMBAT_RADAR);
+            if (radarAddr != address(0) && ICombatRadar(radarAddr).hasActiveSpatialLock(fleetId)) {
+                revert FleetSpatiallyLocked();
+            }
+        }
 
         uint256 manhattan = uint256(absDelta[0]) + uint256(absDelta[1]) + uint256(absDelta[2]);
         if (manhattan == 0) revert ZeroDistanceMove();
@@ -348,7 +395,6 @@ contract NavigationEngine is EIP712 {
             }
         }
 
-        // Free departure ticket: Silentport -> Deep Space within 64-cell frontier cap (cargo allowed, bypasses 3-axis AMM)
         useFreeDeparture = (
             f.sectorId == LastmoorKeys.MAIN_SECTOR_ID && newSectorId != LastmoorKeys.MAIN_SECTOR_ID
                 && f.freeDepartures > 0 && manhattan <= LastmoorKeys.MAX_FREE_DEPARTURE_MANHATTAN
@@ -458,7 +504,11 @@ contract NavigationEngine is EIP712 {
             return (ExploreOutcome.ABANDONED_PLANET, 0, 0);
         }
         if (roll < t4) {
-            return (ExploreOutcome.ABANDONED_STATION, 0, 0);
+            address eqAddr = worldCore.modules(LastmoorKeys.EQUIPMENT_AND_STATIONS);
+            if (eqAddr != address(0)) {
+                discoveredId = IEquipmentAndStations(eqAddr).spawnDerelictStation(pm.newCoordHash, pm.newSectorId);
+            }
+            return (ExploreOutcome.ABANDONED_STATION, discoveredId, 0);
         }
         return (ExploreOutcome.EMPTY, 0, 0);
     }

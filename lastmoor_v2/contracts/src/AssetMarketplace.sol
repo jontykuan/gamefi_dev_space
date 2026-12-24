@@ -7,20 +7,23 @@ import {
     IWorldCore,
     IResourceVault,
     IShipRegistry,
+    IPlanetManager,
+    IMiningStakeManager,
     IEquipmentAndStations,
     LastmoorKeys
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title AssetMarketplace
-/// @notice Wave 2 (E06): Non-custodial approval-based secondary marketplace for Ships, Planets, and Ancient Gear.
-///         In-game market tax only (no royalties), anti-self-trade, live ownership/lock re-verification at buy,
-///         and pull-withdrawal for ETH proceeds & treasury tax.
+/// @notice Hardened v2.3.1 secondary marketplace: anti-double-listing (`activeListingId`), minimum price floors,
+///         ceiling market tax (no 1-wei zero-tax wash), and planet active-berth/staked-ship sale guards.
 contract AssetMarketplace is ReentrancyGuard {
     uint8 public constant PAY_ETH = 0;
     uint8 public constant PAY_FUEL = 1;
     uint8 public constant PAY_HEX_STEEL = 2;
 
-    uint16 public constant MAX_MARKET_TAX_BPS = 1_000; // 10% hard cap
+    uint16 public constant MAX_MARKET_TAX_BPS = 1_000;
+    uint256 public constant MIN_PRICE_ETH = 0.001 ether;
+    uint256 public constant MIN_PRICE_RESOURCE = 10e18;
 
     struct Listing {
         address seller;
@@ -33,9 +36,10 @@ contract AssetMarketplace is ReentrancyGuard {
 
     IWorldCore public immutable worldCore;
 
-    uint16 public marketTaxBps = 500; // 5% default in-game market tax
+    uint16 public marketTaxBps = 500;
     uint256 public nextListingId = 1;
     mapping(uint256 => Listing) public listings;
+    mapping(address => mapping(uint256 => uint256)) public activeListingId;
     mapping(address => uint256) public pendingEth;
 
     error GamePaused();
@@ -46,6 +50,7 @@ contract AssetMarketplace is ReentrancyGuard {
     error NotAssetOwner();
     error NotApproved();
     error AssetNotTradeable();
+    error AlreadyListed();
     error ListingNotActive();
     error SelfTradeForbidden();
     error InvalidPayment();
@@ -77,8 +82,10 @@ contract AssetMarketplace is ReentrancyGuard {
         whenNotPaused
         returns (uint256 listingId)
     {
-        if (price == 0) revert InvalidPrice();
         if (payMode > PAY_HEX_STEEL) revert InvalidPayMode();
+        uint256 minPrice = payMode == PAY_ETH ? MIN_PRICE_ETH : MIN_PRICE_RESOURCE;
+        if (price < minPrice) revert InvalidPrice();
+        if (activeListingId[nft][tokenId] != 0) revert AlreadyListed();
         _validateAssetTradeable(nft, tokenId, msg.sender);
 
         listingId = nextListingId++;
@@ -90,6 +97,7 @@ contract AssetMarketplace is ReentrancyGuard {
             payMode: payMode,
             active: true
         });
+        activeListingId[nft][tokenId] = listingId;
         emit AssetListed(listingId, msg.sender, nft, tokenId, price, payMode);
     }
 
@@ -98,6 +106,9 @@ contract AssetMarketplace is ReentrancyGuard {
         if (!l.active) revert ListingNotActive();
         if (msg.sender != l.seller && msg.sender != worldCore.owner()) revert Unauthorized();
         l.active = false;
+        if (activeListingId[l.nft][l.tokenId] == listingId) {
+            activeListingId[l.nft][l.tokenId] = 0;
+        }
         emit ListingCancelled(listingId);
     }
 
@@ -106,11 +117,14 @@ contract AssetMarketplace is ReentrancyGuard {
         if (!l.active) revert ListingNotActive();
         if (msg.sender == l.seller) revert SelfTradeForbidden();
 
-        // Live re-verification of ownership, approval, and non-locked/non-equipped state
         _validateAssetTradeable(l.nft, l.tokenId, l.seller);
         l.active = false;
+        if (activeListingId[l.nft][l.tokenId] == listingId) {
+            activeListingId[l.nft][l.tokenId] = 0;
+        }
 
-        uint256 tax = (l.price * marketTaxBps) / 10_000;
+        // Ceiling tax rounding prevents dust zero-tax wash sales (G6-B07)
+        uint256 tax = marketTaxBps == 0 ? 0 : (l.price * marketTaxBps + 9_999) / 10_000;
         uint256 sellerNet = l.price - tax;
         address treasury = worldCore.owner();
 
@@ -162,6 +176,12 @@ contract AssetMarketplace is ReentrancyGuard {
             }
         } else if (nft == eqMod) {
             if (IEquipmentAndStations(eqMod).equippedToShip(tokenId) != 0) revert AssetNotTradeable();
+        } else if (nft == planetMod) {
+            if (IPlanetManager(planetMod).getPlanetActiveBerths(tokenId) > 0) revert AssetNotTradeable();
+            address stakeMod = worldCore.modules(LastmoorKeys.MINING_STAKE_MANAGER);
+            if (stakeMod != address(0) && IMiningStakeManager(stakeMod).planetStakedShipCount(tokenId) > 0) {
+                revert AssetNotTradeable();
+            }
         }
     }
 }

@@ -8,23 +8,24 @@ import {
     IResourceVault,
     IShipRegistry,
     IFleetRegistry,
+    INavigationEngine,
     IPlanetManager,
     ICombatRadar,
     LastmoorKeys
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title FleetRegistry
-/// @notice Fleet NFT registry, durability, single-responsibility radarDelegate hot key,
-///         strict 1-address-1-fleet & state-machine invariants, emergency self-repair, and 14+14 derelict lifecycle.
+/// @notice Hardened v2.3.1 Fleet NFT registry with scoped module RBAC, pending-move transfer lock,
+///         derelict berth eviction hook, and compact bytecode (< 16,384 B under via_ir = false).
 contract FleetRegistry is ERC721, IFleetRegistry {
     IWorldCore public immutable worldCore;
 
-    uint16 public constant MAX_DURABILITY_BPS = 10_000;
-    uint16 public constant MIN_MOVE_DURABILITY_BPS = 2_000;
-    uint8 public constant INITIAL_FREE_DEPARTURES = 3;
-    uint64 public constant DERELICT_INACTIVITY = 14 days;
-    uint64 public constant PURGE_INACTIVITY = 28 days;
-    uint256 public constant EMERGENCY_SELF_REPAIR_COST = 200e18;
+    uint16 internal constant MAX_DURABILITY_BPS = 10_000;
+    uint16 internal constant MIN_MOVE_DURABILITY_BPS = 2_000;
+    uint8 internal constant INITIAL_FREE_DEPARTURES = 3;
+    uint64 internal constant DERELICT_INACTIVITY = 14 days;
+    uint64 internal constant PURGE_INACTIVITY = 28 days;
+    uint256 internal constant EMERGENCY_SELF_REPAIR_COST = 200e18;
 
     uint256 public nextFleetId = 1;
     mapping(uint256 => Fleet) private _fleets;
@@ -40,21 +41,16 @@ contract FleetRegistry is ERC721, IFleetRegistry {
     uint256 public derelictHead;
     mapping(uint256 => bool) private _inDerelictPool;
 
-    error GamePaused();
-    error UnauthorizedModule();
-    error NotFleetOwner();
+    // Preserved test-referenced errors + consolidated errors for bytecode headroom (G6-C04)
     error AlreadyMintedPioneer();
     error DuplicateCoordHash();
-    error InvalidSpawnProof();
     error FleetNotDisabled();
     error NotEligibleForDerelict();
-    error InvalidFleet();
-    error InvalidStateTransition();
     error CannotTransferWhileMoving();
-    error NoFreeDepartures();
-    error InvalidTier();
     error DisabledShipInFleet();
     error RecipientAlreadyHasFleet();
+    error Unauthorized();
+    error InvalidState();
 
     event PioneerMinted(uint256 indexed fleetId, address indexed owner, bytes32 coordHash, uint64 sectorId);
     event TieredFleetMinted(uint256 indexed fleetId, address indexed owner, uint8 tier, uint64 sectorId);
@@ -69,33 +65,36 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         _;
     }
 
-    modifier onlyModule() {
-        _checkModule();
-        _;
-    }
-
     function _checkNotPaused() internal view {
-        if (worldCore.paused()) revert GamePaused();
-    }
-
-    function _checkModule() internal view {
-        if (!worldCore.isModule(msg.sender)) revert UnauthorizedModule();
+        if (worldCore.paused()) revert InvalidState();
     }
 
     function _mod(bytes32 key) internal view returns (address) {
         return worldCore.modules(key);
     }
 
+    function _requireModule(bytes32 key) internal view {
+        if (msg.sender != _mod(key)) revert Unauthorized();
+    }
+
+    function _requireModule2(bytes32 keyA, bytes32 keyB) internal view {
+        if (msg.sender != _mod(keyA) && msg.sender != _mod(keyB)) revert Unauthorized();
+    }
+
     function _requireFleetOwner(uint256 fleetId) internal view returns (Fleet storage f) {
         f = _fleets[fleetId];
-        if (f.owner != msg.sender) revert NotFleetOwner();
+        if (f.owner != msg.sender) revert Unauthorized();
+    }
+
+    function _requireLiveFleet(uint256 fleetId) internal view returns (Fleet storage f) {
+        f = _fleets[fleetId];
+        if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) revert InvalidState();
     }
 
     constructor(address worldCore_) ERC721("Lastmoor Fleet", "LMFLT") {
         worldCore = IWorldCore(worldCore_);
     }
 
-    /// @notice Mints 1 free T1 Pioneer per address, verifying context-bound `spawn.nr` (player, chainId).
     function mintPioneer(bytes calldata proof, bytes32 coordHash) external whenNotPaused returns (uint256 fleetId) {
         if (hasMintedPioneer[msg.sender]) revert AlreadyMintedPioneer();
         if (ownerFleetId[msg.sender] != 0) revert RecipientAlreadyHasFleet();
@@ -106,7 +105,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         pubInputs[1] = bytes32(uint256(LastmoorKeys.MAIN_SECTOR_ID));
         pubInputs[2] = bytes32(uint256(uint160(msg.sender)));
         pubInputs[3] = bytes32(block.chainid);
-        if (!IVerifier(_mod(LastmoorKeys.SPAWN_VERIFIER)).verify(proof, pubInputs)) revert InvalidSpawnProof();
+        if (!IVerifier(_mod(LastmoorKeys.SPAWN_VERIFIER)).verify(proof, pubInputs)) revert InvalidState();
 
         hasMintedPioneer[msg.sender] = true;
         _usedSpawnCoordHash[coordHash] = true;
@@ -119,10 +118,12 @@ contract FleetRegistry is ERC721, IFleetRegistry {
 
     function mintTieredFleet(address to, bytes32 coordHash, uint64 sectorId, uint8 tier)
         external
-        onlyModule
         returns (uint256 fleetId)
     {
-        if (tier < 2 || tier > 3) revert InvalidTier();
+        if (msg.sender != worldCore.owner() && msg.sender != _mod(LastmoorKeys.NAVIGATION_ENGINE)) {
+            revert Unauthorized();
+        }
+        if (tier < 2 || tier > 3) revert InvalidState();
         if (ownerFleetId[to] != 0) revert RecipientAlreadyHasFleet();
         fleetId = _mintInternal(to, coordHash, sectorId, tier, 0);
         ownerFleetId[to] = fleetId;
@@ -156,25 +157,27 @@ contract FleetRegistry is ERC721, IFleetRegistry {
 
     function markDerelict(uint256 fleetId) external whenNotPaused {
         Fleet storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert InvalidFleet();
+        if (f.owner == address(0)) revert InvalidState();
         if (f.status == LastmoorKeys.STATUS_DERELICT || f.status == LastmoorKeys.STATUS_MOVING) {
             revert NotEligibleForDerelict();
         }
         uint64 gt = worldCore.gameTime();
         if (gt < f.lastActiveAt + DERELICT_INACTIVITY) revert NotEligibleForDerelict();
-        if (f.status == LastmoorKeys.STATUS_DOCKED) {
-            address pm = _mod(LastmoorKeys.PLANET_MANAGER);
-            if (pm != address(0)) {
-                (, uint64 paidUntil, bool docked) = IPlanetManager(pm).getDockSession(fleetId);
-                if (docked && gt <= paidUntil) revert NotEligibleForDerelict();
-            }
+        uint8 prev = f.status;
+        address pm = _mod(LastmoorKeys.PLANET_MANAGER);
+        if (prev == LastmoorKeys.STATUS_DOCKED && pm != address(0)) {
+            (, uint64 paidUntil, bool docked) = IPlanetManager(pm).getDockSession(fleetId);
+            if (docked && gt <= paidUntil) revert NotEligibleForDerelict();
         }
 
-        uint8 prev = f.status;
         f.status = LastmoorKeys.STATUS_DERELICT;
         f.moveNonce += 1;
         f.radarDelegate = address(0);
         _removeFromSector(f.sectorId, fleetId);
+
+        if (prev == LastmoorKeys.STATUS_DOCKED && pm != address(0)) {
+            IPlanetManager(pm).releaseDerelictBerth(fleetId);
+        }
 
         if (!_inDerelictPool[fleetId]) {
             _inDerelictPool[fleetId] = true;
@@ -189,17 +192,18 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         (,, purged) = _processDerelictQueue(limit, false);
     }
 
-    // ─── Module Hooks (Enforcing Domain State-Machine Invariants) ───
+    // ─── Scoped Module Hooks (H01 / G6-A02) ───
 
-    function setFleetMoving(uint256 fleetId, bool consumeFreeDeparture) external onlyModule {
+    function setFleetMoving(uint256 fleetId, bool consumeFreeDeparture) external {
+        _requireModule(LastmoorKeys.NAVIGATION_ENGINE);
         Fleet storage f = _fleets[fleetId];
-        if (f.status != LastmoorKeys.STATUS_ACTIVE) revert InvalidStateTransition();
+        if (f.status != LastmoorKeys.STATUS_ACTIVE) revert InvalidState();
         address shipReg = _mod(LastmoorKeys.SHIP_REGISTRY);
         if (shipReg != address(0) && IShipRegistry(shipReg).hasDisabledActiveShip(f.owner)) {
             revert DisabledShipInFleet();
         }
         if (consumeFreeDeparture) {
-            if (f.freeDepartures == 0) revert NoFreeDepartures();
+            if (f.freeDepartures == 0) revert InvalidState();
             f.freeDepartures -= 1;
         }
         f.status = LastmoorKeys.STATUS_MOVING;
@@ -207,18 +211,17 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         emit FleetStatusChanged(fleetId, LastmoorKeys.STATUS_ACTIVE, LastmoorKeys.STATUS_MOVING);
     }
 
-    function completeFleetMove(uint256 fleetId, bytes32 newCoordHash, uint64 newSectorId) external onlyModule {
+    function completeFleetMove(uint256 fleetId, bytes32 newCoordHash, uint64 newSectorId) external {
+        _requireModule(LastmoorKeys.NAVIGATION_ENGINE);
         Fleet storage f = _fleets[fleetId];
-        if (f.status != LastmoorKeys.STATUS_MOVING) revert InvalidStateTransition();
+        if (f.status != LastmoorKeys.STATUS_MOVING) revert InvalidState();
         _relocateFleet(f, fleetId, newCoordHash, newSectorId, LastmoorKeys.STATUS_MOVING);
     }
 
-    function setFleetStatus(uint256 fleetId, uint8 newStatus) external onlyModule {
-        Fleet storage f = _fleets[fleetId];
-        if (f.owner == address(0)) revert InvalidFleet();
+    function setFleetStatus(uint256 fleetId, uint8 newStatus) external {
+        _requireModule2(LastmoorKeys.PLANET_MANAGER, LastmoorKeys.MARKET_EXCHANGE);
+        Fleet storage f = _requireLiveFleet(fleetId);
         uint8 prev = f.status;
-        if (prev == LastmoorKeys.STATUS_DERELICT) revert InvalidStateTransition();
-
         uint8 target = newStatus;
         if (target == LastmoorKeys.STATUS_ACTIVE && f.durabilityBps < MIN_MOVE_DURABILITY_BPS) {
             target = LastmoorKeys.STATUS_DISABLED;
@@ -231,15 +234,19 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         emit FleetStatusChanged(fleetId, prev, target);
     }
 
-    function touchActivity(uint256 fleetId) external onlyModule {
+    function touchActivity(uint256 fleetId) external {
+        if (
+            msg.sender != _mod(LastmoorKeys.COMBAT_RADAR) && msg.sender != _mod(LastmoorKeys.MARKET_EXCHANGE)
+                && msg.sender != _mod(LastmoorKeys.FUEL_ECONOMY)
+        ) revert Unauthorized();
         if (_fleets[fleetId].owner != address(0)) {
             _fleets[fleetId].lastActiveAt = worldCore.gameTime();
         }
     }
 
-    function applyCombatDamage(uint256 fleetId, uint16 damageBps) external onlyModule returns (uint16 remainingBps) {
-        Fleet storage f = _fleets[fleetId];
-        if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) revert InvalidStateTransition();
+    function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps) {
+        _requireModule(LastmoorKeys.COMBAT_ENGINE);
+        Fleet storage f = _requireLiveFleet(fleetId);
         if (damageBps >= f.durabilityBps) {
             f.durabilityBps = 0;
             uint8 prev = f.status;
@@ -252,9 +259,9 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         return f.durabilityBps;
     }
 
-    function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external onlyModule {
-        Fleet storage f = _fleets[fleetId];
-        if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) revert InvalidStateTransition();
+    function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external {
+        _requireModule(LastmoorKeys.ITEM_CONSUMABLES);
+        Fleet storage f = _requireLiveFleet(fleetId);
         uint16 capped = newDurabilityBps > MAX_DURABILITY_BPS ? MAX_DURABILITY_BPS : newDurabilityBps;
         if (capped > f.durabilityBps) f.durabilityBps = capped;
         if (f.status == LastmoorKeys.STATUS_DISABLED && f.durabilityBps >= MIN_MOVE_DURABILITY_BPS) {
@@ -263,13 +270,14 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         }
     }
 
-    function resetCoordAfterTow(uint256 fleetId, bytes32 zeroSaltCoordHash, uint64 targetSectorId) external onlyModule {
-        Fleet storage f = _fleets[fleetId];
-        if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) revert InvalidStateTransition();
+    function resetCoordAfterTow(uint256 fleetId, bytes32 zeroSaltCoordHash, uint64 targetSectorId) external {
+        _requireModule(LastmoorKeys.COMBAT_RADAR);
+        Fleet storage f = _requireLiveFleet(fleetId);
         _relocateFleet(f, fleetId, zeroSaltCoordHash, targetSectorId, f.status);
     }
 
-    function popNextValidDerelict() external onlyModule returns (uint256 fleetId, uint8 tier, uint256 purgedCount) {
+    function popNextValidDerelict() external returns (uint256 fleetId, uint8 tier, uint256 purgedCount) {
+        _requireModule(LastmoorKeys.NAVIGATION_ENGINE);
         return _processDerelictQueue(type(uint256).max, true);
     }
 
@@ -356,10 +364,11 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         address curOwner = _ownerOf(tokenId);
         address radar = _mod(LastmoorKeys.COMBAT_RADAR);
         if (curOwner != address(0) && to != address(0)) {
+            address nav = _mod(LastmoorKeys.NAVIGATION_ENGINE);
             if (
-                f.status == LastmoorKeys.STATUS_MOVING
-                    || f.status == LastmoorKeys.STATUS_P2P_LOCKED
-                    || (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(tokenId))
+                f.status == LastmoorKeys.STATUS_MOVING || f.status == LastmoorKeys.STATUS_P2P_LOCKED
+                    || (nav != address(0) && INavigationEngine(nav).hasPendingMove(tokenId))
+                    || (radar != address(0) && (ICombatRadar(radar).hasActiveSpatialLock(tokenId) || ICombatRadar(radar).activeScannerChallengeCount(tokenId) > 0))
             ) revert CannotTransferWhileMoving();
             if (ownerFleetId[to] != 0) revert RecipientAlreadyHasFleet();
         }

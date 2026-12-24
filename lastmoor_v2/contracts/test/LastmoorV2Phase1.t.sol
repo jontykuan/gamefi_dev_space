@@ -95,7 +95,7 @@ contract LastmoorV2Phase1Test is Test {
     }
 
     function _mintBobFleetAtS2() internal returns (uint256) {
-        vm.prank(address(planets));
+        vm.prank(address(nav));
         return fleets.mintTieredFleet(bob, H2, S2, 2);
     }
 
@@ -212,7 +212,7 @@ contract LastmoorV2Phase1Test is Test {
         uint64 epoch = world.gameTime() / 3600;
         vm.prank(alice);
         fuelEconomy.joinPortRepair(aliceFleet);
-        assertEq(fuelEconomy.epochPlayerWeight(epoch, alice), 100);
+        assertEq(fuelEconomy.epochFleetWeight(epoch, aliceFleet), 100);
         vm.warp(block.timestamp + 3600);
         vm.prank(alice);
         uint256 reward = fuelEconomy.claimPortRepair(epoch);
@@ -221,7 +221,7 @@ contract LastmoorV2Phase1Test is Test {
         NavigationEngine.MoveExploreIntent memory emptyIntent;
         vm.prank(alice);
         nav.initiateMove(aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + 3800);
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
 
@@ -246,8 +246,9 @@ contract LastmoorV2Phase1Test is Test {
         assertEq(tax1 * 10, net1 + tax1, "locked 10% tax must hold despite owner hike");
         assertEq(vault.balanceOf(bob, rid) - bobBefore, tax1, "bob receives typed mineral tax directly");
 
-        // Bob transfers Planet NFT to Charlie -> in-flight tax accrues directly to Charlie in rid
+        // v2.3.1: Planet transfer blocked while another fleet occupies a berth
         vm.prank(bob);
+        vm.expectRevert(PlanetManager.InvalidState.selector);
         planets.transferFrom(bob, charlie, pid);
 
         vm.warp(block.timestamp + 3601);
@@ -257,9 +258,14 @@ contract LastmoorV2Phase1Test is Test {
 
         vm.prank(keeper);
         planets.evict(aliceFleet);
-        assertEq(vault.balanceOf(bob, rid) - bobBefore, tax1);
-        assertGt(vault.balanceOf(charlie, rid) - charlieBefore, 0);
+        assertGt(vault.balanceOf(bob, rid) - bobBefore, tax1);
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_ACTIVE);
+
+        // Once berths are empty, transfer to Charlie succeeds cleanly
+        vm.prank(bob);
+        planets.transferFrom(bob, charlie, pid);
+        assertEq(planets.ownerOf(pid), charlie);
+        assertEq(charlieBefore, 0);
     }
 
     function test_DeepSpaceP2P_LockCancelFill_AndDerelict14Plus14() public {
@@ -268,7 +274,7 @@ contract LastmoorV2Phase1Test is Test {
         NavigationEngine.MoveExploreIntent memory emptyIntent;
         vm.prank(alice);
         nav.initiateMove(aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + 3800);
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
 
@@ -288,7 +294,7 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(bob);
         market.fillDeepSpaceOrder(oid, bobFleet);
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_ACTIVE);
-        assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 10_050e18);
+        assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 10_049.5e18);
         assertEq(vault.balanceOf(bob, LastmoorKeys.ID_SILICON_IRON), 10_100e18);
 
         vm.warp(block.timestamp + 14 days);
@@ -307,19 +313,17 @@ contract LastmoorV2Phase1Test is Test {
         NavigationEngine.MoveExploreIntent memory emptyIntent;
         vm.prank(alice);
         nav.initiateMove(aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + 3800);
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
 
         uint256 bobFleet = _mintBobFleetAtS2();
 
-        for (uint256 i = 0; i < 3; ++i) {
-            vm.prank(bob);
-            uint256[] memory cids = radar.scanSector(bobFleet, [uint32(32781), uint32(32764), uint32(32778)], 0, 1);
-            vm.warp(block.timestamp + 16 minutes);
-            vm.prank(bob);
-            radar.executeAttack(cids[0]);
-        }
+        // Legacy CombatRadar.executeAttack was permanently removed in v2.3.1; simulate CombatEngine disabling aliceFleet
+        world.pause();
+        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
+        world.unpause();
+        fleets.applyCombatDamage(aliceFleet, 10_000);
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DISABLED);
         assertEq(fleets.getFleet(aliceFleet).durabilityBps, 0);
 

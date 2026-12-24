@@ -5,8 +5,8 @@ import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
 import {IWorldCore, IFleetRegistry, ICombatRadar, LastmoorKeys} from "./interfaces/ILastmoorV2.sol";
 
 /// @title ResourceVault
-/// @notice Unified v2.3 ERC-1155 asset ledger, fleet cargo hold <-> wallet bridge, buy-and-burn 3-axis virtual AMM pools,
-///         and non-FUEL combat loot snapshot locking (strictly excludes ID_FUEL from raid loot).
+/// @notice Unified v2.3.1 ERC-1155 asset ledger, fleet cargo hold <-> wallet bridge, buy-and-burn 3-axis virtual AMM pools,
+///         and scoped-RBAC non-FUEL combat loot snapshot locking (legacy lootFleetCargo deleted).
 contract ResourceVault is ERC1155 {
     uint256 public constant ID_FUEL = 0;
     uint256 public constant ID_SILICON_IRON = 1;
@@ -19,13 +19,11 @@ contract ResourceVault is ERC1155 {
 
     IWorldCore public immutable worldCore;
 
-    // Fleet internal cargo & combat-locked snapshot amounts
     mapping(uint256 => mapping(uint256 => uint256)) public fleetCargo;
     mapping(uint256 => mapping(uint256 => uint256)) public lockedFleetCargo;
     mapping(uint256 => uint256) public snapshotFleet;
     mapping(uint256 => mapping(uint256 => uint256)) public snapshotAmount;
 
-    // 3-axis virtual pressure pools (buy-and-burn only)
     uint256[3] public axisDemand;
     uint64[3] public axisLastUpdated;
     uint256 public demandDecayPerHour = 100;
@@ -57,6 +55,10 @@ contract ResourceVault is ERC1155 {
         if (!worldCore.isModule(msg.sender)) revert UnauthorizedModule();
     }
 
+    function _requireModule(bytes32 key) internal view {
+        if (msg.sender != worldCore.modules(key)) revert UnauthorizedModule();
+    }
+
     constructor(address worldCore_) ERC1155("https://lastmoor.gg/meta/resources/{id}.json") {
         worldCore = IWorldCore(worldCore_);
     }
@@ -72,11 +74,8 @@ contract ResourceVault is ERC1155 {
         }
     }
 
-    function buyAndBurnAxes(address payer, uint32[3] calldata absDelta)
-        external
-        onlyModule
-        returns (uint256 totalFuel)
-    {
+    function buyAndBurnAxes(address payer, uint32[3] calldata absDelta) external returns (uint256 totalFuel) {
+        _requireModule(LastmoorKeys.NAVIGATION_ENGINE);
         totalFuel = quoteAxisFuel(absDelta);
         if (totalFuel > 0) {
             _burnResource(payer, ID_FUEL, totalFuel);
@@ -111,7 +110,6 @@ contract ResourceVault is ERC1155 {
         fleetCargo[fleetId][id] += amount;
     }
 
-    /// @notice Debits only un-locked fleet cargo (prevents draining loot snapshot mid-combat).
     function debitFleetCargo(uint256 fleetId, uint256 id, uint256 amount) external onlyModule {
         if (amount == 0) return;
         uint256 bal = fleetCargo[fleetId][id];
@@ -120,8 +118,9 @@ contract ResourceVault is ERC1155 {
         fleetCargo[fleetId][id] = bal - amount;
     }
 
-    /// @notice Captures & locks un-escrowed NON-FUEL cargo snapshot at challenge creation (strictly excludes ID_FUEL).
-    function lockLootSnapshot(uint256 challengeId, uint256 victimFleetId) external onlyModule {
+    /// @notice Captures & locks un-escrowed NON-FUEL cargo snapshot at challenge creation (strictly excludes ID_FUEL & items/gear).
+    function lockLootSnapshot(uint256 challengeId, uint256 victimFleetId) external {
+        _requireModule(LastmoorKeys.COMBAT_RADAR);
         if (snapshotFleet[challengeId] != 0) return;
         snapshotFleet[challengeId] = victimFleetId;
         uint256[3] memory ids = [ID_SILICON_IRON, ID_RESONANCE_CRYSTAL, ID_HEX_STEEL];
@@ -138,12 +137,11 @@ contract ResourceVault is ERC1155 {
         emit LootSnapshotLocked(challengeId, victimFleetId);
     }
 
-    /// @notice Transfers `lootBps` (0..5000, no floor) of snapshotted NON-FUEL cargo to attacker and unlocks remainder.
     function settleLootSnapshot(uint256 challengeId, uint256 attackerFleetId, uint16 lootBps)
         external
-        onlyModule
         returns (uint256 totalLooted)
     {
+        _requireModule(LastmoorKeys.COMBAT_ENGINE);
         if (lootBps > 5_000) revert InvalidLootBps();
         uint256 victimFleetId = snapshotFleet[challengeId];
         if (victimFleetId == 0) return 0;
@@ -170,7 +168,8 @@ contract ResourceVault is ERC1155 {
         emit LootSnapshotSettled(challengeId, attackerFleetId, lootBps, totalLooted);
     }
 
-    function unlockLootSnapshot(uint256 challengeId) external onlyModule {
+    function unlockLootSnapshot(uint256 challengeId) external {
+        _requireModule(LastmoorKeys.COMBAT_ENGINE);
         uint256 victimFleetId = snapshotFleet[challengeId];
         if (victimFleetId == 0) return;
         snapshotFleet[challengeId] = 0;
@@ -185,27 +184,6 @@ contract ResourceVault is ERC1155 {
         }
     }
 
-    /// @notice Legacy v2.1 fallback loot (excludes ID_FUEL).
-    function lootFleetCargo(uint256 victimFleetId, uint256 attackerFleetId, uint16 lootBps)
-        external
-        onlyModule
-        returns (uint256 totalLooted)
-    {
-        uint256[3] memory ids = [ID_SILICON_IRON, ID_RESONANCE_CRYSTAL, ID_HEX_STEEL];
-        for (uint256 i = 0; i < 3; ++i) {
-            uint256 rid = ids[i];
-            uint256 bal = fleetCargo[victimFleetId][rid];
-            if (bal == 0) continue;
-            uint256 take = (bal * lootBps) / 10_000;
-            if (take == 0) continue;
-            fleetCargo[victimFleetId][rid] = bal - take;
-            fleetCargo[attackerFleetId][rid] += take;
-            totalLooted += take;
-            emit FleetCargoLooted(victimFleetId, attackerFleetId, rid, take);
-        }
-    }
-
-    /// @notice Bridges fleet cargo hold -> wallet ERC-1155 balance (docked or Silentport, excludes combat-locked loot).
     function unloadCargoToWallet(uint256 fleetId, uint256 id, uint256 amount) external {
         if (worldCore.paused()) revert GamePaused();
         if (amount == 0) return;
@@ -218,7 +196,6 @@ contract ResourceVault is ERC1155 {
         emit CargoUnloaded(fleetId, msg.sender, id, amount);
     }
 
-    /// @notice Bridges wallet ERC-1155 balance -> fleet cargo hold (docked or Silentport, not spatially locked).
     function loadCargoFromWallet(uint256 fleetId, uint256 id, uint256 amount) external {
         if (worldCore.paused()) revert GamePaused();
         if (amount == 0) return;
@@ -240,7 +217,6 @@ contract ResourceVault is ERC1155 {
         if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) revert FleetCannotTransferCargo();
     }
 
-    /// @notice Blocks direct player-to-player ERC-1155 transfers to prevent tax/coordinate bypass; modules only.
     function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal override {
         if (from != address(0) && to != address(0) && !worldCore.isModule(msg.sender)) {
             revert DirectTransferForbidden();

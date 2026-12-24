@@ -4,11 +4,10 @@ pragma solidity ^0.8.28;
 import {IRandomnessBeacon} from "../interfaces/IRandomnessBeacon.sol";
 
 /// @title DrandQuicknetBeacon
-/// @notice Lazy-relay drand Quicknet (BLS12-381) randomness beacon (T-001).
-///         - Defaults to authentic Quicknet G2 public key (or explicit 256-byte non-zero key)
-///         - Computes RFC 9380 hash_to_curve(sha256(round)) + EIP-2537 pairing inside a unified
-///           gas-capped self-call (`VERIFY_GAS_CAP`) so invalid proofs cannot drain forwarded gas
-///         - Derives `randomness = sha256(compressed_48_byte_G1_signature)` matching drand Quicknet standard.
+/// @notice Lazy-relay drand Quicknet (BLS12-381) randomness beacon (hardened v2.3.1):
+///         - Constructor validates custom G2 pubkey (non-zero + EIP-2537 curve & subgroup check)
+///         - Rejects all-zero identity G1 proofs before compression
+///         - Computes RFC 9380 hash_to_curve(sha256(round)) + EIP-2537 pairing inside VERIFY_GAS_CAP.
 contract DrandQuicknetBeacon is IRandomnessBeacon {
     uint64 public constant QUICKNET_GENESIS = 1692803367;
     uint64 public constant QUICKNET_PERIOD = 3;
@@ -17,18 +16,20 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
     address public constant BLS12_PAIRING_PRECOMPILE = address(0x0f);
     address public constant BLS12_MAP_FP_TO_G1_PRECOMPILE = address(0x10);
 
-    /// @notice Unified gas cap covering BOTH hash_to_curve(round) and pairing check.
     uint256 public constant VERIFY_GAS_CAP = 260_000;
 
-    // BLS12-381 base field modulus p (381-bit)
     uint256 internal constant BLS_P_HI = 0x1a0111ea397fe69a4b1ba7b6434bacd7;
     uint256 internal constant BLS_P_LO = 0x64774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab;
 
-    // (P - 1) / 2 for BLS12-381 G1 compression lexicographical sort flag
     uint256 internal constant HALF_P_HI = 0x0d0088f51cbff34d258dd3db21a5d66b;
     uint256 internal constant HALF_P_LO = 0xb23ba5c279c2895fb39869507b587b120f55ffff58a9ffffdcff7fffffffd555;
 
     bytes public constant DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_";
+
+    // Standard BLS12-381 G1 generator (128-byte EIP-2537 uncompressed format) for constructor G2 subgroup check
+    bytes internal constant G1_GEN =
+        hex"0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb"
+        hex"0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1";
 
     // Authentic drand Quicknet G2 public key (256-byte EIP-2537 uncompressed format)
     bytes public constant QUICKNET_DEFAULT_PUBKEY_G2 =
@@ -54,6 +55,17 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
             quicknetPubKeyG2 = QUICKNET_DEFAULT_PUBKEY_G2;
         } else {
             if (_quicknetPubKeyG2.length != 256) revert InvalidQuicknetPubKey();
+            uint256 acc;
+            assembly {
+                let p := add(_quicknetPubKeyG2, 32)
+                for { let i := 0 } lt(i, 256) { i := add(i, 32) } {
+                    acc := or(acc, mload(add(p, i)))
+                }
+            }
+            if (acc == 0) revert InvalidQuicknetPubKey();
+            // Validate G2 field bounds, curve membership, and subgroup via EIP-2537 pairing precompile
+            (bool ok, bytes memory ret) = BLS12_PAIRING_PRECOMPILE.staticcall(abi.encodePacked(G1_GEN, _quicknetPubKeyG2));
+            if (!ok || ret.length != 32) revert InvalidQuicknetPubKey();
             quicknetPubKeyG2 = _quicknetPubKeyG2;
         }
     }
@@ -72,10 +84,8 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
         fulfilled = randomness != bytes32(0);
     }
 
-    /// @notice Compresses a 128-byte EIP-2537 G1 point (64-byte x || 64-byte y) into standard 48-byte BLS12-381 compressed G1.
     function compressG1(bytes calldata g1Uncompressed) public pure returns (bytes memory compressed) {
         require(g1Uncompressed.length == 128, "invalid G1 len");
-        // x is in bytes [16..64), y is in bytes [80..128)
         compressed = new bytes(48);
         for (uint256 i = 0; i < 48; ++i) {
             compressed[i] = g1Uncompressed[16 + i];
@@ -84,14 +94,13 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
         uint256 yLo = uint256(bytes32(g1Uncompressed[96:128]));
         bool yLarger = (yHi > HALF_P_HI) || (yHi == HALF_P_HI && yLo > HALF_P_LO);
 
-        uint8 flags = 0x80; // compressed bit
+        uint8 flags = 0x80;
         if (yLarger) {
-            flags |= 0x20; // lexicographically larger y bit
+            flags |= 0x20;
         }
         compressed[0] = bytes1(uint8(compressed[0]) | flags);
     }
 
-    /// @notice Gas-capped internal verification helper (hash_to_curve + pairing both inside VERIFY_GAS_CAP).
     function verifyRoundWithCap(uint64 round, bytes calldata proof) external view returns (bool) {
         bytes memory msgG1 = hashRoundToG1(round);
         bytes memory pairingInput = abi.encodePacked(proof, NEG_G2_GEN, msgG1, quicknetPubKeyG2);
@@ -99,7 +108,6 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
         return ok && ret.length == 32 && abi.decode(ret, (uint256)) == 1;
     }
 
-    /// @notice RFC 9380 hash_to_curve(sha256(uint64_be(round))) -> 128-byte EIP-2537 G1 point.
     function hashRoundToG1(uint64 round) public view returns (bytes memory g1Point) {
         bytes32 msgDigest = sha256(abi.encodePacked(round));
         (bytes memory fp0, bytes memory fp1) = _hashToField2(abi.encodePacked(msgDigest));
@@ -117,7 +125,6 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
         return sumG1;
     }
 
-    /// @notice Lazy Relay: `proof` is the 128-byte EIP-2537 uncompressed G1 signature for `round`.
     function fulfillOrGet(uint64 round, bytes calldata proof) external override returns (bytes32 randomness) {
         bytes32 cached = drandRounds[round];
         if (cached != bytes32(0)) {
@@ -129,8 +136,17 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
         if (proof.length != 128) {
             revert InvalidBeaconProof(round);
         }
+        // Reject identity (all-zero) G1 proof to prevent constant-randomness degeneracy
+        uint256 acc;
+        assembly {
+            let o := proof.offset
+            acc := or(
+                or(calldataload(o), calldataload(add(o, 32))),
+                or(calldataload(add(o, 64)), calldataload(add(o, 96)))
+            )
+        }
+        if (acc == 0) revert InvalidBeaconProof(round);
 
-        // Wrap BOTH hash_to_curve and pairing inside VERIFY_GAS_CAP so invalid proofs cannot drain gas
         uint256 gasBefore = gasleft();
         bool valid;
         try this.verifyRoundWithCap{gas: VERIFY_GAS_CAP}(round, proof) returns (bool res) {
@@ -146,7 +162,6 @@ contract DrandQuicknetBeacon is IRandomnessBeacon {
             revert InvalidBeaconProof(round);
         }
 
-        // Standard drand Quicknet randomness = sha256(compressed_48_byte_signature)
         randomness = sha256(compressG1(proof));
         if (randomness == bytes32(0)) {
             randomness = bytes32(uint256(1));

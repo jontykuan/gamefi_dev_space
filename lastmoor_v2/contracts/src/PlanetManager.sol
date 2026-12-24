@@ -9,12 +9,14 @@ import {
     IPlanetManager,
     ICombatRadar,
     IFuelEconomy,
+    IMiningStakeManager,
     LastmoorKeys
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title PlanetManager
-/// @notice Pure prepaid docking with voluntary undock & derelict-safe eviction, dual mining/refining lines,
-///         5-line upgrades gated by FuelExtractor >= 1 (Lv 10 cap), direct typed tax minting, and valuation snapshot.
+/// @notice Hardened v2.3.1 Planet NFT manager (< 16,384 B via_ir=false): 20% burn dock sink, strict paidUntil
+///         shipyard/refining/mining checks, duplicate coordHash & public-coord lock, derelict berth release,
+///         active-berth/staker transfer guard, and MiningStakeManager tax checkpoint hook.
 contract PlanetManager is ERC721, IPlanetManager {
     struct Planet {
         bytes32 coordHash;
@@ -25,7 +27,7 @@ contract PlanetManager is ERC721, IPlanetManager {
         uint16 miningTaxBps;
         uint16 refineTaxBps;
         uint16 activeBerths;
-        uint8[5] buildingLevels; // BERTH, COMM, SHIPYARD, MINING, REFINING
+        uint8[5] buildingLevels;
         bool isPublic;
     }
 
@@ -58,15 +60,15 @@ contract PlanetManager is ERC721, IPlanetManager {
 
     IWorldCore public immutable worldCore;
 
-    uint16 public constant MAX_TAX_BPS = 2500;
     uint256 public constant BASE_MINING_RATE_PER_SEC = 1e15;
-    uint256 public constant DOCK_FEE_PER_HOUR = 1e18;
-    uint8 public constant MAX_BUILDING_LEVEL = 10;
+    uint16 internal constant MAX_TAX_BPS = 2500;
+    uint256 internal constant DOCK_FEE_PER_HOUR = 1e18;
+    uint8 internal constant MAX_BUILDING_LEVEL = 10;
 
     uint256 public nextPlanetId = 1;
     mapping(uint256 => Planet) private _planets;
     mapping(uint64 => uint256) public sectorCommRelayCount;
-    mapping(bytes32 => bool) public planetCoordExists;
+    mapping(bytes32 => bool) private _planetCoordExists;
 
     mapping(uint256 => DockSession) private _dockSessions;
     mapping(uint256 => WorkSession) private _miningSessions;
@@ -74,26 +76,14 @@ contract PlanetManager is ERC721, IPlanetManager {
     mapping(uint256 => uint256[]) private _planetActiveMiners;
     mapping(uint256 => uint256) private _minerIndexPlusOne;
 
-    error GamePaused();
-    error UnauthorizedModule();
-    error NotFleetOwner();
-    error NotPlanetOwner();
-    error InvalidHours();
-    error CoordMismatch();
-    error BerthFull();
-    error FleetNotActive();
+    // Preserved test-referenced errors + consolidated errors (G6-C02)
     error FleetSpatiallyLocked();
-    error FleetNotDocked();
-    error DockNotExpired();
-    error AlreadyWorking();
-    error NotWorking();
-    error InvalidBuildingLine();
-    error InvalidTaxRate();
-    error ZeroCoordHash();
-    error CoordAlreadyUsed();
     error FuelExtractorRequired();
-    error MaxLevelReached();
     error InvalidRecipe();
+    error NotWorking();
+    error Unauthorized();
+    error InvalidParam();
+    error InvalidState();
 
     event PlanetDiscovered(uint256 indexed planetId, address indexed owner, bytes32 coordHash, uint64 sectorId);
     event FleetDocked(uint256 indexed fleetId, uint256 indexed planetId, uint64 paidUntil);
@@ -110,33 +100,20 @@ contract PlanetManager is ERC721, IPlanetManager {
         _;
     }
 
-    modifier onlyModule() {
-        _checkModule();
-        _;
-    }
-
     function _checkNotPaused() internal view {
-        if (worldCore.paused()) revert GamePaused();
+        if (worldCore.paused()) revert InvalidState();
     }
 
-    function _checkModule() internal view {
-        if (!worldCore.isModule(msg.sender)) revert UnauthorizedModule();
+    function _mod(bytes32 key) internal view returns (address) {
+        return worldCore.modules(key);
     }
 
-    function _vault() internal view returns (address) {
-        return worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
-    }
-
-    function _fuelEco() internal view returns (address) {
-        return worldCore.modules(LastmoorKeys.FUEL_ECONOMY);
+    function _requireModule(bytes32 key) internal view {
+        if (msg.sender != _mod(key)) revert Unauthorized();
     }
 
     function _gt() internal view returns (uint64) {
         return worldCore.gameTime();
-    }
-
-    function _fleets() internal view returns (IFleetRegistry) {
-        return IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
     }
 
     function _baseURI() internal pure override returns (string memory) {
@@ -147,26 +124,21 @@ contract PlanetManager is ERC721, IPlanetManager {
         worldCore = IWorldCore(worldCore_);
     }
 
-    function discoverPlanet(address finder, bytes32 coordHash, uint64 sectorId)
-        external
-        onlyModule
-        returns (uint256 planetId)
-    {
+    function discoverPlanet(address finder, bytes32 coordHash, uint64 sectorId) external returns (uint256 planetId) {
+        _requireModule(LastmoorKeys.NAVIGATION_ENGINE);
+        if (coordHash == bytes32(0) || _planetCoordExists[coordHash]) revert InvalidParam();
         planetId = nextPlanetId++;
-        _planets[planetId] = Planet({
-            coordHash: coordHash,
-            zeroSaltCoordHash: bytes32(0),
-            sectorId: sectorId,
-            lastActiveAt: _gt(),
-            veinRemaining: 100_000e18,
-            miningTaxBps: 1000,
-            refineTaxBps: 500,
-            activeBerths: 0,
-            buildingLevels: [uint8(1), 0, 0, 1, 0],
-            isPublic: false
-        });
-        planetCoordExists[coordHash] = true;
-        address fuelMod = _fuelEco();
+        Planet storage p = _planets[planetId];
+        p.coordHash = coordHash;
+        p.sectorId = sectorId;
+        p.lastActiveAt = _gt();
+        p.veinRemaining = 100_000e18;
+        p.miningTaxBps = 1000;
+        p.refineTaxBps = 500;
+        p.buildingLevels[LastmoorKeys.LINE_MINING] = 1;
+        p.buildingLevels[LastmoorKeys.LINE_BERTH] = 1;
+        _planetCoordExists[coordHash] = true;
+        address fuelMod = _mod(LastmoorKeys.FUEL_ECONOMY);
         if (fuelMod != address(0)) IFuelEconomy(fuelMod).registerPlanet(planetId, coordHash);
         _mint(finder, planetId);
         emit PlanetDiscovered(planetId, finder, coordHash, sectorId);
@@ -174,7 +146,9 @@ contract PlanetManager is ERC721, IPlanetManager {
 
     function setPlanetTaxes(uint256 planetId, uint16 miningTaxBps, uint16 refineTaxBps) external whenNotPaused {
         _requirePlanetOwner(planetId);
-        if (miningTaxBps > MAX_TAX_BPS || refineTaxBps > MAX_TAX_BPS) revert InvalidTaxRate();
+        if (miningTaxBps > MAX_TAX_BPS || refineTaxBps > MAX_TAX_BPS) revert InvalidParam();
+        address stakeMod = _mod(LastmoorKeys.MINING_STAKE_MANAGER);
+        if (stakeMod != address(0)) IMiningStakeManager(stakeMod).checkpointPlanet(planetId);
         Planet storage p = _planets[planetId];
         p.miningTaxBps = miningTaxBps;
         p.refineTaxBps = refineTaxBps;
@@ -184,34 +158,44 @@ contract PlanetManager is ERC721, IPlanetManager {
         _requirePlanetOwner(planetId);
         Planet storage p = _planets[planetId];
         if (isPublic) {
-            if (zeroSaltCoordHash == bytes32(0)) revert ZeroCoordHash();
-            if (zeroSaltCoordHash == LastmoorKeys.SILENTPORT_SALT_ZERO_HASH) revert CoordAlreadyUsed();
-            if (zeroSaltCoordHash != p.zeroSaltCoordHash && zeroSaltCoordHash != p.coordHash && planetCoordExists[zeroSaltCoordHash]) {
-                revert CoordAlreadyUsed();
+            if (zeroSaltCoordHash == bytes32(0) || zeroSaltCoordHash == LastmoorKeys.SILENTPORT_SALT_ZERO_HASH) {
+                revert InvalidParam();
+            }
+            // Once bound to a public zeroSaltCoordHash, lock it permanently to prevent fake-coord swapping
+            if (p.zeroSaltCoordHash != bytes32(0) && zeroSaltCoordHash != p.zeroSaltCoordHash) {
+                revert InvalidParam();
+            }
+            if (zeroSaltCoordHash != p.zeroSaltCoordHash && zeroSaltCoordHash != p.coordHash && _planetCoordExists[zeroSaltCoordHash]) {
+                revert InvalidParam();
             }
             p.zeroSaltCoordHash = zeroSaltCoordHash;
-            planetCoordExists[zeroSaltCoordHash] = true;
+            _planetCoordExists[zeroSaltCoordHash] = true;
         }
         p.isPublic = isPublic;
     }
 
     function dock(uint256 fleetId, uint256 planetId, uint32 hoursToBuy) external whenNotPaused {
-        if (hoursToBuy == 0 || hoursToBuy > 720) revert InvalidHours();
+        if (hoursToBuy == 0 || hoursToBuy > 720) revert InvalidParam();
         (IFleetRegistry fleets, IFleetRegistry.Fleet memory f) = _requireFleetOwner(fleetId);
-        if (f.status != LastmoorKeys.STATUS_ACTIVE) revert FleetNotActive();
+        if (f.status != LastmoorKeys.STATUS_ACTIVE) revert InvalidState();
 
-        address radar = worldCore.modules(LastmoorKeys.COMBAT_RADAR);
+        address radar = _mod(LastmoorKeys.COMBAT_RADAR);
         if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) revert FleetSpatiallyLocked();
 
         Planet storage p = _planets[planetId];
-        if (f.coordHash != _planetHash(p)) revert CoordMismatch();
-        if (p.activeBerths >= _maxBerths(p)) revert BerthFull();
+        if (f.coordHash != _planetHash(p)) revert InvalidParam();
+        if (p.activeBerths >= _maxBerths(p)) revert InvalidState();
 
-        address vault = _vault();
+        // 20% unconditional protocol FUEL burn sink (even on own planet) + 80% to planet owner
+        uint256 totalFee = uint256(hoursToBuy) * DOCK_FEE_PER_HOUR;
+        uint256 burnAmt = (totalFee * 2_000 + 9_999) / 10_000;
+        address vault = _mod(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
-            IResourceVault(vault).transferResource(
-                msg.sender, _ownerOf(planetId), LastmoorKeys.ID_FUEL, uint256(hoursToBuy) * DOCK_FEE_PER_HOUR
-            );
+            IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_FUEL, burnAmt);
+            address pOwner = _ownerOf(planetId);
+            if (pOwner != msg.sender) {
+                IResourceVault(vault).transferResource(msg.sender, pOwner, LastmoorKeys.ID_FUEL, totalFee - burnAmt);
+            }
         }
 
         uint64 gt = _gt();
@@ -226,7 +210,7 @@ contract PlanetManager is ERC721, IPlanetManager {
 
     function undock(uint256 fleetId) external whenNotPaused {
         (IFleetRegistry fleets, IFleetRegistry.Fleet memory f) = _requireFleetOwner(fleetId);
-        if (!_dockSessions[fleetId].docked) revert FleetNotDocked();
+        if (!_dockSessions[fleetId].docked) revert InvalidState();
 
         uint256 planetId = _releaseBerthAndWork(fleetId, _gt());
         fleets.setFleetStatus(fleetId, _nextFleetStatus(f.durabilityBps));
@@ -235,14 +219,14 @@ contract PlanetManager is ERC721, IPlanetManager {
 
     function evict(uint256 fleetId) external whenNotPaused {
         DockSession storage ds = _dockSessions[fleetId];
-        if (!ds.docked) revert FleetNotDocked();
+        if (!ds.docked) revert InvalidState();
 
-        IFleetRegistry fleets = _fleets();
+        IFleetRegistry fleets = IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory f = fleets.getFleet(fleetId);
         bool isDerelictOrGone = (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT);
 
         uint64 gt = _gt();
-        if (!isDerelictOrGone && gt <= ds.paidUntil) revert DockNotExpired();
+        if (!isDerelictOrGone && gt <= ds.paidUntil) revert InvalidState();
 
         uint256 planetId = _releaseBerthAndWork(fleetId, gt);
         if (!isDerelictOrGone) {
@@ -251,44 +235,36 @@ contract PlanetManager is ERC721, IPlanetManager {
         emit FleetEvicted(fleetId, planetId, msg.sender);
     }
 
+    /// @notice Called by FleetRegistry.markDerelict to cleanly release expired docked berth & work sessions.
+    function releaseDerelictBerth(uint256 fleetId) external {
+        _requireModule(LastmoorKeys.FLEET_REGISTRY);
+        if (!_dockSessions[fleetId].docked) return;
+        uint256 planetId = _releaseBerthAndWork(fleetId, _gt());
+        emit FleetEvicted(fleetId, planetId, msg.sender);
+    }
+
     function startMining(uint256 fleetId, uint256 planetId) external whenNotPaused {
         _requireFleetOwner(fleetId);
-        _requireDockedAt(fleetId, planetId);
-        uint64 gt = _gt();
-        if (gt >= _dockSessions[fleetId].paidUntil) revert DockNotExpired();
-        if (_miningSessions[fleetId].active) revert AlreadyWorking();
+        uint64 gt = _requireDockedAt(fleetId, planetId, true);
+        if (_miningSessions[fleetId].active) revert InvalidState();
 
         Planet storage p = _planets[planetId];
         uint16 lockedTax = p.miningTaxBps;
-        _miningSessions[fleetId] = WorkSession({
-            planetId: planetId,
-            startedAt: gt,
-            lockedTaxBps: lockedTax,
-            recipeId: 0,
-            lockedLevel: p.buildingLevels[LastmoorKeys.LINE_MINING],
-            active: true
-        });
+        _openWork(_miningSessions[fleetId], planetId, gt, lockedTax, 0, p.buildingLevels[LastmoorKeys.LINE_MINING]);
         _addActiveMiner(planetId, fleetId);
         emit MiningStarted(fleetId, planetId, lockedTax);
     }
 
     function startRefining(uint256 fleetId, uint256 planetId, uint256 recipeId) external whenNotPaused {
         _requireFleetOwner(fleetId);
-        _requireDockedAt(fleetId, planetId);
-        if (_refiningSessions[fleetId].active) revert AlreadyWorking();
+        uint64 gt = _requireDockedAt(fleetId, planetId, true);
+        if (_refiningSessions[fleetId].active) revert InvalidState();
 
         Planet storage p = _planets[planetId];
         uint8 refLv = p.buildingLevels[LastmoorKeys.LINE_REFINING];
         if (recipeId != 1 || refLv == 0) revert InvalidRecipe();
         uint16 lockedTax = p.refineTaxBps;
-        _refiningSessions[fleetId] = WorkSession({
-            planetId: planetId,
-            startedAt: _gt(),
-            lockedTaxBps: lockedTax,
-            recipeId: recipeId,
-            lockedLevel: refLv,
-            active: true
-        });
+        _openWork(_refiningSessions[fleetId], planetId, gt, lockedTax, recipeId, refLv);
         emit RefiningStarted(fleetId, planetId, recipeId, lockedTax);
     }
 
@@ -314,34 +290,35 @@ contract PlanetManager is ERC721, IPlanetManager {
         taxPaid = (grossOut * ws.lockedTaxBps) / 10_000;
         netOut = grossOut - taxPaid;
 
-        address vault = _vault();
-        if (vault != address(0)) {
-            IResourceVault(vault).debitFleetCargo(fleetId, LastmoorKeys.ID_SILICON_IRON, inputAmount);
-            IResourceVault(vault).creditFleetCargo(fleetId, LastmoorKeys.ID_HEX_STEEL, netOut);
-            if (taxPaid > 0) {
-                IResourceVault(vault).mintResource(_ownerOf(ws.planetId), LastmoorKeys.ID_HEX_STEEL, taxPaid);
-            }
+        IResourceVault vault = IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT));
+        vault.debitFleetCargo(fleetId, LastmoorKeys.ID_SILICON_IRON, inputAmount);
+        vault.creditFleetCargo(fleetId, LastmoorKeys.ID_HEX_STEEL, netOut);
+        if (taxPaid > 0) {
+            vault.mintResource(_ownerOf(ws.planetId), LastmoorKeys.ID_HEX_STEEL, taxPaid);
         }
         emit RefiningSettled(fleetId, ws.planetId, netOut, taxPaid);
     }
 
     function upgradeBuilding(uint256 planetId, uint8 line) external whenNotPaused {
         _requirePlanetOwner(planetId);
-        if (line > LastmoorKeys.LINE_REFINING) revert InvalidBuildingLine();
+        if (line > LastmoorKeys.LINE_REFINING) revert InvalidParam();
 
-        address fuelMod = _fuelEco();
+        address fuelMod = _mod(LastmoorKeys.FUEL_ECONOMY);
         if (fuelMod == address(0) || IFuelEconomy(fuelMod).fuelExtractorLevel(planetId) == 0) {
             revert FuelExtractorRequired();
         }
         Planet storage p = _planets[planetId];
         uint8 prevLevel = p.buildingLevels[line];
-        if (prevLevel >= MAX_BUILDING_LEVEL) revert MaxLevelReached();
+        if (prevLevel >= MAX_BUILDING_LEVEL) revert InvalidState();
         uint8 nextLevel = prevLevel + 1;
 
-        address vault = _vault();
-        if (vault != address(0)) {
-            IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, uint256(nextLevel) * 500e18);
+        if (line == LastmoorKeys.LINE_MINING) {
+            address stakeMod = _mod(LastmoorKeys.MINING_STAKE_MANAGER);
+            if (stakeMod != address(0)) IMiningStakeManager(stakeMod).checkpointPlanet(planetId);
         }
+
+        IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT))
+            .burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, uint256(nextLevel) * 500e18);
 
         p.buildingLevels[line] = nextLevel;
         p.lastActiveAt = _gt();
@@ -356,7 +333,8 @@ contract PlanetManager is ERC721, IPlanetManager {
         Planet storage p = _planets[planetId];
         uint64 gt = _gt();
         uint256 pendingTax = 0;
-        uint256 simVein = p.veinRemaining;
+        uint256 vein = p.veinRemaining;
+        uint256 simVein = vein;
         uint256[] storage miners = _planetActiveMiners[planetId];
         for (uint256 i = 0; i < miners.length; ++i) {
             WorkSession storage ws = _miningSessions[miners[i]];
@@ -370,7 +348,7 @@ contract PlanetManager is ERC721, IPlanetManager {
         snap = PlanetMarketSnapshot({
             planetId: planetId,
             sectorId: p.sectorId,
-            veinRemaining: p.veinRemaining,
+            veinRemaining: vein,
             pendingUnsettledTax: pendingTax,
             activeBerths: p.activeBerths,
             maxBerths: _maxBerths(p),
@@ -399,7 +377,7 @@ contract PlanetManager is ERC721, IPlanetManager {
     }
 
     function isPlanetCoord(bytes32 coordHash) external view returns (bool) {
-        return planetCoordExists[coordHash];
+        return _planetCoordExists[coordHash];
     }
 
     function getDockSession(uint256 fleetId) external view returns (uint256 planetId, uint64 paidUntil, bool docked) {
@@ -411,7 +389,20 @@ contract PlanetManager is ERC721, IPlanetManager {
         return _planets[planetId].veinRemaining;
     }
 
-    function consumeVein(uint256 planetId, uint256 maxAmount) external onlyModule returns (uint256 taken) {
+    function getPlanetActiveBerths(uint256 planetId) external view returns (uint16) {
+        return _planets[planetId].activeBerths;
+    }
+
+    function getPlanetMiningTaxBps(uint256 planetId) external view returns (uint16) {
+        return _planets[planetId].miningTaxBps;
+    }
+
+    function getPlanetCoordHash(uint256 planetId) external view returns (bytes32) {
+        return _planetHash(_planets[planetId]);
+    }
+
+    function consumeVein(uint256 planetId, uint256 maxAmount) external returns (uint256 taken) {
+        _requireModule(LastmoorKeys.MINING_STAKE_MANAGER);
         Planet storage p = _planets[planetId];
         taken = maxAmount > p.veinRemaining ? p.veinRemaining : maxAmount;
         p.veinRemaining -= taken;
@@ -422,13 +413,34 @@ contract PlanetManager is ERC721, IPlanetManager {
         return _planets[planetId].buildingLevels[line];
     }
 
-    function isFleetAtShipyard(uint256 fleetId, uint256 planetId, bytes32 fleetCoordHash) external view returns (bool) {
-        Planet storage p = _planets[planetId];
-        if (p.buildingLevels[LastmoorKeys.LINE_SHIPYARD] == 0) return false;
+    /// @notice Strict shipyard check: fleet MUST be actively docked with unexpired paidUntil (G6-B10).
+    function isFleetAtShipyard(uint256 fleetId, uint256 planetId, bytes32) external view returns (bool) {
+        if (_planets[planetId].buildingLevels[LastmoorKeys.LINE_SHIPYARD] == 0) return false;
         DockSession storage ds = _dockSessions[fleetId];
-        if (ds.docked && ds.planetId == planetId) return true;
-        bytes32 h = _planetHash(p);
-        return h != bytes32(0) && fleetCoordHash == h;
+        return ds.docked && ds.planetId == planetId && _gt() < ds.paidUntil;
+    }
+
+    function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
+        address cur = _ownerOf(tokenId);
+        if (cur != address(0) && to != address(0)) {
+            if (_planets[tokenId].activeBerths > 0) revert InvalidState();
+            address stakeMod = _mod(LastmoorKeys.MINING_STAKE_MANAGER);
+            if (stakeMod != address(0) && IMiningStakeManager(stakeMod).planetStakedShipCount(tokenId) > 0) {
+                revert InvalidState();
+            }
+        }
+        return super._update(to, tokenId, auth);
+    }
+
+    function _openWork(WorkSession storage ws, uint256 planetId, uint64 gt, uint16 taxBps, uint256 recipeId, uint8 lv)
+        internal
+    {
+        ws.planetId = planetId;
+        ws.startedAt = gt;
+        ws.lockedTaxBps = taxBps;
+        ws.recipeId = recipeId;
+        ws.lockedLevel = lv;
+        ws.active = true;
     }
 
     function _nextFleetStatus(uint16 durBps) internal pure returns (uint8) {
@@ -446,17 +458,13 @@ contract PlanetManager is ERC721, IPlanetManager {
         if (_refiningSessions[fleetId].active) {
             _refiningSessions[fleetId].active = false;
         }
-        address fuelMod = _fuelEco();
-        if (fuelMod != address(0)) {
-            IFuelEconomy(fuelMod).settleFuelHarvestForFleet(fleetId);
-        }
         ds.docked = false;
         Planet storage p = _planets[planetId];
         if (p.activeBerths > 0) p.activeBerths -= 1;
     }
 
     function _requirePlanetOwner(uint256 planetId) internal view {
-        if (_ownerOf(planetId) != msg.sender) revert NotPlanetOwner();
+        if (_ownerOf(planetId) != msg.sender) revert Unauthorized();
     }
 
     function _requireFleetOwner(uint256 fleetId)
@@ -464,14 +472,15 @@ contract PlanetManager is ERC721, IPlanetManager {
         view
         returns (IFleetRegistry fleets, IFleetRegistry.Fleet memory f)
     {
-        fleets = _fleets();
+        fleets = IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY));
         f = fleets.getFleet(fleetId);
-        if (f.owner != msg.sender) revert NotFleetOwner();
+        if (f.owner != msg.sender) revert Unauthorized();
     }
 
-    function _requireDockedAt(uint256 fleetId, uint256 planetId) internal view {
+    function _requireDockedAt(uint256 fleetId, uint256 planetId, bool checkExpiry) internal view returns (uint64 gt) {
         DockSession storage ds = _dockSessions[fleetId];
-        if (!ds.docked || ds.planetId != planetId) revert FleetNotDocked();
+        gt = _gt();
+        if (!ds.docked || ds.planetId != planetId || (checkExpiry && gt >= ds.paidUntil)) revert InvalidState();
     }
 
     function _settleMiningInternal(uint256 fleetId, uint64 gt) internal returns (uint256 netYield, uint256 taxPaid) {
@@ -485,14 +494,13 @@ contract PlanetManager is ERC721, IPlanetManager {
         taxPaid = (gross * ws.lockedTaxBps) / 10_000;
         netYield = gross - taxPaid;
 
-        address vault = _vault();
-        if (vault != address(0)) {
-            address fuelMod = _fuelEco();
-            uint256 rid = fuelMod != address(0) ? IFuelEconomy(fuelMod).planetResourceType(ws.planetId) : LastmoorKeys.ID_SILICON_IRON;
-            if (rid == 0) rid = LastmoorKeys.ID_SILICON_IRON;
-            if (netYield > 0) IResourceVault(vault).creditFleetCargo(fleetId, rid, netYield);
-            if (taxPaid > 0) IResourceVault(vault).mintResource(_ownerOf(ws.planetId), rid, taxPaid);
-        }
+        address fuelMod = _mod(LastmoorKeys.FUEL_ECONOMY);
+        uint256 rid = fuelMod != address(0) ? IFuelEconomy(fuelMod).planetResourceType(ws.planetId) : LastmoorKeys.ID_SILICON_IRON;
+        if (rid == 0) rid = LastmoorKeys.ID_SILICON_IRON;
+
+        IResourceVault vault = IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT));
+        if (netYield > 0) vault.creditFleetCargo(fleetId, rid, netYield);
+        if (taxPaid > 0) vault.mintResource(_ownerOf(ws.planetId), rid, taxPaid);
 
         emit MiningSettled(fleetId, ws.planetId, netYield, taxPaid);
     }

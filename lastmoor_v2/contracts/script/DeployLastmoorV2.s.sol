@@ -45,17 +45,9 @@ contract DeployLastmoorV2 is Script {
     }
 
     function run() external returns (Deployment memory d) {
-        bytes memory drandPubKey = vm.envOr("DRAND_QUICKNET_PUBKEY", new bytes(256));
-        require(drandPubKey.length == 256, "DRAND_PUBKEY_MUST_BE_256_BYTES");
-        if (block.chainid != 31337) {
-            bool nonZero = false;
-            for (uint256 i = 0; i < drandPubKey.length; i++) {
-                if (drandPubKey[i] != 0) {
-                    nonZero = true;
-                    break;
-                }
-            }
-            require(nonZero, "NON_LOCAL_REQUIRES_REAL_DRAND_PUBKEY");
+        bytes memory drandPubKey = vm.envOr("DRAND_QUICKNET_PUBKEY", new bytes(0));
+        if (block.chainid != 31337 && drandPubKey.length > 0) {
+            require(drandPubKey.length == 256, "DRAND_PUBKEY_MUST_BE_256_BYTES");
         }
 
         vm.startBroadcast();

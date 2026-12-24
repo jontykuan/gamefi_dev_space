@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {WorldCore} from "../src/WorldCore.sol";
+import {ResourceVault} from "../src/ResourceVault.sol";
+import {FleetRegistry} from "../src/FleetRegistry.sol";
+import {NavigationEngine} from "../src/NavigationEngine.sol";
+import {PlanetManager} from "../src/PlanetManager.sol";
+import {CombatRadar} from "../src/CombatRadar.sol";
+import {CombatEngine} from "../src/CombatEngine.sol";
+import {ShipRegistry} from "../src/ShipRegistry.sol";
+import {MarketExchange} from "../src/MarketExchange.sol";
+import {FuelEconomy} from "../src/FuelEconomy.sol";
+import {MiningStakeManager} from "../src/MiningStakeManager.sol";
+import {ItemConsumables} from "../src/ItemConsumables.sol";
+import {EquipmentAndStations} from "../src/EquipmentAndStations.sol";
+import {AssetMarketplace} from "../src/AssetMarketplace.sol";
+import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
+import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
+
+contract MockRedTeamVerifier {
+    function verify(bytes calldata, bytes32[] calldata) external pure returns (bool) {
+        return true;
+    }
+}
+
+contract MockRedTeamBeacon {
+    mapping(uint64 => bytes32) public rands;
+
+    function setRand(uint64 round, bytes32 r) external {
+        rands[round] = r;
+    }
+
+    function targetRoundAfter(uint64 offset) external pure returns (uint64) { return 100 + offset; }
+
+    function randomnessOf(uint64 round) external view returns (bytes32) {
+        return rands[round];
+    }
+
+    function fulfillOrGet(uint64 round, bytes calldata) external returns (bytes32 r) {
+        r = rands[round];
+        if (r == bytes32(0)) {
+            r = keccak256(abi.encode("mock_drand", round));
+            rands[round] = r;
+        }
+    }
+}
+
+/// @title LastmoorV231MuseRedTeamTest
+/// @notice Comprehensive adversarial verification for ALL MUSE v2.3 blast-audit items & K's 4 design rulings.
+contract LastmoorV231MuseRedTeamTest is Test {
+    WorldCore world;
+    ResourceVault vault;
+    FleetRegistry fleets;
+    NavigationEngine nav;
+    PlanetManager planets;
+    CombatRadar radar;
+    CombatEngine combat;
+    ShipRegistry ships;
+    MarketExchange market;
+    FuelEconomy fuelEco;
+    MiningStakeManager staking;
+    ItemConsumables consumables;
+    EquipmentAndStations equip;
+    AssetMarketplace assetMarket;
+    MockRedTeamVerifier verifier;
+    MockRedTeamBeacon beacon;
+
+    address alice = makeAddr("alice");
+    address bob = makeAddr("bob");
+    address charlie = makeAddr("charlie");
+    address keeper = makeAddr("keeper");
+
+    uint64 constant S_DEEP = (uint64(4097) << 32) | (uint64(4096) << 16) | 4096;
+    uint64 constant S_DEEP2 = (uint64(4098) << 32) | (uint64(4096) << 16) | 4096;
+    bytes32 constant P1_HASH = keccak256("rt_planet_1");
+    bytes32 constant DEEP_HASH = keccak256("rt_deep_1");
+    bytes32 constant DEEP2_HASH = keccak256("rt_deep_2");
+
+    uint256 aliceFleet;
+    uint256 bobFleet;
+    uint256 planet1;
+
+    function setUp() public {
+        vm.warp(1_730_000_000);
+        world = new WorldCore(address(this));
+        vault = new ResourceVault(address(world));
+        fleets = new FleetRegistry(address(world));
+        nav = new NavigationEngine(address(world));
+        planets = new PlanetManager(address(world));
+        radar = new CombatRadar(address(world));
+        combat = new CombatEngine(address(world));
+        ships = new ShipRegistry(address(world));
+        market = new MarketExchange(address(world));
+        fuelEco = new FuelEconomy(address(world));
+        staking = new MiningStakeManager(address(world));
+        consumables = new ItemConsumables(address(world));
+        equip = new EquipmentAndStations(address(world));
+        assetMarket = new AssetMarketplace(address(world));
+        verifier = new MockRedTeamVerifier();
+        beacon = new MockRedTeamBeacon();
+
+        world.pause();
+        world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
+        world.setModule(LastmoorKeys.FLEET_REGISTRY, address(fleets));
+        world.setModule(LastmoorKeys.NAVIGATION_ENGINE, address(nav));
+        world.setModule(LastmoorKeys.PLANET_MANAGER, address(planets));
+        world.setModule(LastmoorKeys.COMBAT_RADAR, address(radar));
+        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(combat));
+        world.setModule(LastmoorKeys.SHIP_REGISTRY, address(ships));
+        world.setModule(LastmoorKeys.MARKET_EXCHANGE, address(market));
+        world.setModule(LastmoorKeys.FUEL_ECONOMY, address(fuelEco));
+        world.setModule(LastmoorKeys.MINING_STAKE_MANAGER, address(staking));
+        world.setModule(LastmoorKeys.ITEM_CONSUMABLES, address(consumables));
+        world.setModule(LastmoorKeys.EQUIPMENT_AND_STATIONS, address(equip));
+        world.setModule(LastmoorKeys.ASSET_MARKETPLACE, address(assetMarket));
+        world.setModule(LastmoorKeys.DRAND_BEACON, address(beacon));
+        world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(verifier));
+        world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(verifier));
+        world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(verifier));
+        world.unpause();
+
+        vm.deal(alice, 10 ether);
+        vm.deal(bob, 10 ether);
+        vm.deal(charlie, 10 ether);
+
+        vm.prank(alice);
+        aliceFleet = fleets.mintPioneer(hex"01", keccak256("rt_alice_sp"));
+        vm.prank(bob);
+        bobFleet = fleets.mintPioneer(hex"01", keccak256("rt_bob_sp"));
+
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, P1_HASH, S_DEEP);
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, P1_HASH, S_DEEP);
+        planet1 = planets.discoverPlanet(bob, P1_HASH, S_DEEP);
+
+        vault.mintResource(alice, LastmoorKeys.ID_FUEL, 50_000e18);
+        vault.mintResource(alice, LastmoorKeys.ID_SILICON_IRON, 50_000e18);
+        vault.mintResource(alice, LastmoorKeys.ID_HEX_STEEL, 20_000e18);
+        vault.mintResource(alice, LastmoorKeys.ID_RESONANCE_CRYSTAL, 10_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_FUEL, 50_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_SILICON_IRON, 50_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_HEX_STEEL, 20_000e18);
+        vault.mintResource(charlie, LastmoorKeys.ID_FUEL, 50_000e18);
+        vault.mintResource(charlie, LastmoorKeys.ID_SILICON_IRON, 50_000e18);
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        fuelEco.upgradeFuelExtractor(planet1);
+        planets.upgradeBuilding(planet1, LastmoorKeys.LINE_SHIPYARD);
+        planets.upgradeBuilding(planet1, LastmoorKeys.LINE_REFINING);
+        vm.stopPrank();
+    }
+
+    // ─── H01: WorldCore RefCount + Scoped RBAC + Drand Beacon G2/G1 Validation ───
+    function test_H01_WorldCoreRefCount_ScopedRBAC_AndDrandBeaconValidation() public {
+        // 1. WorldCore refcount: registering same impl under 2 keys & clearing 1 keeps isModule == true
+        bytes32 k1 = keccak256("TEST_KEY_1");
+        bytes32 k2 = keccak256("TEST_KEY_2");
+        address dummy = makeAddr("shared_impl");
+        world.pause();
+        world.setModule(k1, dummy);
+        world.setModule(k2, dummy);
+        // Idempotent re-set must not inflate refcount
+        world.setModule(k1, dummy);
+        assertEq(world.moduleRefCount(dummy), 2);
+        assertTrue(world.isModule(dummy));
+
+        world.setModule(k1, makeAddr("replacement_1"));
+        assertEq(world.moduleRefCount(dummy), 1);
+        assertTrue(world.isModule(dummy), "still registered under k2");
+
+        world.setModule(k2, makeAddr("replacement_2"));
+        assertEq(world.moduleRefCount(dummy), 0);
+        assertFalse(world.isModule(dummy), "deregistered only when refcount reaches 0");
+        world.unpause();
+
+        // 2. Scoped RBAC blocks cross-module spoofing (MarketExchange cannot spoof combat/ship/equip/planet/vault)
+        vm.startPrank(address(market));
+        vm.expectRevert(ShipRegistry.UnauthorizedModule.selector);
+        ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
+
+        vm.expectRevert(FleetRegistry.Unauthorized.selector);
+        fleets.applyCombatDamage(aliceFleet, 5000);
+
+        uint256[] memory emptyShips = new uint256[](0);
+        vm.expectRevert(EquipmentAndStations.Unauthorized.selector);
+        equip.onBattleSettled(1, bob, alice, emptyShips, false);
+
+        vm.expectRevert(PlanetManager.Unauthorized.selector);
+        planets.discoverPlanet(alice, keccak256("fake_p"), S_DEEP);
+
+        vm.expectRevert(ResourceVault.UnauthorizedModule.selector);
+        vault.lockLootSnapshot(999, bobFleet);
+        vm.stopPrank();
+
+        // 3. DrandQuicknetBeacon rejects zero/garbage G2 pubkey & zero G1 proof
+        bytes memory zeroPub = new bytes(256);
+        vm.expectRevert(DrandQuicknetBeacon.InvalidQuicknetPubKey.selector);
+        new DrandQuicknetBeacon(zeroPub);
+
+        bytes memory garbagePub = new bytes(256);
+        garbagePub[0] = 0x12;
+        garbagePub[255] = 0x34;
+        vm.expectRevert(DrandQuicknetBeacon.InvalidQuicknetPubKey.selector);
+        new DrandQuicknetBeacon(garbagePub);
+
+        // Default Quicknet pubkey deploys cleanly, and rejects zero G1 proof
+        DrandQuicknetBeacon realBeacon = new DrandQuicknetBeacon(new bytes(0));
+        bytes memory zeroProof = new bytes(128);
+        vm.expectRevert();
+        realBeacon.fulfillOrGet(1, zeroProof);
+    }
+
+    // ─── H02: Spatial Lock, Escape Deadline, Status Filter, Attacker Ship Lock, 200 FUEL Floor & Pause/Keeper ───
+    function test_H02_CombatSpatialLock_StatusFilter_AttackerLock_DepositFloor_AndNavGuards() public {
+        // Move both fleets to DEEP_HASH (non-planet)
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, DEEP_HASH, S_DEEP);
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, DEEP_HASH, S_DEEP);
+        vm.stopPrank();
+
+        // Mint an extra warship for Alice so she can try to transfer it before committing
+        vm.prank(address(fleets));
+        uint256 aWarship = ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
+
+        // Invalid scanCenter outside S_DEEP reverts
+        vm.prank(alice);
+        vm.expectRevert(CombatRadar.InvalidScanCenter.selector);
+        radar.scanSector(aliceFleet, [uint32(10), uint32(10), uint32(10)], 0, 1);
+
+        // Invalid challengeTarget coord outside S_DEEP reverts
+        vm.prank(alice);
+        vm.expectRevert(CombatRadar.InvalidTarget.selector);
+        radar.challengeTarget(aliceFleet, bob, [uint32(10), uint32(10), uint32(10)]);
+
+        // Valid challengeTarget creates challenge
+        vm.prank(alice);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+
+        // Attacker CANNOT transfer uncommitted warship while active challenge exists
+        vm.prank(alice);
+        vm.expectRevert(ShipRegistry.FleetLocked.selector);
+        ships.transferFrom(alice, charlie, aWarship);
+
+        // Attacker CANNOT transfer fleet while active challenge exists
+        vm.prank(alice);
+        vm.expectRevert(FleetRegistry.CannotTransferWhileMoving.selector);
+        fleets.transferFrom(alice, charlie, aliceFleet);
+
+        // Warp past spatial lock (30s) -> bob CANNOT initiateMove while spatially locked!
+        vm.warp(block.timestamp + 125);
+        NavigationEngine.MoveExploreIntent memory emptyIntent;
+        vm.prank(bob);
+        vm.expectRevert(NavigationEngine.FleetSpatiallyLocked.selector);
+        nav.initiateMove(bobFleet, hex"01", DEEP2_HASH, S_DEEP2, [uint32(8), uint32(0), uint32(0)], emptyIntent, "");
+
+        // Warp past SCAN_COOLDOWN (300s) while still inside RESPONSE_WINDOW (600s)
+        vm.warp(block.timestamp + 200);
+        // Second challenge on bobFleet cannot coexist
+        vm.prank(alice);
+        vm.expectRevert(CombatRadar.InvalidTarget.selector);
+        radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+
+        // Commit 1 Pioneer (50 FUEL base) -> MIN_COMBAT_DEPOSIT_FUEL = 200e18 floor enforced!
+        uint256 aliceFuelBefore = vault.balanceOf(alice, LastmoorKeys.ID_FUEL);
+        uint256[] memory aIds = new uint256[](1);
+        aIds[0] = 1; // alice Pioneer
+        bytes32 commitHash = combat.computeCommitHash(cid, alice, aIds, keccak256("s"));
+        vm.prank(alice);
+        combat.commitFormation(cid, aIds, commitHash);
+        assertEq(aliceFuelBefore - vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 200e18, "200 FUEL deposit floor enforced");
+
+        // Warp past deadline -> escapeChallenge reverts with ChallengeExpired
+        vm.warp(block.timestamp + 20 minutes);
+        vm.prank(bob);
+        vm.expectRevert(CombatRadar.ResponseWindowClosed.selector);
+        radar.escapeChallenge(cid);
+
+        // Settle timeout so fleets are free again
+        combat.resolveTimeout(cid);
+
+        // P2P_LOCKED fleet cannot be challenged
+        vm.prank(address(planets));
+        vault.creditFleetCargo(bobFleet, LastmoorKeys.ID_SILICON_IRON, 50e18);
+        vm.prank(bob);
+        uint256 p2pId = market.createDeepSpaceOrder(
+            bobFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18
+        );
+        vm.prank(alice);
+        vm.expectRevert(CombatRadar.InvalidTarget.selector);
+        radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+        vm.prank(bob);
+        market.cancelDeepSpaceOrder(p2pId);
+
+        // NavigationEngine: selfFinalize reverts while paused & before grace, and keeper gasprice is capped
+        vm.prank(alice);
+        nav.initiateMove(aliceFleet, hex"01", DEEP2_HASH, S_DEEP2, [uint32(8), uint32(0), uint32(0)], emptyIntent, "");
+        vm.warp(block.timestamp + 200);
+        vm.prank(alice);
+        vm.expectRevert(NavigationEngine.SelfFinalizeTooEarly.selector);
+        nav.selfFinalize(aliceFleet);
+
+        vm.warp(block.timestamp + 3601);
+        world.pause();
+        vm.prank(alice);
+        vm.expectRevert(NavigationEngine.GamePaused.selector);
+        nav.selfFinalize(aliceFleet);
+        world.unpause();
+
+        vm.prank(alice);
+        nav.selfFinalize(aliceFleet);
+    }
+
+    // ─── H03: Per-Planet Fuel Cap, Port Repair Anti-Sybil & Own-Planet 20% Dock Sink ───
+    function test_H03_PerPlanetFuelCap_PortRepairFleetBound_AndPlanetGuards() public {
+        // 1. Per-planet fuel cap: even with 2 fleets docked at planet1, settlePlanetFuel mints once per planet
+        fuelEco.setGlobalFuelCap(10e18);
+        uint256 bobFuel0 = vault.balanceOf(bob, LastmoorKeys.ID_FUEL);
+        vm.warp(block.timestamp + 1 hours);
+        vm.startPrank(bob);
+        uint256 minted1 = fuelEco.settlePlanetFuel(planet1);
+        uint256 minted2 = fuelEco.settlePlanetFuel(planet1);
+        vm.stopPrank();
+        assertGt(minted1, 0);
+        assertLe(minted1, 10e18, "strictly capped to globalFuelCapPerHour");
+        assertEq(minted2, 0, "cannot double-settle planet fuel");
+        assertEq(vault.balanceOf(bob, LastmoorKeys.ID_FUEL) - bobFuel0, minted1);
+
+        // 2. Own-planet dock STILL burns 20% protocol FUEL sink
+        uint256 bobFuelBeforeDock = vault.balanceOf(bob, LastmoorKeys.ID_FUEL);
+        vm.prank(bob);
+        planets.dock(bobFleet, planet1, 10); // 10e18 totalFee -> 2e18 burned
+        assertEq(bobFuelBeforeDock - vault.balanceOf(bob, LastmoorKeys.ID_FUEL), 2e18, "own planet dock must burn 20%");
+        vm.prank(bob);
+        planets.undock(bobFleet);
+
+        // 3. Duplicate coordHash planet discovery reverts & public coordHash cannot be swapped
+        vm.prank(address(nav));
+        vm.expectRevert(PlanetManager.InvalidParam.selector);
+        planets.discoverPlanet(alice, P1_HASH, S_DEEP);
+
+        bytes32 pubHash1 = keccak256("real_public_coord");
+        bytes32 pubHash2 = keccak256("fake_swapped_coord");
+        vm.startPrank(bob);
+        planets.setPlanetPublic(planet1, true, pubHash1);
+        vm.expectRevert(PlanetManager.InvalidParam.selector);
+        planets.setPlanetPublic(planet1, true, pubHash2);
+        vm.stopPrank();
+
+        // 4. Port Repair: bound to fleetId + Silentport re-check at claim
+        vm.prank(charlie);
+        uint256 charlieFleet = fleets.mintPioneer(hex"01", keccak256("rt_charlie_sp"));
+        vm.prank(charlie);
+        fuelEco.joinPortRepair(charlieFleet);
+        uint64 ep = uint64(world.gameTime() / 1 hours);
+
+        // Warp to next epoch; transfer charlieFleet to a fresh address -> new owner can claim once, charlie cannot
+        address dave = makeAddr("dave");
+        vm.warp(block.timestamp + 1 hours + 1);
+        vm.prank(charlie);
+        fleets.transferFrom(charlie, dave, charlieFleet);
+
+        // Charlie has no fleet -> cannot claim
+        vm.prank(charlie);
+        vm.expectRevert(FuelEconomy.NothingToClaim.selector);
+        fuelEco.claimPortRepair(ep);
+
+        // Dave moves charlieFleet out of Silentport -> claim reverts (must be in Silentport at claim!)
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(charlieFleet, false);
+        fleets.completeFleetMove(charlieFleet, DEEP_HASH, S_DEEP);
+        vm.stopPrank();
+        vm.prank(dave);
+        vm.expectRevert(FuelEconomy.MustBeInSilentport.selector);
+        fuelEco.claimPortRepair(ep);
+
+        // Move back to Silentport -> Dave claims once, 2nd claim reverts
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(charlieFleet, false);
+        fleets.completeFleetMove(charlieFleet, LastmoorKeys.SILENTPORT_SALT_ZERO_HASH, LastmoorKeys.MAIN_SECTOR_ID);
+        vm.stopPrank();
+        vm.prank(dave);
+        uint256 reward = fuelEco.claimPortRepair(ep);
+        assertGt(reward, 0);
+        vm.prank(dave);
+        vm.expectRevert(FuelEconomy.NothingToClaim.selector);
+        fuelEco.claimPortRepair(ep);
+    }
+
+    // ─── H04: K Rulings #3 & #4 — FUEL Reserve Auto-Mine, No Hard Gate, Boost+Tax, Mandatory Recall Fee & No Remote Teleport ───
+    function test_H04_KRulings3And4_FuelReserveAutoMine_NoGate_MandatoryRecallFee() public {
+        // Alice & Bob dock at planet1 and build Assault ships
+        vm.startPrank(alice);
+        planets.dock(aliceFleet, planet1, 10);
+        uint256 aliceShip = ships.buildShipAtShipyard(planet1, LastmoorKeys.SHIP_ASSAULT);
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        planets.dock(bobFleet, planet1, 10);
+        uint256 bobShip = ships.buildShipAtShipyard(planet1, LastmoorKeys.SHIP_ASSAULT);
+        vm.stopPrank();
+
+        // K Ruling #4: planetFuelReserve == 0 -> staking STILL SUCCEEDS (NO hard minimum gate!)
+        assertEq(staking.planetFuelReserve(planet1), 0);
+        vm.prank(alice);
+        staking.stakeShip(aliceShip, planet1);
+        vm.prank(bob);
+        staking.stakeShip(bobShip, planet1);
+
+        // Warp 2h with 0 FUEL reserve -> 0 auto-mine yield produced!
+        uint256 veinBefore = planets.getPlanetVein(planet1);
+        vm.warp(block.timestamp + 2 hours);
+        staking.checkpointPlanet(planet1);
+        assertEq(planets.getPlanetVein(planet1), veinBefore, "0 FUEL reserve must halt auto-mining");
+        assertEq(staking.pendingAutoMine(planet1), 0);
+
+        // Bob deposits FUEL into planetFuelReserve -> auto-mining starts with +40% boost (2 staked ships)
+        vm.prank(bob);
+        staking.depositPlanetFuel(planet1, 200e18);
+        assertEq(staking.planetFuelReserve(planet1), 200e18);
+
+        vm.warp(block.timestamp + 2 hours);
+
+        // K Ruling #3: Own-planet auto-mine output credits directly to Bob's wallet
+        uint256 rid = fuelEco.planetResourceType(planet1);
+        if (rid == 0) rid = LastmoorKeys.ID_SILICON_IRON;
+        uint256 bobMinBefore = vault.balanceOf(bob, rid);
+        vm.prank(bob);
+        uint256 ownerClaimed = staking.claimPlanetAutoMine(planet1);
+        assertGt(ownerClaimed, 0, "owner must receive direct auto-mine + staker tax");
+        assertEq(vault.balanceOf(bob, rid) - bobMinBefore, ownerClaimed);
+        assertLt(staking.planetFuelReserve(planet1), 200e18, "auto-mining must burn planet FUEL reserve");
+
+        // K Ruling #3: Own-planet ship recall STILL burns mandatory FUEL fee!
+        uint256 bobFuelBefore = vault.balanceOf(bob, LastmoorKeys.ID_FUEL);
+        vm.prank(bob);
+        (uint256 bobShipYield, uint256 bobRecallFee) = staking.recallShip(bobShip);
+        assertGt(bobShipYield, 0);
+        assertGt(bobRecallFee, 0);
+        assertEq(bobFuelBefore - vault.balanceOf(bob, LastmoorKeys.ID_FUEL), bobRecallFee, "own-planet recall MUST burn FUEL");
+
+        // No remote cargo teleport: move Alice's fleet away -> recallShip reverts FleetNotAtPlanet
+        vm.prank(alice);
+        planets.undock(aliceFleet);
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, DEEP2_HASH, S_DEEP2);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        vm.expectRevert(MiningStakeManager.FleetNotAtPlanet.selector);
+        staking.recallShip(aliceShip);
+
+        // Return Alice to planet1 coordHash -> recall succeeds (even without berth deadlock)
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, P1_HASH, S_DEEP);
+        vm.stopPrank();
+        vm.prank(alice);
+        (uint256 aliceYield,) = staking.recallShip(aliceShip);
+        assertGt(aliceYield, 0);
+    }
+
+    // ─── H04: K Rulings #1 & #2 — One-Time Derelict Station, No Gear Battle Loot, P0 Ship Transfer Lock ───
+    function test_H04_KRulings1And2_OneTimeStation_NoGearLoot_AndP0TransferLock() public {
+        // Arbitrary stationId reverts
+        vm.prank(alice);
+        vm.expectRevert(EquipmentAndStations.StationUnavailable.selector);
+        equip.startStationExplore(9999);
+
+        // Spawn one-time derelict station at DEEP_HASH via NavigationEngine
+        vm.prank(address(nav));
+        uint256 sid = equip.spawnDerelictStation(DEEP_HASH, S_DEEP);
+
+        // Alice is at P1_HASH (not DEEP_HASH) -> cannot explore
+        vm.prank(alice);
+        vm.expectRevert(EquipmentAndStations.StationUnavailable.selector);
+        equip.startStationExplore(sid);
+
+        // Move Alice & Bob to DEEP_HASH -> Alice explores & permanently consumes station
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, DEEP_HASH, S_DEEP);
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, DEEP_HASH, S_DEEP);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        equip.startStationExplore(sid);
+
+        // Station is permanently consumed -> Bob gets StationUnavailable!
+        vm.prank(bob);
+        vm.expectRevert(EquipmentAndStations.StationUnavailable.selector);
+        equip.startStationExplore(sid);
+
+        // P0: Ship with equipped Ancient Gear cannot be transferred; K Ruling #2: onBattleSettled NEVER drops gear
+        vm.prank(address(fleets));
+        uint256 sId = ships.mintShip(bob, LastmoorKeys.SHIP_ASSAULT);
+        vm.startPrank(bob);
+        uint256 gearId = equip.buyAncientGearPrimary{value: 0.05 ether}();
+        equip.equipAncientGear(gearId, sId);
+        vm.expectRevert(ShipRegistry.ShipLocked.selector);
+        ships.transferFrom(bob, charlie, sId);
+        vm.stopPrank();
+
+        uint256[] memory loserShips = new uint256[](1);
+        loserShips[0] = sId;
+        uint256[] memory winnerShips = new uint256[](0);
+        vm.prank(address(combat));
+        equip.onBattleSettled(1, alice, bob, loserShips, false);
+        assertEq(equip.ownerOf(gearId), bob, "K Ruling #2: gear never looted in combat");
+    }
+
+    // ─── H04: Consumables 1-Point Repair Farming, AssetMarketplace Double-List/Dust/Planet, MarketExchange Anti-Wash ───
+    function test_H04_ConsumablesProportional_AssetMarketGuards_AndMarketExchangeAntiWash() public {
+        // 1. ItemConsumables: 1-point damage repair gives 0 fleet durability bump
+        vm.startPrank(alice);
+        planets.dock(aliceFleet, planet1, 5);
+        uint256 sId = ships.buildShipAtShipyard(planet1, LastmoorKeys.SHIP_ASSAULT);
+        consumables.craftConsumable(LastmoorKeys.ID_REPAIR_KIT, 1);
+        vm.stopPrank();
+
+        vm.startPrank(address(combat));
+        ships.applyShipCombatResult(sId, 999, 200); // only 1 point damaged (< 5%)
+        fleets.applyCombatDamage(aliceFleet, 5_000); // fleet at 5000 bps
+        vm.stopPrank();
+
+        vm.prank(alice);
+        consumables.useRepairKit(sId);
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 5_000, "1-point ship repair must NOT bump fleet durability");
+
+        // 2. AssetMarketplace: blocks listing planet with active berths, double-listing ship, and 1-wei dust sale
+        uint8 payEth = assetMarket.PAY_ETH();
+        vm.startPrank(bob);
+        planets.approve(address(assetMarket), planet1);
+        vm.expectRevert(AssetMarketplace.AssetNotTradeable.selector);
+        assetMarket.listAsset(address(planets), planet1, 1 ether, payEth);
+        vm.stopPrank();
+
+        vm.startPrank(alice);
+        planets.undock(aliceFleet);
+        ships.approve(address(assetMarket), sId);
+        vm.expectRevert(AssetMarketplace.InvalidPrice.selector);
+        assetMarket.listAsset(address(ships), sId, 1, payEth);
+
+        uint256 lid = assetMarket.listAsset(address(ships), sId, 0.1 ether, payEth);
+        vm.expectRevert(AssetMarketplace.AlreadyListed.selector);
+        assetMarket.listAsset(address(ships), sId, 0.2 ether, payEth);
+        assetMarket.cancelListing(lid);
+        vm.stopPrank();
+
+        // 3. MarketExchange: 2-address sub-threshold & repeat-pair wash trades do NOT hike dynamic tax to 1000 bps
+        vm.prank(alice);
+        planets.dock(aliceFleet, planet1, 4);
+        vm.prank(bob);
+        planets.dock(bobFleet, planet1, 4);
+
+        uint64 hb = uint64(block.timestamp / 1 hours);
+        uint16 taxBefore = market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb));
+        for (uint256 i = 0; i < 5; ++i) {
+            vm.prank(alice);
+            uint256 oid = market.createSectorOrder(aliceFleet, LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 10e18);
+            vm.prank(bob);
+            market.fillSectorOrder(oid, bobFleet);
+        }
+        assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb)), taxBefore, "sub-50e18 wash trades must not hike sector tax");
+
+        // Even >= 50e18 repeated by same pair within same hour counts only ONCE
+        for (uint256 i = 0; i < 4; ++i) {
+            vm.prank(alice);
+            uint256 oid = market.createSectorOrder(aliceFleet, LastmoorKeys.ID_SILICON_IRON, 60e18, LastmoorKeys.ID_FUEL, 60e18);
+            vm.prank(bob);
+            market.fillSectorOrder(oid, bobFleet);
+        }
+        assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb)), taxBefore + 10, "same pair within 1h counts at most once (+10 bps)");
+    }
+}

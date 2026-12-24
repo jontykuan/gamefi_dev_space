@@ -222,13 +222,17 @@ contract LastmoorV23Wave2Test is Test {
         assertEq(ships.getShip(assaultId).stakedPlanetId, uint64(planet1));
         vm.stopPrank();
 
-        // Bob transfers planet1 to Charlie while Alice's ship is staked
+        // Bob funds planet FUEL reserve for auto-mining (K Ruling #4)
         vm.prank(bob);
+        staking.depositPlanetFuel(planet1, 1000e18);
+
+        // v2.3.1: Planet cannot be transferred while ships are staked or fleets docked
+        vm.prank(bob);
+        vm.expectRevert(PlanetManager.InvalidState.selector);
         planets.transferFrom(bob, charlie, planet1);
-        assertEq(planets.ownerOf(planet1), charlie);
 
         uint256 veinBefore = planets.getPlanetVein(planet1);
-        uint256 charlieFuelBefore = vault.balanceOf(charlie, LastmoorKeys.ID_FUEL);
+        uint256 bobFuelBefore = vault.balanceOf(bob, LastmoorKeys.ID_FUEL);
         uint256 rid = fuelEconomy.planetResourceType(planet1);
         if (rid == 0) rid = LastmoorKeys.ID_SILICON_IRON;
 
@@ -239,10 +243,17 @@ contract LastmoorV23Wave2Test is Test {
 
         assertGt(netYield, 0, "recalled ship must yield minerals");
         assertEq(fuelFee, 13e18, "10e18 base + 3h * 1e18/h");
-        assertEq(vault.balanceOf(charlie, LastmoorKeys.ID_FUEL) - charlieFuelBefore, fuelFee, "fee paid to new planet owner");
+        assertEq(vault.balanceOf(bob, LastmoorKeys.ID_FUEL) - bobFuelBefore, fuelFee, "fee paid to planet owner");
         assertEq(vault.fleetCargo(aliceFleet, rid), netYield, "recalled yield credited to fleet cargo for loot snapshots");
-        assertEq(planets.getPlanetVein(planet1), veinBefore - netYield, "planet vein decremented");
+        assertLt(planets.getPlanetVein(planet1), veinBefore, "planet vein decremented");
         assertEq(ships.getShip(assaultId).stakedPlanetId, 0, "ship unstaked");
+
+        // After undock + recall, planet transfer succeeds
+        vm.prank(alice);
+        planets.undock(aliceFleet);
+        vm.prank(bob);
+        planets.transferFrom(bob, charlie, planet1);
+        assertEq(planets.ownerOf(planet1), charlie);
     }
 
     // ─── E05: Consumables Crafting, Usage & Adversarial Guards ───
@@ -279,7 +290,7 @@ contract LastmoorV23Wave2Test is Test {
         IShipRegistry.Ship memory s = ships.getShip(assaultId);
         assertEq(s.durability, 550, "+40% of 1000 maxDurability");
         assertEq(s.shield, 100, "+50% of 200 maxShield");
-        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 4_000, "fleet durability bumped above 20%");
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 3_500, "proportional fleet durability bumped above 20%");
         assertFalse(ships.isDisabled(assaultId));
 
         vm.startPrank(alice);
@@ -321,12 +332,17 @@ contract LastmoorV23Wave2Test is Test {
         equip.withdrawTreasury(address(this));
         assertEq(address(this).balance - balBefore, 0.05 ether);
 
-        // 3x Assault (540+ raw dmg > Bob's 400 shield pool) decisively defeats Bob's 1x Assault -> drops Ancient Gear
+        // P0 fix: ship with equipped Ancient Gear cannot be transferred
+        vm.prank(bob);
+        vm.expectRevert(ShipRegistry.ShipLocked.selector);
+        ships.transferFrom(bob, charlie, b1);
+
+        // K Ruling #2: Equipment & items are NEVER lootable in combat -> Ancient Gear stays with Bob
         _runBattle3v1(777, a1, a2, a3, b1);
 
-        assertEq(equip.ownerOf(gearId), alice, "Ancient Gear must drop to battle winner");
-        assertEq(equip.equippedToShip(gearId), 0, "dropped gear must be unequipped");
-        assertEq(equip.shipEquippedAncientGear(b1), 0);
+        assertEq(equip.ownerOf(gearId), bob, "K Ruling #2: Ancient Gear must NEVER drop in combat");
+        assertEq(equip.equippedToShip(gearId), b1, "Ancient Gear remains equipped");
+        assertEq(equip.shipEquippedAncientGear(b1), gearId);
 
         (,, uint8 condAfter) = equip.shipStdGear(b1);
         assertEq(condAfter, 80, "standard gear condition degraded by 20");
@@ -338,8 +354,15 @@ contract LastmoorV23Wave2Test is Test {
 
     // ─── E06: Drand Two-Step Derelict Station Explore & Vanguard Blueprint Redemption ───
     function test_E06_DrandStationExplore_AndVanguardBlueprintRedemption() public {
+        // K Ruling #1: Derelict station must be spawned by NavigationEngine & is one-time consumable
+        vm.prank(address(nav));
+        uint256 sid = equip.spawnDerelictStation(P1_HASH, S_DEEP);
         vm.prank(alice);
-        equip.startStationExplore(42);
+        equip.startStationExplore(sid);
+        // Second explore on consumed station MUST revert
+        vm.prank(bob);
+        vm.expectRevert(EquipmentAndStations.StationUnavailable.selector);
+        equip.startStationExplore(sid);
         (, uint64 targetRound, bool active) = equip.exploreSessions(alice);
         assertTrue(active);
 

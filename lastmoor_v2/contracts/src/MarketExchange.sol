@@ -12,9 +12,9 @@ import {
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title MarketExchange
-/// @notice Dual-track atomic trading via ResourceVault (zero trade-specific ZK circuits):
-///         1) Sector Market: BOTH maker and taker MUST be STATUS_DOCKED at a planet (same sector or COMM relay).
-///         2) Deep-Space P2P Stall: ONLY at non-planet coordinates with identical coordHash; no self-trade.
+/// @notice Hardened v2.3.1 Dual-track atomic trading:
+///         1) Sector Market: docked-only, pair-deduped & min-volume gated dynamic tax (anti-wash griefing).
+///         2) Deep-Space P2P Stall: non-planet coordToSector verified + 100 bps ceil protocol burn tax.
 contract MarketExchange is ERC1155Holder {
     struct SectorOrder {
         address maker;
@@ -44,7 +44,11 @@ contract MarketExchange is ERC1155Holder {
 
     uint16 public baseTradeTaxBps = 200;
     uint16 public maxTradeTaxBps = 1000;
-    mapping(uint64 => mapping(uint64 => uint32)) public hourlyTradeCount; // sectorId => hourBucket => count
+    uint16 public constant DEEP_SPACE_TAX_BPS = 100;
+    uint256 public constant MIN_DENSITY_VOLUME = 50e18;
+
+    mapping(uint64 => mapping(uint64 => uint32)) public hourlyTradeCount;
+    mapping(uint64 => mapping(uint64 => mapping(bytes32 => bool))) public pairCountedInHour;
 
     uint256 public nextSectorOrderId = 1;
     uint256 public nextDeepSpaceOrderId = 1;
@@ -156,14 +160,23 @@ contract MarketExchange is ERC1155Holder {
 
         uint64 hourBucket = worldCore.gameTime() / 3600;
         uint32 density = hourlyTradeCount[o.sectorId][hourBucket];
-        hourlyTradeCount[o.sectorId][hourBucket] = density + 1;
+        // Pair-deduped & min-volume gated density increment prevents 2-address tax wash griefing (G6-B09)
+        if (o.buyAmount >= MIN_DENSITY_VOLUME) {
+            bytes32 pairHash = o.maker < msg.sender
+                ? keccak256(abi.encode(o.maker, msg.sender))
+                : keccak256(abi.encode(msg.sender, o.maker));
+            if (!pairCountedInHour[o.sectorId][hourBucket][pairHash]) {
+                pairCountedInHour[o.sectorId][hourBucket][pairHash] = true;
+                hourlyTradeCount[o.sectorId][hourBucket] = density + 1;
+            }
+        }
         appliedTaxBps = currentDynamicTaxBps(density);
 
         o.open = false;
 
         address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
-            uint256 tax = (o.buyAmount * appliedTaxBps) / 10_000;
+            uint256 tax = (o.buyAmount * appliedTaxBps + 9_999) / 10_000;
             uint256 makerNet = o.buyAmount - tax;
             IResourceVault(vault).transferResource(msg.sender, o.maker, o.buyResourceId, makerNet);
             if (tax > 0) {
@@ -201,6 +214,8 @@ contract MarketExchange is ERC1155Holder {
         IFleetRegistry.Fleet memory f = fleets.getFleet(fleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
         if (f.sectorId == LastmoorKeys.MAIN_SECTOR_ID) revert DeepSpaceP2PForbiddenInMainSector();
+        // Verify plaintextCoords belong to the fleet's actual sector (prevents fake-coord spoofing)
+        if (LastmoorKeys.coordToSector(plaintextCoords) != f.sectorId) revert CoordHashMismatch();
         address pm = worldCore.modules(LastmoorKeys.PLANET_MANAGER);
         if (pm != address(0) && IPlanetManager(pm).isPlanetCoord(f.coordHash)) revert CannotP2POnPlanetCoord();
         if (f.status != LastmoorKeys.STATUS_ACTIVE && f.status != LastmoorKeys.STATUS_DISABLED) {
@@ -236,7 +251,6 @@ contract MarketExchange is ERC1155Holder {
         emit DeepSpaceOrderCreated(orderId, msg.sender, fleetId, plaintextCoords, f.coordHash);
     }
 
-    /// @notice Safety exit: cancels deep-space P2P order and restores previousStatus without resurrecting DISABLED/DERELICT.
     function cancelDeepSpaceOrder(uint256 orderId) external {
         DeepSpaceOrder storage o = deepSpaceOrders[orderId];
         if (!o.open) revert OrderNotOpen();
@@ -273,7 +287,12 @@ contract MarketExchange is ERC1155Holder {
         o.open = false;
         address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
-            IResourceVault(vault).transferResource(msg.sender, o.maker, o.buyResourceId, o.buyAmount);
+            uint256 tax = (o.buyAmount * DEEP_SPACE_TAX_BPS + 9_999) / 10_000;
+            uint256 makerNet = o.buyAmount - tax;
+            IResourceVault(vault).transferResource(msg.sender, o.maker, o.buyResourceId, makerNet);
+            if (tax > 0) {
+                IResourceVault(vault).burnResource(msg.sender, o.buyResourceId, tax);
+            }
             IResourceVault(vault).transferResource(address(this), msg.sender, o.sellResourceId, o.sellAmount);
         }
 
