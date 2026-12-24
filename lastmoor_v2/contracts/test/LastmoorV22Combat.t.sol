@@ -11,6 +11,7 @@ import {PlanetManager} from "../src/PlanetManager.sol";
 import {FuelEconomy} from "../src/FuelEconomy.sol";
 import {CombatRadar} from "../src/CombatRadar.sol";
 import {CombatEngine} from "../src/CombatEngine.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract MockAlwaysTrueVerifier {
@@ -30,6 +31,8 @@ contract LastmoorV22CombatTest is Test {
     CombatRadar radar;
     CombatEngine combat;
     MockAlwaysTrueVerifier verifier;
+    Poseidon2Hasher poseidon2;
+    bytes32 constant DEEP_SALT = bytes32(uint256(123456789));
 
     address owner = address(0xA001);
     address alice = address(0xB001);
@@ -57,6 +60,7 @@ contract LastmoorV22CombatTest is Test {
         radar = new CombatRadar(address(world));
         combat = new CombatEngine(address(world));
         verifier = new MockAlwaysTrueVerifier();
+        poseidon2 = new Poseidon2Hasher();
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
@@ -70,6 +74,7 @@ contract LastmoorV22CombatTest is Test {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(verifier));
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, address(poseidon2));
         world.unpause();
         vm.stopPrank();
 
@@ -85,7 +90,7 @@ contract LastmoorV22CombatTest is Test {
         // Move Alice & Bob into deep-space sector S_DEEP (outside Silentport safe zone)
         vm.startPrank(address(nav));
         fleets.setFleetMoving(aliceFleet, false);
-        fleets.completeFleetMove(aliceFleet, keccak256("alice_deep"), S_DEEP);
+        fleets.completeFleetMove(aliceFleet, poseidon2.hashCoord([uint32(32776), uint32(32768), uint32(32768)], DEEP_SALT), S_DEEP);
         fleets.setFleetMoving(bobFleet, false);
         fleets.completeFleetMove(bobFleet, keccak256("bob_deep"), S_DEEP);
         vm.stopPrank();
@@ -591,7 +596,7 @@ contract LastmoorV22CombatTest is Test {
         // Alice initiates direct targeted challenge exposing her own coord + target coord (Ruling 1A)
         uint32[3] memory deepCoord = [uint32(32776), uint32(32768), uint32(32768)];
         vm.prank(alice);
-        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
         assertGt(cid1, 0);
 
         // Before attacker commits, spatial lock is NOT active (Ruling 2C) -> Bob can dock to escape!
@@ -609,7 +614,7 @@ contract LastmoorV22CombatTest is Test {
         planets.undock(bobFleet);
         vm.warp(block.timestamp + 6 minutes);
         vm.prank(alice);
-        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
 
         // Attacker commits 1 ship -> activates spatial lock after 60s escape window (Ruling 2C)
         uint256[] memory aIds = new uint256[](1);

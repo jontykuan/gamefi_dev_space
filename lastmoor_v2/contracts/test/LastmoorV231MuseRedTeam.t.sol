@@ -17,6 +17,7 @@ import {ItemConsumables} from "../src/ItemConsumables.sol";
 import {EquipmentAndStations} from "../src/EquipmentAndStations.sol";
 import {AssetMarketplace} from "../src/AssetMarketplace.sol";
 import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract MockRedTeamVerifier {
@@ -66,6 +67,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
     AssetMarketplace assetMarket;
     MockRedTeamVerifier verifier;
     MockRedTeamBeacon beacon;
+    Poseidon2Hasher poseidon2;
 
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
@@ -74,8 +76,10 @@ contract LastmoorV231MuseRedTeamTest is Test {
 
     uint64 constant S_DEEP = (uint64(4097) << 32) | (uint64(4096) << 16) | 4096;
     uint64 constant S_DEEP2 = (uint64(4098) << 32) | (uint64(4096) << 16) | 4096;
-    bytes32 constant P1_HASH = keccak256("rt_planet_1");
-    bytes32 constant DEEP_HASH = keccak256("rt_deep_1");
+    bytes32 constant P1_SALT = bytes32(uint256(311111));
+    bytes32 constant DEEP_SALT = bytes32(uint256(322222));
+    bytes32 P1_HASH;
+    bytes32 DEEP_HASH;
     bytes32 constant DEEP2_HASH = keccak256("rt_deep_2");
 
     uint256 aliceFleet;
@@ -100,6 +104,9 @@ contract LastmoorV231MuseRedTeamTest is Test {
         assetMarket = new AssetMarketplace(address(world));
         verifier = new MockRedTeamVerifier();
         beacon = new MockRedTeamBeacon();
+        poseidon2 = new Poseidon2Hasher();
+        P1_HASH = poseidon2.hashCoord([uint32(32776), uint32(32768), uint32(32768)], P1_SALT);
+        DEEP_HASH = poseidon2.hashCoord([uint32(32776), uint32(32768), uint32(32768)], DEEP_SALT);
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
@@ -119,6 +126,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(verifier));
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, address(poseidon2));
         world.unpause();
 
         vm.deal(alice, 10 ether);
@@ -184,7 +192,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
 
         vm.expectRevert(FleetRegistry.Unauthorized.selector);
-        fleets.applyCombatDamage(aliceFleet, 5000);
+        fleets.syncFleetDurability(aliceFleet, 5000, false);
 
         uint256[] memory emptyShips = new uint256[](0);
         vm.expectRevert(EquipmentAndStations.Unauthorized.selector);
@@ -238,11 +246,11 @@ contract LastmoorV231MuseRedTeamTest is Test {
         // Invalid challengeTarget coord outside S_DEEP reverts
         vm.prank(alice);
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(10), uint32(10), uint32(10)]);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, [uint32(10), uint32(10), uint32(10)]);
 
         // Valid challengeTarget creates challenge
         vm.prank(alice);
-        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
 
         // Attacker CANNOT transfer uncommitted warship while active challenge exists
         vm.prank(alice);
@@ -275,7 +283,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         // Second challenge on bobFleet cannot coexist
         vm.prank(alice);
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
 
         // Warp past deadline -> escapeChallenge reverts with ChallengeExpired
         vm.warp(block.timestamp + 20 minutes);
@@ -291,11 +299,11 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vault.creditFleetCargo(bobFleet, LastmoorKeys.ID_SILICON_IRON, 50e18);
         vm.prank(bob);
         uint256 p2pId = market.createDeepSpaceOrder(
-            bobFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18
+            bobFleet, [uint32(32776), uint32(32768), uint32(32768)], DEEP_SALT, LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18
         );
         vm.prank(alice);
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
         vm.prank(bob);
         market.cancelDeepSpaceOrder(p2pId);
 
@@ -357,8 +365,6 @@ contract LastmoorV231MuseRedTeamTest is Test {
         // 4. Port Repair: bound to fleetId + Silentport re-check at claim
         vm.prank(charlie);
         uint256 charlieFleet = fleets.mintPioneer(hex"01", keccak256("rt_charlie_sp"));
-        vm.prank(address(combat));
-        fleets.applyCombatDamage(charlieFleet, 2000);
         vm.prank(charlie);
         fuelEco.joinPortRepair(charlieFleet);
         uint64 ep = uint64(world.gameTime() / 1 hours);
@@ -632,12 +638,12 @@ contract LastmoorV231MuseRedTeamTest is Test {
         uint32[3] memory deepCoord = [uint32(32776), uint32(32768), uint32(32768)];
         vm.startPrank(alice);
         vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
-        radar.challengeTarget(aliceFleet, bob, [type(uint32).max, uint32(32768), uint32(32768)], deepCoord);
+        radar.challengeTarget(aliceFleet, bob, [type(uint32).max, uint32(32768), uint32(32768)], DEEP_SALT, deepCoord);
         vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
-        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(65536), uint32(32768), uint32(32768)]);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, [uint32(65536), uint32(32768), uint32(32768)]);
         // Out of radar range (distSq > 256, same sector boundary check -> 17 units away in adjacent sector fails sector check; 20 units away fails range)
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(32796), uint32(32768), uint32(32768)]);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, [uint32(32796), uint32(32768), uint32(32768)]);
         vm.stopPrank();
 
         // 4. Ruling 2C: Commit-triggered spatial lock scaled by formation size (4 ships -> 120s), escape refunds deposit!
@@ -648,7 +654,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vm.stopPrank();
 
         vm.prank(alice);
-        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, DEEP_SALT, deepCoord);
         // Before commit: lockAt == 0, not spatially locked even after 200s
         (,,,, uint64 lockAt0,,,) = radar.challenges(cid);
         assertEq(lockAt0, 0);
@@ -679,5 +685,78 @@ contract LastmoorV231MuseRedTeamTest is Test {
         radar.escapeChallenge(cid);
         assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), aliceFuelBefore, "attacker deposit refunded on escape");
         assertFalse(ships.isShipLocked(a2), "attacker ships unlocked on escape");
+    }
+
+    // ─── v2.3.4: On-Chain Poseidon2 Exact coordHash Verification + Close FleetRegistry Dual-Ledger Residuals ───
+    function test_V234_Poseidon2ExactCoordVerify_AndNoFleetEmergencyDesync() public {
+        // 1. Bit-exact match against real Noir/Barretenberg BN254 Poseidon2 test vectors (circuits/spawn & move_abs)
+        assertEq(
+            poseidon2.hashCoord([uint32(32771), uint32(32769), uint32(32775)], bytes32(uint256(987654321))),
+            bytes32(0x10878f0b9b942db5d1674bbc2950d0d24be114d77279662bd6a3a6f3e25359c4),
+            "must match Noir spawn H1 vector bit-for-bit"
+        );
+        assertEq(
+            poseidon2.hashCoord([uint32(32781), uint32(32764), uint32(32778)], bytes32(uint256(222222222))),
+            bytes32(0x2e3e0ed02b8d14b248661f6f3019460df24c2467e475797e5c1842a1c5a7c6ad),
+            "must match Noir move_abs H2 vector bit-for-bit"
+        );
+        vm.expectRevert(Poseidon2Hasher.InvalidFieldElement.selector);
+        poseidon2.hashCoord([uint32(32771), uint32(32769), uint32(32775)], bytes32(0));
+        uint256 fr = poseidon2.BN254_FR();
+        vm.expectRevert(Poseidon2Hasher.InvalidFieldElement.selector);
+        poseidon2.hashCoord([uint32(32771), uint32(32769), uint32(32775)], bytes32(fr));
+
+        // Move both fleets to non-planet DEEP_HASH at [32776, 32768, 32768] with DEEP_SALT
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, DEEP_HASH, S_DEEP);
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, DEEP_HASH, S_DEEP);
+        vm.stopPrank();
+
+        uint32[3] memory trueCoord = [uint32(32776), uint32(32768), uint32(32768)];
+        uint32[3] memory fakeSameSectorCoord = [uint32(32777), uint32(32768), uint32(32768)];
+
+        // 2. CombatRadar.challengeTarget rejects fake coord in same sector or wrong salt
+        vm.startPrank(alice);
+        vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
+        radar.challengeTarget(aliceFleet, bob, fakeSameSectorCoord, DEEP_SALT, trueCoord);
+        vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
+        radar.challengeTarget(aliceFleet, bob, trueCoord, bytes32(uint256(999999)), trueCoord);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, trueCoord, DEEP_SALT, trueCoord);
+        assertGt(cid, 0, "true coord + salt must succeed");
+        vm.stopPrank();
+
+        // 3. MarketExchange.createDeepSpaceOrder rejects fake coord in same sector or wrong salt
+        vm.prank(address(planets));
+        vault.creditFleetCargo(bobFleet, LastmoorKeys.ID_SILICON_IRON, 50e18);
+        // Clear active challenge on bob first via escape
+        vm.warp(block.timestamp + 20 minutes);
+        combat.resolveTimeout(cid);
+
+        vm.startPrank(bob);
+        vm.expectRevert(MarketExchange.CoordHashMismatch.selector);
+        market.createDeepSpaceOrder(bobFleet, fakeSameSectorCoord, DEEP_SALT, LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18);
+        vm.expectRevert(MarketExchange.CoordHashMismatch.selector);
+        market.createDeepSpaceOrder(bobFleet, trueCoord, bytes32(uint256(999999)), LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18);
+        uint256 oid = market.createDeepSpaceOrder(bobFleet, trueCoord, DEEP_SALT, LastmoorKeys.ID_SILICON_IRON, 50e18, LastmoorKeys.ID_FUEL, 10e18);
+        assertGt(oid, 0, "true coord + salt P2P order must succeed");
+        market.cancelDeepSpaceOrder(oid);
+        vm.stopPrank();
+
+        // 4. FleetRegistry dual-ledger residuals closed:
+        //    - emergencySelfRepair reverts InvalidState() when SHIP_REGISTRY is registered
+        //    - dead entrypoints applyCombatDamage & repairFleet removed from bytecode
+        vm.prank(address(combat));
+        ships.applyShipCombatResult(1, 0, 0);
+        assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DISABLED);
+        vm.prank(alice);
+        vm.expectRevert(FleetRegistry.InvalidState.selector);
+        fleets.emergencySelfRepair(aliceFleet);
+
+        (bool okDmg,) = address(fleets).call(abi.encodeWithSignature("applyCombatDamage(uint256,uint16)", aliceFleet, 100));
+        assertFalse(okDmg, "applyCombatDamage dead code must not exist");
+        (bool okRep,) = address(fleets).call(abi.encodeWithSignature("repairFleet(uint256,uint16)", aliceFleet, 100));
+        assertFalse(okRep, "repairFleet dead code must not exist");
     }
 }

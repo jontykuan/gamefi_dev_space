@@ -12,6 +12,7 @@ import {FuelEconomy} from "../src/FuelEconomy.sol";
 import {CombatRadar} from "../src/CombatRadar.sol";
 import {CombatEngine} from "../src/CombatEngine.sol";
 import {MarketExchange} from "../src/MarketExchange.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract MockV23Verifier {
@@ -34,14 +35,17 @@ contract LastmoorV23EconomyTest is Test {
     CombatEngine combat;
     MarketExchange market;
     MockV23Verifier verifier;
+    Poseidon2Hasher poseidon2;
 
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
     address charlie = makeAddr("charlie");
 
     uint64 constant S_DEEP = (uint64(4097) << 32) | (uint64(4096) << 16) | 4096;
-    bytes32 constant P1_HASH = keccak256("planet_1");
-    bytes32 constant DEEP_HASH = keccak256("deep_non_planet");
+    bytes32 constant P1_SALT = bytes32(uint256(111111));
+    bytes32 constant DEEP_SALT = bytes32(uint256(222222));
+    bytes32 P1_HASH;
+    bytes32 DEEP_HASH;
 
     uint256 aliceFleet;
     uint256 bobFleet;
@@ -60,6 +64,9 @@ contract LastmoorV23EconomyTest is Test {
         combat = new CombatEngine(address(world));
         market = new MarketExchange(address(world));
         verifier = new MockV23Verifier();
+        poseidon2 = new Poseidon2Hasher();
+        P1_HASH = poseidon2.hashCoord([uint32(32776), uint32(32768), uint32(32768)], P1_SALT);
+        DEEP_HASH = poseidon2.hashCoord([uint32(32776), uint32(32768), uint32(32768)], DEEP_SALT);
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
@@ -74,6 +81,7 @@ contract LastmoorV23EconomyTest is Test {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(verifier));
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(verifier));
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, address(poseidon2));
         world.unpause();
 
         // K Ruling #1: mintPioneer gives NO starter FUEL pack (relies on 3 free departures)
@@ -287,7 +295,7 @@ contract LastmoorV23EconomyTest is Test {
         planets.undock(bobFleet);
         vm.prank(alice);
         vm.expectRevert(MarketExchange.CannotP2POnPlanetCoord.selector);
-        market.createDeepSpaceOrder(aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18);
+        market.createDeepSpaceOrder(aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], P1_SALT, LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18);
 
         // Move both to non-planet DEEP_HASH -> P2P works!
         vm.startPrank(address(nav));
@@ -299,7 +307,7 @@ contract LastmoorV23EconomyTest is Test {
 
         vm.prank(alice);
         uint256 p2pId = market.createDeepSpaceOrder(
-            aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
+            aliceFleet, [uint32(32776), uint32(32768), uint32(32768)], DEEP_SALT, LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
         );
         vm.prank(bob);
         market.fillDeepSpaceOrder(p2pId, bobFleet);

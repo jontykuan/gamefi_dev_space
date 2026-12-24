@@ -8,6 +8,7 @@ import {
     IFleetRegistry,
     IPlanetManager,
     IShipRegistry,
+    IPoseidon2Hasher,
     ICombatRadar,
     ICombatEngine,
     LastmoorKeys
@@ -252,15 +253,23 @@ contract CombatRadar is ICombatRadar {
         fleets.touchActivity(scannerFleetId);
     }
 
-    /// @notice Direct target challenge (K Ruling 1A): attacker exposes plaintext scannerCoord and proves range to targetCoord.
+    /// @notice Direct target challenge (K Ruling 1A + v2.3.4): attacker proves exact coordHash preimage via Poseidon2 and range to targetCoord.
     function challengeTarget(
         uint256 scannerFleetId,
         address targetAddr,
         uint32[3] calldata scannerCoord,
+        bytes32 scannerSalt,
         uint32[3] calldata targetCoord
     ) external whenNotPaused returns (uint256 challengeId) {
         IFleetRegistry fleets = _fleets();
         uint64 scannerSector = _validateAndChargeScanner(scannerFleetId, 0);
+        address hasher = _mod(LastmoorKeys.POSEIDON2_HASHER);
+        if (
+            hasher == address(0)
+                || IPoseidon2Hasher(hasher).hashCoord(scannerCoord, scannerSalt) != _getFleet(scannerFleetId).coordHash
+        ) {
+            revert LastmoorKeys.InvalidCoord();
+        }
         uint256 targetFleetId = fleets.ownerFleetId(targetAddr);
         if (targetFleetId == 0 || targetFleetId == scannerFleetId || _isChallengeActive(targetFleetId, false)) {
             revert InvalidTarget();

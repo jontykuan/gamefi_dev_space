@@ -101,3 +101,26 @@
 - **WO-3 / Ruling 2C (Commit-Triggered Formation-Scaled Spatial Lock)**: Challenges start unlocked (`lockAt = 0`) until the attacker commits via `CombatEngine.commitFormation`, which calls `CombatRadar.activateSpatialLock(challengeId, shipCount)` to schedule `lockAt = gt + clamp(60 + (n - 1) * 20, 60, 300)` (`1 ship = 60s`, `4 ships = 120s`, `13+ ships = 300s cap`). Escaping during the escape window refunds the attacker's deposit and unlocks attacker ships; `cancelByEvade` reverts `InvalidPhase()` once defender commits.
 - **Rulings 3A & 4A (Confirmed Frozen)**: Shield damage stays excluded from win/loss & loot ratio (hull only); combat loot snapshot permanently excludes FUEL.
 - **Verification**: `forge test --summary` **42/42 PASS**; all 15 business contracts strictly `< 16,384 B` runtime bytecode (`NavigationEngine` 16,218 B, `PlanetManager` 16,194 B, `FleetRegistry` 15,381 B, `CombatRadar` 14,962 B, `CombatEngine` 14,762 B, `ShipRegistry` 14,252 B).
+
+
+---
+
+## v2.3.4 Addendum — On-Chain Poseidon2 Exact `coordHash` Verification & Dual-Ledger Closure (2026-12-24, Option A Approved by K)
+
+### 1. Standalone BN254 `Poseidon2Hasher` (`src/crypto/Poseidon2Hasher.sol`, 4,301 B runtime)
+- Deployed as a standalone module registered under `LastmoorKeys.POSEIDON2_HASHER` (wired in `DeployLastmoorV2.s.sol`).
+- Implements BN254 Poseidon2 (`t=4, d=5, Rf=8, Rp=56`) bit-for-bit identical to Noir / Barretenberg `std::hash::poseidon2_permutation` (~30.4k gas per `hashCoord` call).
+- Rejects `salt == 0` and `salt >= BN254_FR` with `InvalidFieldElement()`.
+- Verified bit-exact in Foundry against real Noir circuit vectors (`circuits/spawn/Prover.toml` `H1` and `circuits/move_abs/Prover.toml` `H2`).
+
+### 2. Cryptographic Preimage Enforcement on Attacker & Deep-Space P2P Exposure
+- **`CombatRadar.challengeTarget(scannerFleetId, targetAddr, scannerCoord, scannerSalt, targetCoord)`**: Verifies `IPoseidon2Hasher(hasher).hashCoord(scannerCoord, scannerSalt) == scanner.coordHash` before allowing a direct challenge. Attackers can no longer spoof a fake coordinate within the same sector and must genuinely expose their true coordinates ("hunter becomes prey").
+- **`MarketExchange.createDeepSpaceOrder(fleetId, plaintextCoords, makerSalt, ...)`**: Verifies `IPoseidon2Hasher(hasher).hashCoord(plaintextCoords, makerSalt) == fleet.coordHash`, closing deep-space P2P fake-coordinate spoofing.
+
+### 3. `FleetRegistry` Dual-Ledger Residual Closure
+- Permanently removed dead code `FleetRegistry.applyCombatDamage` and `FleetRegistry.repairFleet` (and from `IFleetRegistry`).
+- Gated `FleetRegistry.emergencySelfRepair` so it reverts `InvalidState()` whenever `LastmoorKeys.SHIP_REGISTRY` is registered, preventing players in full V2 deployments from wasting 500 `SILICON_IRON` on a fleet-only repair that would be overwritten by `ShipRegistry` SSOT (players use `ShipRegistry.emergencyRepairShip(shipId)`).
+
+### 4. Verification
+- `forge build --sizes --skip test`: All 16 business contracts strictly `< 16,384 B` runtime (`NavigationEngine` 16,218 B, `PlanetManager` 16,194 B, `CombatRadar` 15,216 B, `FleetRegistry` 15,008 B, `MarketExchange` 12,997 B, `Poseidon2Hasher` 4,301 B).
+- `forge test --summary`: **43/43 PASS** across all 6 suites (`LastmoorV22CombatTest` 12, `LastmoorV231MuseRedTeamTest` 8, `LastmoorV2AdversarialTest` 8, `LastmoorV2Phase1Test` 6, `LastmoorV23Wave2Test` 5, `LastmoorV23EconomyTest` 4).

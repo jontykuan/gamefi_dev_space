@@ -13,6 +13,7 @@ import {MarketExchange} from "../src/MarketExchange.sol";
 import {SpawnVerifier} from "../src/verifier/SpawnVerifier.sol";
 import {MoveAbsVerifier} from "../src/verifier/MoveAbsVerifier.sol";
 import {RadarEvadeVerifier} from "../src/verifier/RadarEvadeVerifier.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {IVerifier} from "../src/interfaces/IVerifier.sol";
 import {IFleetRegistry, LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
@@ -38,6 +39,7 @@ contract LastmoorV2AdversarialTest is Test {
     SpawnVerifier spawnVerifier;
     MoveAbsVerifier moveAbsVerifier;
     RadarEvadeVerifier radarEvadeVerifier;
+    Poseidon2Hasher poseidon2;
 
     uint256 alicePk = 0xA11CE;
     address alice;
@@ -75,6 +77,7 @@ contract LastmoorV2AdversarialTest is Test {
         spawnVerifier = new SpawnVerifier();
         moveAbsVerifier = new MoveAbsVerifier();
         radarEvadeVerifier = new RadarEvadeVerifier();
+        poseidon2 = new Poseidon2Hasher();
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
@@ -87,6 +90,7 @@ contract LastmoorV2AdversarialTest is Test {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(spawnVerifier));
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(moveAbsVerifier));
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(radarEvadeVerifier));
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, address(poseidon2));
         world.unpause();
 
         vm.startPrank(address(planets));
@@ -220,7 +224,7 @@ contract LastmoorV2AdversarialTest is Test {
         // Cannot self-repair while P2P_LOCKED (at non-planet coordinate H2 before planet exists)
         vm.prank(alice);
         uint256 oid = market.createDeepSpaceOrder(
-            fid, [uint32(32781), uint32(32764), uint32(32778)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
+            fid, [uint32(32781), uint32(32764), uint32(32778)], bytes32(uint256(222222222)), LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
         );
         vm.prank(alice);
         vm.expectRevert(FleetRegistry.FleetNotDisabled.selector);
@@ -293,7 +297,7 @@ contract LastmoorV2AdversarialTest is Test {
         // Spatial lock blocks P2P order creation (before planet discovery so non-planet coord check passes)
         vm.prank(alice);
         vm.expectRevert(MarketExchange.FleetSpatiallyLocked.selector);
-        market.createDeepSpaceOrder(aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], 1, 1, 2, 1);
+        market.createDeepSpaceOrder(aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], bytes32(uint256(222222222)), 1, 1, 2, 1);
 
         // Spatial lock blocks dock and tow
         vm.prank(address(nav));
@@ -351,10 +355,7 @@ contract LastmoorV2AdversarialTest is Test {
         assertLt(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), fuelBefore, ">64 cells must burn 3-axis fuel");
 
         // T1 Lifetime Port Repair cap on FuelEconomy (5,000e18 = 5 solo hourly epochs of 1,000e18)
-        world.pause();
-        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
-        world.unpause();
-        fleets.applyCombatDamage(fid, 2000);
+        // v2.3.3+: Port Repair requires no prior damage (new-player starter fund)
         for (uint256 e = 0; e < 6; ++e) {
             uint64 epoch = world.gameTime() / 3600;
             vm.prank(alice);

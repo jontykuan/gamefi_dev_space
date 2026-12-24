@@ -20,6 +20,7 @@ import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
 import {SpawnVerifier} from "../src/verifier/SpawnVerifier.sol";
 import {MoveAbsVerifier} from "../src/verifier/MoveAbsVerifier.sol";
 import {RadarEvadeVerifier} from "../src/verifier/RadarEvadeVerifier.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract DeployLastmoorV2 is Script {
@@ -42,6 +43,7 @@ contract DeployLastmoorV2 is Script {
         address spawnVerifier;
         address moveAbsVerifier;
         address radarEvadeVerifier;
+        address poseidon2Hasher;
     }
 
     function run() external returns (Deployment memory d) {
@@ -70,6 +72,7 @@ contract DeployLastmoorV2 is Script {
         d.spawnVerifier = address(new SpawnVerifier());
         d.moveAbsVerifier = address(new MoveAbsVerifier());
         d.radarEvadeVerifier = address(new RadarEvadeVerifier());
+        d.poseidon2Hasher = address(new Poseidon2Hasher());
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, d.resourceVault);
@@ -89,6 +92,7 @@ contract DeployLastmoorV2 is Script {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, d.spawnVerifier);
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, d.moveAbsVerifier);
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, d.radarEvadeVerifier);
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, d.poseidon2Hasher);
         world.unpause();
 
         vm.stopBroadcast();

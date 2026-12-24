@@ -17,6 +17,7 @@ library LastmoorKeys {
     bytes32 internal constant SPAWN_VERIFIER = keccak256("SPAWN_VERIFIER");
     bytes32 internal constant MOVE_ABS_VERIFIER = keccak256("MOVE_ABS_VERIFIER");
     bytes32 internal constant RADAR_EVADE_VERIFIER = keccak256("RADAR_EVADE_VERIFIER");
+    bytes32 internal constant POSEIDON2_HASHER = keccak256("POSEIDON2_HASHER");
     bytes32 internal constant MINING_STAKE_MANAGER = keccak256("MINING_STAKE_MANAGER");
     bytes32 internal constant ITEM_CONSUMABLES = keccak256("ITEM_CONSUMABLES");
     bytes32 internal constant EQUIPMENT_AND_STATIONS = keccak256("EQUIPMENT_AND_STATIONS");
@@ -170,8 +171,6 @@ interface IFleetRegistry {
     function completeFleetMove(uint256 fleetId, bytes32 newCoordHash, uint64 newSectorId) external;
     function setFleetStatus(uint256 fleetId, uint8 newStatus) external;
     function touchActivity(uint256 fleetId) external;
-    function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps);
-    function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external;
     function syncFleetDurability(uint256 fleetId, uint16 newDurabilityBps, bool hasDisabledShip) external;
     function resetCoordAfterTow(uint256 fleetId, bytes32 zeroSaltCoordHash, uint64 targetSectorId) external;
     function popNextValidDerelict() external returns (uint256 fleetId, uint8 tier, uint256 purgedCount);
@@ -244,4 +243,9 @@ interface IEquipmentAndStations {
     function spawnDerelictStation(bytes32 coordHash, uint64 sectorId) external returns (uint256 stationId);
     function shipEquippedAncientGear(uint256 shipId) external view returns (uint256);
     function equippedToShip(uint256 gearId) external view returns (uint256);
+}
+
+interface IPoseidon2Hasher {
+    function hashCoord(uint32[3] calldata coord, bytes32 salt) external pure returns (bytes32);
+    function permute4(uint256[4] calldata input) external pure returns (uint256[4] memory);
 }

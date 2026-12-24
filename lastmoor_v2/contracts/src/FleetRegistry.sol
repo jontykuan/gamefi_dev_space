@@ -148,6 +148,8 @@ contract FleetRegistry is ERC721, IFleetRegistry {
     }
 
     function emergencySelfRepair(uint256 fleetId) external whenNotPaused {
+        // v2.3.4: When ShipRegistry is active (SSOT), fleet-only emergency repair is disabled; use ShipRegistry.emergencyRepairShip.
+        if (_mod(LastmoorKeys.SHIP_REGISTRY) != address(0)) revert InvalidState();
         Fleet storage f = _requireFleetOwner(fleetId);
         uint8 prev = f.status;
         bool lowDur = f.durabilityBps < MIN_MOVE_DURABILITY_BPS && prev == LastmoorKeys.STATUS_ACTIVE;
@@ -250,21 +252,6 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         if (_fleets[fleetId].owner != address(0)) {
             _fleets[fleetId].lastActiveAt = _gt();
         }
-    }
-
-    function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps) {
-        _requireModule(LastmoorKeys.COMBAT_ENGINE);
-        Fleet storage f = _requireLiveFleet(fleetId);
-        uint16 nextBps = damageBps >= f.durabilityBps ? 0 : f.durabilityBps - damageBps;
-        _applyDurability(f, fleetId, nextBps, false);
-        return f.durabilityBps;
-    }
-
-    function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external {
-        _requireModule2(LastmoorKeys.ITEM_CONSUMABLES, LastmoorKeys.SHIP_REGISTRY);
-        Fleet storage f = _requireLiveFleet(fleetId);
-        uint16 capped = newDurabilityBps > MAX_DURABILITY_BPS ? MAX_DURABILITY_BPS : newDurabilityBps;
-        if (capped > f.durabilityBps) _applyDurability(f, fleetId, capped, false);
     }
 
     /// @notice Unified SSOT sync from ShipRegistry (K Ruling v2.3.3).

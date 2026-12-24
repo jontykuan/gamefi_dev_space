@@ -13,6 +13,7 @@ import {MarketExchange} from "../src/MarketExchange.sol";
 import {SpawnVerifier} from "../src/verifier/SpawnVerifier.sol";
 import {MoveAbsVerifier} from "../src/verifier/MoveAbsVerifier.sol";
 import {RadarEvadeVerifier} from "../src/verifier/RadarEvadeVerifier.sol";
+import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {IFleetRegistry, LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract LastmoorV2Phase1Test is Test {
@@ -28,6 +29,7 @@ contract LastmoorV2Phase1Test is Test {
     SpawnVerifier spawnVerifier;
     MoveAbsVerifier moveAbsVerifier;
     RadarEvadeVerifier radarEvadeVerifier;
+    Poseidon2Hasher poseidon2;
 
     uint256 alicePk = 0xA11CE;
     address alice;
@@ -67,6 +69,7 @@ contract LastmoorV2Phase1Test is Test {
         spawnVerifier = new SpawnVerifier();
         moveAbsVerifier = new MoveAbsVerifier();
         radarEvadeVerifier = new RadarEvadeVerifier();
+        poseidon2 = new Poseidon2Hasher();
 
         world.pause();
         world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
@@ -79,6 +82,7 @@ contract LastmoorV2Phase1Test is Test {
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(spawnVerifier));
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(moveAbsVerifier));
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(radarEvadeVerifier));
+        world.setModule(LastmoorKeys.POSEIDON2_HASHER, address(poseidon2));
         world.unpause();
 
         vm.startPrank(address(planets));
@@ -289,7 +293,7 @@ contract LastmoorV2Phase1Test is Test {
 
         vm.prank(alice);
         uint256 oid = market.createDeepSpaceOrder(
-            aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], LastmoorKeys.ID_SILICON_IRON, 100e18, LastmoorKeys.ID_FUEL, 50e18
+            aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], bytes32(uint256(222222222)), LastmoorKeys.ID_SILICON_IRON, 100e18, LastmoorKeys.ID_FUEL, 50e18
         );
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_P2P_LOCKED);
 
@@ -321,11 +325,14 @@ contract LastmoorV2Phase1Test is Test {
 
         uint256 bobFleet = _mintBobFleetAtS2();
 
-        // Legacy CombatRadar.executeAttack was permanently removed in v2.3.1; simulate CombatEngine disabling aliceFleet
-        world.pause();
-        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
-        world.unpause();
-        fleets.applyCombatDamage(aliceFleet, 10_000);
+        // Simulate ShipRegistry syncing disabled durability while keeping SHIP_REGISTRY unset to test standalone fleet emergencySelfRepair
+        vm.mockCall(
+            address(world),
+            abi.encodeWithSignature("modules(bytes32)", LastmoorKeys.SHIP_REGISTRY),
+            abi.encode(address(this))
+        );
+        fleets.syncFleetDurability(aliceFleet, 0, true);
+        vm.clearMockedCalls();
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DISABLED);
         assertEq(fleets.getFleet(aliceFleet).durabilityBps, 0);
 

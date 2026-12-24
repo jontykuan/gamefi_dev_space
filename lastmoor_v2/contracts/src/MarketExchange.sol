@@ -8,7 +8,8 @@ import {
     IFleetRegistry,
     IPlanetManager,
     ICombatRadar,
-    LastmoorKeys
+    LastmoorKeys,
+    IPoseidon2Hasher
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title MarketExchange
@@ -203,21 +204,24 @@ contract MarketExchange is ERC1155Holder {
         emit SectorOrderCancelled(orderId);
     }
 
-    function createDeepSpaceOrder(
+    function _validateAndLockDeepSpaceMaker(
         uint256 fleetId,
         uint32[3] calldata plaintextCoords,
-        uint256 sellResourceId,
-        uint256 sellAmount,
-        uint256 buyResourceId,
-        uint256 buyAmount
-    ) external whenNotPaused returns (uint256 orderId) {
-        if (sellAmount == 0 || buyAmount == 0 || sellResourceId == buyResourceId) revert InvalidAmount();
+        bytes32 makerSalt
+    ) internal returns (bytes32 coordHash, uint8 prevStatus) {
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory f = fleets.getFleet(fleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
         if (f.sectorId == LastmoorKeys.MAIN_SECTOR_ID) revert DeepSpaceP2PForbiddenInMainSector();
-        // Verify plaintextCoords belong to the fleet's actual sector (prevents fake-coord spoofing)
-        if (LastmoorKeys.coordToSector(plaintextCoords) != f.sectorId) revert CoordHashMismatch();
+        // v2.3.4: Verify exact Poseidon2 coordHash preimage + sector membership (prevents fake-coord spoofing)
+        address hasher = worldCore.modules(LastmoorKeys.POSEIDON2_HASHER);
+        if (
+            LastmoorKeys.coordToSector(plaintextCoords) != f.sectorId
+                || hasher == address(0)
+                || IPoseidon2Hasher(hasher).hashCoord(plaintextCoords, makerSalt) != f.coordHash
+        ) {
+            revert CoordHashMismatch();
+        }
         address pm = worldCore.modules(LastmoorKeys.PLANET_MANAGER);
         if (pm != address(0) && IPlanetManager(pm).isPlanetCoord(f.coordHash)) revert CannotP2POnPlanetCoord();
         if (f.status != LastmoorKeys.STATUS_ACTIVE && f.status != LastmoorKeys.STATUS_DISABLED) {
@@ -227,20 +231,33 @@ contract MarketExchange is ERC1155Holder {
         if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) {
             revert FleetSpatiallyLocked();
         }
+        coordHash = f.coordHash;
+        prevStatus = f.status;
+        fleets.setFleetStatus(fleetId, LastmoorKeys.STATUS_P2P_LOCKED);
+    }
+
+    function createDeepSpaceOrder(
+        uint256 fleetId,
+        uint32[3] calldata plaintextCoords,
+        bytes32 makerSalt,
+        uint256 sellResourceId,
+        uint256 sellAmount,
+        uint256 buyResourceId,
+        uint256 buyAmount
+    ) external whenNotPaused returns (uint256 orderId) {
+        if (sellAmount == 0 || buyAmount == 0 || sellResourceId == buyResourceId) revert InvalidAmount();
+        (bytes32 makerCoordHash, uint8 prevStatus) = _validateAndLockDeepSpaceMaker(fleetId, plaintextCoords, makerSalt);
 
         address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
             IResourceVault(vault).transferResource(msg.sender, address(this), sellResourceId, sellAmount);
         }
 
-        uint8 prevStatus = f.status;
-        fleets.setFleetStatus(fleetId, LastmoorKeys.STATUS_P2P_LOCKED);
-
         orderId = nextDeepSpaceOrderId++;
         deepSpaceOrders[orderId] = DeepSpaceOrder({
             maker: msg.sender,
             makerFleetId: fleetId,
-            makerCoordHash: f.coordHash,
+            makerCoordHash: makerCoordHash,
             plaintextCoords: plaintextCoords,
             sellResourceId: sellResourceId,
             sellAmount: sellAmount,
@@ -250,7 +267,7 @@ contract MarketExchange is ERC1155Holder {
             open: true
         });
 
-        emit DeepSpaceOrderCreated(orderId, msg.sender, fleetId, plaintextCoords, f.coordHash);
+        emit DeepSpaceOrderCreated(orderId, msg.sender, fleetId, plaintextCoords, makerCoordHash);
     }
 
     function cancelDeepSpaceOrder(uint256 orderId) external {
