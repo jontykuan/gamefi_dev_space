@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Lastmoor v2.1 desktop client with scoped native bb sidecar execution",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "shell:allow-execute"
+  ]
+}

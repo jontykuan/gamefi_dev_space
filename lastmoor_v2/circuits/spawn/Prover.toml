@@ -1,6 +1,8 @@
 coord_hash = "0x10878f0b9b942db5d1674bbc2950d0d24be114d77279662bd6a3a6f3e25359c4"
-main_sector_id = "17592454483968"
-x = "32771"
-y = "32769"
-z = "32775"
+main_sector_id = 17592454483968
+player = "0xe05fcC23807536bEe418f142D19fa0d21BB0cfF7"
+chain_id = 31337
+x = 32771
+y = 32769
+z = 32775
 salt = "987654321"

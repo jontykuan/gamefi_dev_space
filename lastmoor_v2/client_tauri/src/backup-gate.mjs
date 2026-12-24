@@ -1,72 +1,115 @@
-// Lastmoor v2.0 — Ticket 3.3: Encrypted Private State & Mandatory Pre-Departure Backup Gate
 import crypto from "node:crypto";
 
-export const COORD_OFFSET = 32768;
-export const MAIN_SECTOR_ID = (4096n << 32n) | (4096n << 16n) | 4096n;
-
-export function packSector(x, y, z) {
-  const sx = BigInt(x >> 3);
-  const sy = BigInt(y >> 3);
-  const sz = BigInt(z >> 3);
-  if (sx < 0n || sx >= 65536n || sy < 0n || sy >= 65536n || sz < 0n || sz >= 65536n) {
-    throw new Error("Coordinate outside valid 16-bit sector axis range");
-  }
-  return (sx << 32n) | (sy << 16n) | sz;
-}
-
-export class EncryptedVaultGate {
-  constructor(walletDerivedKeyHex) {
-    this.key = Buffer.from(walletDerivedKeyHex.replace(/^0x/, ""), "hex");
-    if (this.key.length !== 32) {
-      throw new Error("Wallet-derived AES-256 key must be 32 bytes");
-    }
+/**
+ * Mandatory Backup Gate (Lastmoor v2.1)
+ *
+ * Security invariants:
+ * - Refuses to export an empty vault (prevents empty-backup bypass).
+ * - Refuses to unlock first departure until an encrypted backup containing the target
+ *   fleet's non-zero salt & matching coordHash has been decrypted and verified round-trip.
+ */
+export class MandatoryBackupGate {
+  constructor() {
     this.records = new Map();
-    this.backupVerified = false;
+    this.verifiedFleets = new Set();
   }
 
-  saveFleetSecret(fleetId, { x, y, z, salt }) {
-    this.records.set(String(fleetId), { fleetId: String(fleetId), x, y, z, salt });
-  }
-
-  exportEncryptedBackup() {
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", this.key, iv);
-    const plaintext = JSON.stringify(Array.from(this.records.values()));
-    const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    return JSON.stringify({
-      version: "lastmoor-vault-v2",
-      iv: iv.toString("hex"),
-      tag: authTag.toString("hex"),
-      ciphertext: encrypted.toString("hex"),
+  saveFleetSecret(fleetId, { x, y, z, salt, coordHash }) {
+    const id = String(fleetId);
+    if (!salt || BigInt(salt) === 0n) {
+      throw new Error("ZERO_SALT_FORBIDDEN: Private fleet salt must be non-zero.");
+    }
+    if (!coordHash || !/^0x[0-9a-fA-F]{64}$/.test(coordHash)) {
+      throw new Error("INVALID_COORD_HASH: Expected 32-byte hex Poseidon2 coordHash.");
+    }
+    this.records.set(id, {
+      fleetId: id,
+      x: Number(x),
+      y: Number(y),
+      z: Number(z),
+      salt: String(salt),
+      coordHash: coordHash.toLowerCase(),
     });
+    // Saving or rotating a fleet secret invalidates prior backup verification until re-verified
+    this.verifiedFleets.delete(id);
   }
 
-  verifyRestoreBackup(backupJson) {
-    const parsed = JSON.parse(backupJson);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", this.key, Buffer.from(parsed.iv, "hex"));
-    decipher.setAuthTag(Buffer.from(parsed.tag, "hex"));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(parsed.ciphertext, "hex")),
+  exportEncryptedBackup(walletKey32) {
+    if (!Buffer.isBuffer(walletKey32) || walletKey32.length !== 32) {
+      throw new Error("INVALID_WALLET_KEY: Expected 32-byte Buffer.");
+    }
+    if (this.records.size === 0) {
+      throw new Error("EMPTY_VAULT_NOT_ALLOWED: Cannot export backup from an empty vault.");
+    }
+    const nonce = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", walletKey32, nonce);
+    const payload = JSON.stringify({
+      version: "lastmoor-vault-v2.1",
+      records: Array.from(this.records.values()),
+    });
+    const encrypted = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      version: "lastmoor-vault-v2.1",
+      nonceHex: nonce.toString("hex"),
+      tagHex: tag.toString("hex"),
+      ciphertextHex: encrypted.toString("hex"),
+    };
+  }
+
+  verifyBackupRestore(walletKey32, backupBlob, targetFleetId) {
+    if (!backupBlob || !backupBlob.nonceHex || !backupBlob.tagHex || !backupBlob.ciphertextHex) {
+      throw new Error("MALFORMED_BACKUP_BLOB");
+    }
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      walletKey32,
+      Buffer.from(backupBlob.nonceHex, "hex")
+    );
+    decipher.setAuthTag(Buffer.from(backupBlob.tagHex, "hex"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(backupBlob.ciphertextHex, "hex")),
       decipher.final(),
     ]).toString("utf8");
-    const restored = JSON.parse(decrypted);
-    if (restored.length !== this.records.size) {
-      throw new Error("Backup record count mismatch");
+
+    const parsed = JSON.parse(plaintext);
+    if (!parsed || !Array.isArray(parsed.records) || parsed.records.length === 0) {
+      throw new Error("EMPTY_BACKUP_REJECTED: Backup contains zero fleet records.");
     }
-    for (const item of restored) {
-      const orig = this.records.get(String(item.fleetId));
-      if (!orig || orig.x !== item.x || orig.y !== item.y || orig.z !== item.z || orig.salt !== item.salt) {
-        throw new Error(`Backup verification mismatch for fleet ${item.fleetId}`);
-      }
+
+    const id = String(targetFleetId);
+    const expected = this.records.get(id);
+    if (!expected) {
+      throw new Error(`FLEET_RECORD_MISSING: Fleet ${id} is not present in local vault.`);
     }
-    this.backupVerified = true;
+
+    const restored = parsed.records.find((r) => String(r.fleetId) === id);
+    if (!restored) {
+      throw new Error(`FLEET_MISSING_IN_BACKUP: Fleet ${id} not found in restored backup.`);
+    }
+    if (
+      restored.x !== expected.x ||
+      restored.y !== expected.y ||
+      restored.z !== expected.z ||
+      String(restored.salt) !== expected.salt ||
+      String(restored.coordHash).toLowerCase() !== expected.coordHash
+    ) {
+      throw new Error("BACKUP_MISMATCH: Restored secret does not match local fleet record.");
+    }
+
+    this.verifiedFleets.add(id);
     return true;
   }
 
-  assertCanInitiateFirstMove() {
-    if (!this.backupVerified) {
-      throw new Error("BLOCKED: Must complete encrypted backup export & restore verification before first initiateMove");
+  assertCanInitiateFirstMove(fleetId) {
+    const id = String(fleetId);
+    if (!this.records.has(id)) {
+      throw new Error(`FLEET_RECORD_MISSING: No local secret for fleet ${id}.`);
+    }
+    if (!this.verifiedFleets.has(id)) {
+      throw new Error(
+        `BACKUP_GATE_LOCKED: Fleet ${id} must complete encrypted backup & restore verification before first departure.`
+      );
     }
     return true;
   }

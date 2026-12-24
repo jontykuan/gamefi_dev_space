@@ -1,99 +1,146 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
-import {
-  CORE_MODULE_KEYS,
-  buildStartupMulticallPayload,
-  verifyStartupMulticallResult,
-} from "../src/startup-verify.mjs";
-import { EncryptedVaultGate, MAIN_SECTOR_ID, packSector } from "../src/backup-gate.mjs";
-import { generateRadarDelegateKey, handleRadarChallengeEvent } from "../src/radar-daemon.mjs";
+import { MandatoryBackupGate } from "../src/backup-gate.mjs";
+import { RadarDelegateDaemon } from "../src/radar-daemon.mjs";
+import { verifyStartupConnectivity } from "../src/startup-verify.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, "../..");
+const H1 = "0x10878f0b9b942db5d1674bbc2950d0d24be114d77279662bd6a3a6f3e25359c4";
 
-// ─── 1. Startup Single-Multicall Verification ───
-const dummyCodehash = "0x" + "ab".repeat(32);
-const manifest = {
-  chainId: 84532,
-  multicall3: "0xcA11bde05977b3631167028862bE2a173976CA11",
-  contracts: Object.fromEntries(
-    CORE_MODULE_KEYS.map((name, idx) => [
-      name,
-      { address: `0x${String(idx + 1).padStart(40, "0")}`, codehash: dummyCodehash },
-    ])
-  ),
-};
+async function testBackupGate() {
+  const gate = new MandatoryBackupGate();
+  const key = crypto.randomBytes(32);
 
-const multicallPayload = buildStartupMulticallPayload(manifest);
-assert.equal(multicallPayload.rpcCallsCount, 1, "Startup check must use exactly 1 Multicall RPC");
-assert.equal(multicallPayload.calls.length, 6, "Must verify all 6 core modules");
+  // 1. Empty vault MUST reject export (no empty-backup bypass!)
+  assert.throws(() => gate.exportEncryptedBackup(key), /EMPTY_VAULT_NOT_ALLOWED/);
+  assert.throws(() => gate.assertCanInitiateFirstMove(1), /FLEET_RECORD_MISSING/);
 
-const okRes = verifyStartupMulticallResult(manifest, {
-  chainId: 84532,
-  codehashes: Object.fromEntries(CORE_MODULE_KEYS.map((name) => [name, dummyCodehash])),
-});
-assert.equal(okRes.ok, true);
-assert.equal(okRes.verifiedModules, 6);
+  // 2. Zero salt MUST be rejected
+  assert.throws(
+    () => gate.saveFleetSecret(1, { x: 32771, y: 32769, z: 32775, salt: "0", coordHash: H1 }),
+    /ZERO_SALT_FORBIDDEN/
+  );
 
-assert.throws(
-  () =>
-    verifyStartupMulticallResult(manifest, {
-      chainId: 1,
-      codehashes: Object.fromEntries(CORE_MODULE_KEYS.map((name) => [name, dummyCodehash])),
-    }),
-  /ChainId mismatch/
-);
-console.log("[PASS] Ticket 3.1: Single Multicall3 chainId + 6-module codehash verification");
+  // 3. Save secret -> first move still locked until backup restore verified
+  gate.saveFleetSecret(1, { x: 32771, y: 32769, z: 32775, salt: "987654321", coordHash: H1 });
+  assert.throws(() => gate.assertCanInitiateFirstMove(1), /BACKUP_GATE_LOCKED/);
 
-// ─── 2. Native `bb` Sidecar Proving Benchmark (< 2000 ms per circuit) ───
-const bbBin = process.env.BB_BIN || path.join(os.homedir(), ".bb/bin/bb");
-for (const circuit of ["spawn", "move_abs", "radar_evade"]) {
-  const bytecode = path.join(ROOT, "circuits", circuit, "target", `${circuit}.json`);
-  const witness = path.join(ROOT, "circuits", circuit, "target", "witness.gz");
-  const vk = path.join(ROOT, "circuits", circuit, "target", "vk", "vk");
-  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), `lm-bench-${circuit}-`));
-  const t0 = performance.now();
-  execFileSync(bbBin, ["prove", "-t", "evm", "-b", bytecode, "-w", witness, "-k", vk, "-o", tmpOut], {
-    stdio: "pipe",
-  });
-  const elapsedMs = Math.round(performance.now() - t0);
-  fs.rmSync(tmpOut, { recursive: true, force: true });
-  assert.ok(elapsedMs < 2000, `${circuit} prove took ${elapsedMs}ms (>= 2000ms)`);
-  console.log(`[PASS] Ticket 3.2: bb sidecar prove (${circuit}) = ${elapsedMs} ms (< 2000 ms)`);
+  // 4. Tampered backup ciphertext MUST fail AES-GCM auth
+  const blob = gate.exportEncryptedBackup(key);
+  const flipped = (parseInt(blob.ciphertextHex.slice(0, 2), 16) ^ 0xff).toString(16).padStart(2, "0");
+  const tampered = { ...blob, ciphertextHex: flipped + blob.ciphertextHex.slice(2) };
+  assert.throws(() => gate.verifyBackupRestore(key, tampered, 1));
+  assert.throws(() => gate.assertCanInitiateFirstMove(1), /BACKUP_GATE_LOCKED/);
+
+  // 5. Valid backup restore unlocks first departure
+  assert.equal(gate.verifyBackupRestore(key, blob, 1), true);
+  assert.equal(gate.assertCanInitiateFirstMove(1), true);
+
+  console.log("[PASS] MandatoryBackupGate: empty-vault blocked, zero-salt blocked, AES-GCM tamper blocked, verified restore unlocked");
 }
 
-// ─── 3. Encrypted Vault & Mandatory Pre-Departure Backup Gate ───
-assert.equal(packSector(32771, 32769, 32775), MAIN_SECTOR_ID);
-const vault = new EncryptedVaultGate("11".repeat(32));
-vault.saveFleetSecret(1, { x: 32771, y: 32769, z: 32775, salt: "987654321" });
+async function testRadarDelegateSecp256k1AndBbSidecar() {
+  const bbBin = process.env.BB_BIN || path.join(os.homedir(), ".bb/bin/bb");
+  const castBin = process.env.CAST_BIN || path.join(os.homedir(), ".foundry/bin/cast");
+  const daemon = new RadarDelegateDaemon({ bbBinPath: bbBin });
 
-assert.throws(() => vault.assertCanInitiateFirstMove(), /BLOCKED/);
-const backupJson = vault.exportEncryptedBackup();
-assert.equal(vault.verifyRestoreBackup(backupJson), true);
-assert.equal(vault.assertCanInitiateFirstMove(), true);
-console.log("[PASS] Ticket 3.3: AES-256-GCM vault & mandatory pre-first-move backup/restore gate");
+  // 1. Real secp256k1 keypair & Ethereum address cross-checked against `cast wallet address`
+  const hot = daemon.createHotKey(1);
+  assert.match(hot.address, /^0x[0-9a-f]{40}$/);
+  const castAddr = execFileSync(castBin, ["wallet", "address", "--private-key", hot.privateKeyHex], {
+    encoding: "utf8",
+  })
+    .trim()
+    .toLowerCase();
+  assert.equal(hot.address, castAddr, "Derived Ethereum address must match Foundry cast wallet address byte-for-byte");
 
-// ─── 4. Background Radar Daemon & Single-Responsibility radarDelegate ───
-const delegate = generateRadarDelegateKey();
-assert.equal(delegate.scope, "respondRadarPing-only");
+  // 2. Real ECDSA sign & verify
+  const payload = Buffer.from("lastmoor-radar-challenge-1");
+  const sig = daemon.signChallengePayload(1, payload);
+  assert.equal(daemon.verifyChallengeSignature(1, payload, sig), true);
+  assert.equal(daemon.verifyChallengeSignature(1, Buffer.from("tampered"), sig), false);
 
-const evadeRes = await handleRadarChallengeEvent({
-  event: { challengeId: 42, scanCenter: [32779, 32762, 32777], radiusSq: 4 },
-  fleetSecret: {
-    x: 32781,
-    y: 32764,
-    z: 32778,
-    salt: "222222222",
-    coordHash: "0x2e3e0ed02b8d14b248661f6f3019460df24c2467e475797e5c1842a1c5a7c6ad",
-  },
-  proveRadarEvade: async () => ({ proofHex: "0x1234", elapsedMs: 100 }),
-  submitRespondRadarPing: async (cid) => `0xtx_${cid}`,
+  // 3. Real native `bb prove` sidecar execution (< 2,000 ms gate)
+  const circuitsDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../circuits/radar_evade/target");
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "lastmoor-bb-"));
+  const { elapsedMs } = daemon.generateEvadeProof({
+    bytecodePath: path.join(circuitsDir, "radar_evade.json"),
+    witnessPath: path.join(circuitsDir, "radar_evade.gz"),
+    vkPath: path.join(circuitsDir, "vk/vk"),
+    outDir: tmpOut,
+  });
+  assert.ok(elapsedMs < 2000, `Expected bb prove < 2000ms, got ${elapsedMs}ms`);
+  assert.ok(fs.existsSync(path.join(tmpOut, "proof")));
+  fs.rmSync(tmpOut, { recursive: true, force: true });
+
+  console.log(`[PASS] RadarDelegateDaemon: real secp256k1 address verified vs cast (${hot.address}), ECDSA sign/verify ok, native bb prove=${elapsedMs}ms (<2000ms)`);
+}
+
+async function testLiveStartupVerify() {
+  const rpcUrl = process.env.ANVIL_RPC_URL;
+  const manifestPath = process.env.DEPLOYMENT_MANIFEST;
+  if (!rpcUrl || !manifestPath) {
+    throw new Error("ANVIL_RPC_URL and DEPLOYMENT_MANIFEST must be set for live startup verification (no fake green allowed)");
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+
+  // 1. Live green against real anvil deployment
+  const res = await verifyStartupConnectivity({
+    rpcUrl,
+    expectedChainId: 31337,
+    worldCoreAddress: manifest.worldCore,
+    expectedModules: {
+      FLEET_REGISTRY: manifest.fleetRegistry,
+      NAVIGATION_ENGINE: manifest.navigationEngine,
+      PLANET_MANAGER: manifest.planetManager,
+      COMBAT_RADAR: manifest.combatRadar,
+      MARKET_EXCHANGE: manifest.marketExchange,
+      RESOURCE_VAULT: manifest.resourceVault,
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.chainId, 31337);
+
+  // 2. Wrong chainId MUST fail closed
+  await assert.rejects(
+    () =>
+      verifyStartupConnectivity({
+        rpcUrl,
+        expectedChainId: 84532,
+        worldCoreAddress: manifest.worldCore,
+      }),
+    /CHAIN_ID_MISMATCH/
+  );
+
+  // 3. Tampered module address MUST fail closed
+  await assert.rejects(
+    () =>
+      verifyStartupConnectivity({
+        rpcUrl,
+        expectedChainId: 31337,
+        worldCoreAddress: manifest.worldCore,
+        expectedModules: {
+          FLEET_REGISTRY: "0x000000000000000000000000000000000000dead",
+        },
+      }),
+    /MODULE_MISMATCH_FLEET_REGISTRY/
+  );
+
+  console.log(`[PASS] StartupVerify: live anvil RPC (chainId=31337, WorldCore=${manifest.worldCore}) verified + fail-closed on chainId/module mismatch`);
+}
+
+async function main() {
+  await testBackupGate();
+  await testRadarDelegateSecp256k1AndBbSidecar();
+  await testLiveStartupVerify();
+  console.log("ALL CLIENT BOUNDARY & LIVE ANVIL TESTS PASSED");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
 });
-assert.equal(evadeRes.status, "EVADED");
-assert.equal(evadeRes.txHash, "0xtx_42");
-console.log("[PASS] Ticket 3.4: Background radar daemon & radarDelegate auto-response");

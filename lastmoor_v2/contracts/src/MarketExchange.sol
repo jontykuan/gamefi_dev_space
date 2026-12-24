@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {IWorldCore, IFleetRegistry, IPlanetManager, LastmoorKeys} from "./interfaces/ILastmoorV2.sol";
+import {ERC1155Holder} from "@openzeppelin/contracts/token/ERC1155/utils/ERC1155Holder.sol";
+import {
+    IWorldCore,
+    IResourceVault,
+    IFleetRegistry,
+    IPlanetManager,
+    ICombatRadar,
+    LastmoorKeys
+} from "./interfaces/ILastmoorV2.sol";
 
 /// @title MarketExchange
-/// @notice Dual-track trading (zero trade-specific ZK circuits):
-///         1) Harmless Sector Market matching `sectorId` (or Manhattan <= 1 via COMM relay) with dynamic trade tax.
-///         2) High-risk Deep-Space P2P Stall disclosing plaintext `(x,y,z)` and locking maker to `P2P_LOCKED`.
-contract MarketExchange {
+/// @notice Dual-track atomic trading via ResourceVault (zero trade-specific ZK circuits):
+///         1) Harmless Sector Market matching `sectorId` (or Manhattan <= 1 via COMM relay) with dynamic tax.
+///         2) High-risk Deep-Space Hovering P2P Stall disclosing plaintext `(x,y,z)` and locking maker to `P2P_LOCKED`
+///            without ever resurrecting DISABLED fleets on cancel or fill.
+contract MarketExchange is ERC1155Holder {
     struct SectorOrder {
         address maker;
         uint256 makerFleetId;
@@ -23,19 +32,20 @@ contract MarketExchange {
         address maker;
         uint256 makerFleetId;
         bytes32 makerCoordHash;
-        uint32[3] plaintextCoords; // Disclosed publicly on-chain when stalling in deep space
+        uint32[3] plaintextCoords;
         uint256 sellResourceId;
         uint256 sellAmount;
         uint256 buyResourceId;
         uint256 buyAmount;
+        uint8 previousStatus;
         bool open;
     }
 
     IWorldCore public immutable worldCore;
 
-    uint16 public baseTradeTaxBps = 200; // 2% base
-    uint16 public maxTradeTaxBps = 1000; // 10% dynamic cap
-    mapping(uint64 => uint32) public hourlyTradeCount; // key: gameTime() / 3600
+    uint16 public baseTradeTaxBps = 200;
+    uint16 public maxTradeTaxBps = 1000;
+    mapping(uint64 => uint32) public hourlyTradeCount;
 
     uint256 public nextSectorOrderId = 1;
     uint256 public nextDeepSpaceOrderId = 1;
@@ -49,6 +59,7 @@ contract MarketExchange {
     error InvalidAmount();
     error SectorOutOfRange();
     error FleetCannotCreateP2P();
+    error FleetSpatiallyLocked();
     error DeepSpaceP2PForbiddenInMainSector();
     error CoordHashMismatch();
 
@@ -83,8 +94,6 @@ contract MarketExchange {
         worldCore = IWorldCore(worldCore_);
     }
 
-    // ─── Track 1: Sector Market ───
-
     function createSectorOrder(
         uint256 makerFleetId,
         uint256 sellResourceId,
@@ -96,6 +105,11 @@ contract MarketExchange {
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory f = fleets.getFleet(makerFleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
+
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(msg.sender, address(this), sellResourceId, sellAmount);
+        }
 
         orderId = nextSectorOrderId++;
         sectorOrders[orderId] = SectorOrder({
@@ -112,7 +126,11 @@ contract MarketExchange {
         emit SectorOrderCreated(orderId, msg.sender, f.sectorId, sellResourceId, sellAmount, buyResourceId, buyAmount);
     }
 
-    function fillSectorOrder(uint256 orderId, uint256 takerFleetId) external whenNotPaused returns (uint16 appliedTaxBps) {
+    function fillSectorOrder(uint256 orderId, uint256 takerFleetId)
+        external
+        whenNotPaused
+        returns (uint16 appliedTaxBps)
+    {
         SectorOrder storage o = sectorOrders[orderId];
         if (!o.open) revert OrderNotOpen();
 
@@ -132,21 +150,34 @@ contract MarketExchange {
         appliedTaxBps = currentDynamicTaxBps(density);
 
         o.open = false;
+
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            uint256 tax = (o.buyAmount * appliedTaxBps) / 10_000;
+            uint256 makerNet = o.buyAmount - tax;
+            IResourceVault(vault).transferResource(msg.sender, o.maker, o.buyResourceId, makerNet);
+            if (tax > 0) {
+                IResourceVault(vault).burnResource(msg.sender, o.buyResourceId, tax);
+            }
+            IResourceVault(vault).transferResource(address(this), msg.sender, o.sellResourceId, o.sellAmount);
+        }
+
         fleets.touchActivity(takerFleetId);
         emit SectorOrderFilled(orderId, msg.sender, appliedTaxBps);
     }
 
-    function cancelSectorOrder(uint256 orderId) external whenNotPaused {
+    function cancelSectorOrder(uint256 orderId) external {
         SectorOrder storage o = sectorOrders[orderId];
         if (!o.open) revert OrderNotOpen();
         if (o.maker != msg.sender) revert NotOrderMaker();
         o.open = false;
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(address(this), o.maker, o.sellResourceId, o.sellAmount);
+        }
         emit SectorOrderCancelled(orderId);
     }
 
-    // ─── Track 2: Deep-Space P2P Stall ───
-
-    /// @notice Opens a deep-space P2P stall, publicly disclosing `(x,y,z)` and locking the maker to `P2P_LOCKED`.
     function createDeepSpaceOrder(
         uint256 fleetId,
         uint32[3] calldata plaintextCoords,
@@ -163,8 +194,17 @@ contract MarketExchange {
         if (f.status != LastmoorKeys.STATUS_ACTIVE && f.status != LastmoorKeys.STATUS_DISABLED) {
             revert FleetCannotCreateP2P();
         }
+        address radar = worldCore.modules(LastmoorKeys.COMBAT_RADAR);
+        if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) {
+            revert FleetSpatiallyLocked();
+        }
 
-        // Lock maker fleet in place (cannot initiateMove until order is filled or cancelled)
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(msg.sender, address(this), sellResourceId, sellAmount);
+        }
+
+        uint8 prevStatus = f.status;
         fleets.setFleetStatus(fleetId, LastmoorKeys.STATUS_P2P_LOCKED);
 
         orderId = nextDeepSpaceOrderId++;
@@ -177,25 +217,32 @@ contract MarketExchange {
             sellAmount: sellAmount,
             buyResourceId: buyResourceId,
             buyAmount: buyAmount,
+            previousStatus: prevStatus,
             open: true
         });
 
         emit DeepSpaceOrderCreated(orderId, msg.sender, fleetId, plaintextCoords, f.coordHash);
     }
 
-    /// @notice Cancels an open deep-space stall and unlocks the maker fleet back to ACTIVE.
-    function cancelDeepSpaceOrder(uint256 orderId) external whenNotPaused {
+    /// @notice Safety exit: cancels deep-space P2P order and restores previousStatus without resurrecting DISABLED/DERELICT.
+    function cancelDeepSpaceOrder(uint256 orderId) external {
         DeepSpaceOrder storage o = deepSpaceOrders[orderId];
         if (!o.open) revert OrderNotOpen();
         if (o.maker != msg.sender) revert NotOrderMaker();
 
         o.open = false;
-        IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY))
-            .setFleetStatus(o.makerFleetId, LastmoorKeys.STATUS_ACTIVE);
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(address(this), o.maker, o.sellResourceId, o.sellAmount);
+        }
+        IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        IFleetRegistry.Fleet memory makerFleet = fleets.getFleet(o.makerFleetId);
+        if (makerFleet.status == LastmoorKeys.STATUS_P2P_LOCKED) {
+            fleets.setFleetStatus(o.makerFleetId, o.previousStatus);
+        }
         emit DeepSpaceOrderCancelled(orderId, o.makerFleetId);
     }
 
-    /// @notice Fills a deep-space P2P stall after verifying `taker.coordHash == maker.coordHash`.
     function fillDeepSpaceOrder(uint256 orderId, uint256 takerFleetId) external whenNotPaused {
         DeepSpaceOrder storage o = deepSpaceOrders[orderId];
         if (!o.open) revert OrderNotOpen();
@@ -206,13 +253,22 @@ contract MarketExchange {
         if (taker.coordHash != o.makerCoordHash) revert CoordHashMismatch();
 
         o.open = false;
-        fleets.setFleetStatus(o.makerFleetId, LastmoorKeys.STATUS_ACTIVE);
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(msg.sender, o.maker, o.buyResourceId, o.buyAmount);
+            IResourceVault(vault).transferResource(address(this), msg.sender, o.sellResourceId, o.sellAmount);
+        }
+
+        IFleetRegistry.Fleet memory makerFleet = fleets.getFleet(o.makerFleetId);
+        if (makerFleet.status == LastmoorKeys.STATUS_P2P_LOCKED) {
+            fleets.setFleetStatus(o.makerFleetId, o.previousStatus);
+        }
         fleets.touchActivity(takerFleetId);
         emit DeepSpaceOrderFilled(orderId, o.makerFleetId, takerFleetId);
     }
 
     function currentDynamicTaxBps(uint32 hourlyDensity) public view returns (uint16) {
-        uint256 extra = uint256(hourlyDensity) * 10; // +0.1% per trade in the same hour
+        uint256 extra = uint256(hourlyDensity) * 10;
         uint256 total = uint256(baseTradeTaxBps) + extra;
         return total > maxTradeTaxBps ? maxTradeTaxBps : uint16(total);
     }

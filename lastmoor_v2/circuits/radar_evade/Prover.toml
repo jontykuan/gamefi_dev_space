@@ -1,9 +1,10 @@
 coord_hash = "0x2e3e0ed02b8d14b248661f6f3019460df24c2467e475797e5c1842a1c5a7c6ad"
-cx = "32779"
-cy = "32762"
-cz = "32777"
-radius_sq = "4"
-x = "32781"
-y = "32764"
-z = "32778"
+cx = 32779
+cy = 32762
+cz = 32777
+radius_sq = 4
+challenge_id = 1
+x = 32781
+y = 32764
+z = 32778
 salt = "222222222"

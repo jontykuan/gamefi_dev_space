@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lastmoor V2.2 — 艦隊戰鬥指揮終端</title>
+  <style>
+    :root {
+      --bg: #080c14;
+      --panel: #101724;
+      --border: #1f2e45;
+      --accent: #38bdf8;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); padding: 20px;
+    }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 1.35rem; letter-spacing: 0.04em; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #1e293b; color: var(--accent); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 10px; font-size: 1rem; color: var(--accent); }
+    .ship-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; margin-bottom: 6px; border-radius: 6px; background: #0c121e; border: 1px solid #1e293b;
+      font-size: 0.88rem;
+    }
+    .ship-row.disabled { border-color: var(--danger); opacity: 0.82; }
+    .controls button {
+      background: #1e293b; color: var(--text); border: 1px solid #334155;
+      border-radius: 4px; padding: 3px 8px; cursor: pointer; margin-left: 4px;
+    }
+    .controls button:hover { border-color: var(--accent); }
+    .btn-primary {
+      background: var(--accent); color: #04101a; font-weight: 700; border: none;
+      padding: 9px 14px; border-radius: 6px; cursor: pointer; margin-right: 8px;
+    }
+    .btn-warn { background: var(--warn); color: #1a1004; font-weight: 700; border: none; padding: 9px 14px; border-radius: 6px; cursor: pointer; }
+    .log-box {
+      margin-top: 16px; background: #05080f; border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px; font-family: ui-monospace, monospace; font-size: 0.84rem;
+      max-height: 320px; overflow-y: auto; line-height: 1.55;
+    }
+    .tag-counter { color: var(--warn); font-weight: 700; }
+    .tag-ok { color: var(--ok); font-weight: 700; }
+    .tag-danger { color: var(--danger); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>LASTMOOR V2.2 // 雙向封裝戰鬥終端</h1>
+      <div style="font-size:0.82rem;color:var(--muted);margin-top:4px;">
+        相剋三角：101 突擊 &gt; 201 護盾 &gt; 301 干擾 &gt; 101（1.4x）｜全戰艦剋開拓者｜護盾 2:1 吸收｜尾船歸零即停
+      </div>
+    </div>
+    <div>
+      <span class="badge" id="phaseBadge">PHASE: COMMIT</span>
+      <span class="badge" id="timerBadge">倒數 10:00 (gameTime)</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>我方出戰編隊（拖曳／上下調整順序，鏈上僅公開 sortedShipIds）</h2>
+      <div id="myFormation"></div>
+      <div style="margin-top:10px;font-size:0.85rem;color:var(--muted);" id="depositInfo"></div>
+      <div style="margin-top:12px;">
+        <button class="btn-primary" id="btnCommit">1. 產生本地 Salt 並送出 Commit</button>
+        <button class="btn-primary" id="btnReveal">2. 一鍵 Reveal 次序</button>
+        <button class="btn-warn" id="btnSettle">3. 執行分批結算 (settleCombatBatch)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>敵方公開艦隊名冊（僅見艦種與殘血，隱藏本次出戰順序）</h2>
+      <div id="enemyRoster"></div>
+      <div style="margin-top:10px;font-size:0.82rem;color:var(--muted);">
+        掠奪規則：僅掠奪非 FUEL 貨物快照（矽鐵／共振晶／六角鋼），上限 50%、無下限；平手或棄揭露由守方全收保證金。
+      </div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:16px;">
+    <h2>戰報與逐對結算明細</h2>
+    <div class="log-box" id="battleLog">等待雙方送出封裝承諾...</div>
+  </section>
+
+  <script type="module">
+    import { SHIP_SPECS, isDisabled, calcDepositFuel, buildFormationCommit, simulateBattlePreview, LocalSaltStore } from "./combat-ui.mjs";
+
+    const store = new LocalSaltStore(window.localStorage);
+    const myShips = [
+      { shipId: 3, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
+      { shipId: 4, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
+      { shipId: 5, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
+      { shipId: 6, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
+    ];
+    const enemyShips = [
+      { shipId: 7, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
+      { shipId: 8, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
+      { shipId: 2, shipType: 0, maxDurability: 500, durability: 500, maxShield: 100, shield: 100, attack: 20 },
+    ];
+
+    function render() {
+      const myEl = document.getElementById("myFormation");
+      myEl.innerHTML = myShips.map((s, i) => {
+        const dis = isDisabled(s.durability, s.maxDurability);
+        return `<div class="ship-row ${dis ? "disabled" : ""}">
+          <div><strong>#${i + 1}</strong> [ID ${s.shipId}] ${SHIP_SPECS[s.shipType].cn} — 耐久 ${s.durability}/${s.maxDurability}｜盾 ${s.shield}/${s.maxShield} ${dis ? '<span class="tag-danger">[癱瘓·擋槍0傷]</span>' : ""}</div>
+          <div class="controls">
+            <button data-up="${i}">▲</button>
+            <button data-dn="${i}">▼</button>
+          </div>
+        </div>`;
+      }).join("");
+      myEl.querySelectorAll("[data-up]").forEach((b) => b.onclick = () => {
+        const i = Number(b.dataset.up);
+        if (i > 0) { [myShips[i - 1], myShips[i]] = [myShips[i], myShips[i - 1]]; render(); }
+      });
+      myEl.querySelectorAll("[data-dn]").forEach((b) => b.onclick = () => {
+        const i = Number(b.dataset.dn);
+        if (i < myShips.length - 1) { [myShips[i + 1], myShips[i]] = [myShips[i], myShips[i + 1]]; render(); }
+      });
+      const dep = calcDepositFuel(myShips) / 10n ** 18n;
+      document.getElementById("depositInfo").textContent = `本次質押保證金預估：${dep.toString()} FUEL（勝方全退，平手／負／棄揭露全歸守方）`;
+
+      document.getElementById("enemyRoster").innerHTML = enemyShips.map((s) =>
+        `<div class="ship-row"><div>[ID ${s.shipId}] ${SHIP_SPECS[s.shipType].cn} — 耐久 ${s.durability}/${s.maxDurability}｜盾 ${s.shield}/${s.maxShield}</div></div>`
+      ).join("");
+    }
+
+    function log(html) {
+      const box = document.getElementById("battleLog");
+      box.innerHTML += `<div>${html}</div>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    document.getElementById("btnCommit").onclick = () => {
+      const rnd = new Uint8Array(32);
+      crypto.getRandomValues(rnd);
+      const saltHex = "0x" + [...rnd].map((x) => x.toString(16).padStart(2, "0")).join("");
+      const bundle = buildFormationCommit(myShips.map((s) => s.shipId), saltHex);
+      store.save(31337, "0x0000000000000000000000000000000000000000", 1, "0xattacker", bundle);
+      document.getElementById("phaseBadge").textContent = "PHASE: REVEAL";
+      log(`<span class="tag-ok">[COMMIT]</span> 鏈上提交 sortedShipIds=[${bundle.sortedShipIds.join(",")}]，Salt 已安全存入本機 (${saltHex.slice(0, 14)}...)`);
+    };
+
+    document.getElementById("btnReveal").onclick = () => {
+      const saved = store.load(31337, "0x0000000000000000000000000000000000000000", 1, "0xattacker");
+      if (!saved) return log(`<span class="tag-danger">[ERROR]</span> 找不到本機 Salt，請先 Commit。`);
+      document.getElementById("phaseBadge").textContent = "PHASE: SETTLE";
+      log(`<span class="tag-ok">[REVEAL]</span> 送出 permIndices=[${saved.permIndices.join(",")}] 與本機 Salt，雙方揭露完成。`);
+    };
+
+    document.getElementById("btnSettle").onclick = () => {
+      const res = simulateBattlePreview(myShips, enemyShips);
+      document.getElementById("phaseBadge").textContent = "PHASE: DONE";
+      for (const p of res.pairs) {
+        log(`[PAIR #${p.index}] 攻 Ship#${p.attShipId}${p.attCounter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 造成 ${p.attRawDmg} 傷 vs 守 Ship#${p.defShipId}${p.defCounter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 造成 ${p.defRawDmg} 傷 → 攻剩耐久 ${p.attAfter.durability}/盾 ${p.attAfter.shield}｜守剩耐久 ${p.defAfter.durability}/盾 ${p.defAfter.shield}`);
+      }
+      for (const t of res.tailHits) {
+        log(`[TAIL FOCUS #${t.extraIndex}] ${t.side} Ship#${t.strikerId}${t.counter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 集火尾船 Ship#${t.tailId} 造成 ${t.rawDmg} 傷 → 尾船剩耐久 ${t.tailAfter.durability}/盾 ${t.tailAfter.shield}`);
+      }
+      if (res.tailStopped) log(`<span class="tag-counter">[TAIL-STOP]</span> 尾船耐久歸零，後續集火立即中止（不往前波及）。`);
+      log(`<span class="${res.attackerWon ? "tag-ok" : "tag-danger"}">[SETTLED]</span> ${res.attackerWon ? `攻方勝利！退還保證金並即時掠奪非 FUEL 貨艙 ${(res.lootBps / 100).toFixed(2)}%（FUEL 0%）` : "守方勝利！全額獲得保證金，掠奪 0%"}`);
+    };
+
+    render();
+  </script>
+</body>
+</html>

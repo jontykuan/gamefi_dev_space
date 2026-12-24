@@ -16,6 +16,7 @@ pub struct SecretCoordRecord {
     pub y: u32,
     pub z: u32,
     pub salt_hex: String,
+    pub coord_hash_hex: String,
     pub backup_verified: bool,
 }
 
@@ -35,6 +36,7 @@ pub fn init_vault_db(db_path: &PathBuf) -> Result<Connection, String> {
             fleet_id INTEGER PRIMARY KEY,
             nonce_hex TEXT NOT NULL,
             ciphertext_hex TEXT NOT NULL,
+            coord_hash_hex TEXT NOT NULL,
             backup_verified INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
@@ -50,6 +52,9 @@ pub fn init_vault_db(db_path: &PathBuf) -> Result<Connection, String> {
 
 /// Encrypts a JSON-serialized secret payload with a 32-byte wallet-derived key (AES-256-GCM).
 pub fn encrypt_payload(key_32: &[u8; 32], plaintext: &[u8]) -> Result<(String, String), String> {
+    if plaintext.is_empty() {
+        return Err("Refusing to encrypt empty backup payload".to_string());
+    }
     let cipher = Aes256Gcm::new_from_slice(key_32).map_err(|e| e.to_string())?;
     let mut nonce_bytes = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
@@ -113,7 +118,7 @@ pub fn prove_with_bb_sidecar(
     })
 }
 
-/// Persists encrypted coordinates and enforces the mandatory backup-verified flag before first departure.
+/// Verifies decrypted backup against non-zero salt & Poseidon2 coord_hash before unlocking first departure.
 #[tauri::command]
 pub fn mark_backup_verified(
     db_path: String,
@@ -122,21 +127,44 @@ pub fn mark_backup_verified(
     nonce_hex: String,
     ciphertext_hex: String,
     expected_salt_hex: String,
+    expected_coord_hash_hex: String,
 ) -> Result<bool, String> {
+    if expected_salt_hex.trim_start_matches("0x").chars().all(|c| c == '0') {
+        return Err("Private fleet salt cannot be zero".to_string());
+    }
     let key_vec = hex::decode(key_hex).map_err(|e| e.to_string())?;
     let key_32: [u8; 32] = key_vec
         .try_into()
         .map_err(|_| "Key must be 32 bytes".to_string())?;
     let decrypted = decrypt_payload(&key_32, &nonce_hex, &ciphertext_hex)?;
     let rec: SecretCoordRecord = serde_json::from_slice(&decrypted).map_err(|e| e.to_string())?;
-    if rec.fleet_id != fleet_id || rec.salt_hex != expected_salt_hex {
-        return Err("Restored backup does not match active fleet secret".to_string());
+    if rec.fleet_id != fleet_id
+        || rec.salt_hex.to_lowercase() != expected_salt_hex.to_lowercase()
+        || rec.coord_hash_hex.to_lowercase() != expected_coord_hash_hex.to_lowercase()
+    {
+        return Err("Restored backup does not match active fleet secret or coordHash".to_string());
     }
     let conn = init_vault_db(&PathBuf::from(db_path))?;
-    conn.execute(
-        "UPDATE encrypted_vault SET backup_verified = 1 WHERE fleet_id = ?1",
-        params![fleet_id],
-    )
-    .map_err(|e| e.to_string())?;
+    let updated = conn
+        .execute(
+            "UPDATE encrypted_vault SET backup_verified = 1 WHERE fleet_id = ?1 AND lower(coord_hash_hex) = lower(?2)",
+            params![fleet_id, expected_coord_hash_hex],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err("No matching fleet record found in encrypted_vault (empty vault bypass blocked)".to_string());
+    }
     Ok(true)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .invoke_handler(tauri::generate_handler![
+            prove_with_bb_sidecar,
+            mark_backup_verified
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Lastmoor Tauri application");
 }

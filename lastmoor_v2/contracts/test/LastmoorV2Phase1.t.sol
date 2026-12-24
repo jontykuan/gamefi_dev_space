@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {WorldCore} from "../src/WorldCore.sol";
+import {ResourceVault} from "../src/ResourceVault.sol";
 import {FleetRegistry} from "../src/FleetRegistry.sol";
 import {NavigationEngine} from "../src/NavigationEngine.sol";
 import {PlanetManager} from "../src/PlanetManager.sol";
@@ -15,6 +16,7 @@ import {IFleetRegistry, LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
 contract LastmoorV2Phase1Test is Test {
     WorldCore world;
+    ResourceVault vault;
     FleetRegistry fleets;
     NavigationEngine nav;
     PlanetManager planets;
@@ -44,7 +46,6 @@ contract LastmoorV2Phase1Test is Test {
     bytes radarEvadeProof;
 
     function setUp() public {
-        // Set realistic timestamp after drand quicknet genesis
         vm.warp(1_766_534_400);
 
         alice = vm.addr(alicePk);
@@ -54,6 +55,7 @@ contract LastmoorV2Phase1Test is Test {
         vm.deal(keeper, 1 ether);
 
         world = new WorldCore(address(this));
+        vault = new ResourceVault(address(world));
         fleets = new FleetRegistry(address(world));
         nav = new NavigationEngine(address(world));
         planets = new PlanetManager(address(world));
@@ -64,8 +66,8 @@ contract LastmoorV2Phase1Test is Test {
         moveAbsVerifier = new MoveAbsVerifier();
         radarEvadeVerifier = new RadarEvadeVerifier();
 
-        // Register all 6 core modules + 3 real UltraHonk verifiers during maintenance pause
         world.pause();
+        world.setModule(LastmoorKeys.RESOURCE_VAULT, address(vault));
         world.setModule(LastmoorKeys.FLEET_REGISTRY, address(fleets));
         world.setModule(LastmoorKeys.NAVIGATION_ENGINE, address(nav));
         world.setModule(LastmoorKeys.PLANET_MANAGER, address(planets));
@@ -76,9 +78,23 @@ contract LastmoorV2Phase1Test is Test {
         world.setModule(LastmoorKeys.RADAR_EVADE_VERIFIER, address(radarEvadeVerifier));
         world.unpause();
 
+        // Seed players with fuel & materials via authorized module for end-to-end flows
+        vm.startPrank(address(planets));
+        vault.mintResource(alice, LastmoorKeys.ID_FUEL, 10_000e18);
+        vault.mintResource(alice, LastmoorKeys.ID_SILICON_IRON, 10_000e18);
+        vault.mintResource(alice, LastmoorKeys.ID_TOW_BEACON, 5);
+        vault.mintResource(bob, LastmoorKeys.ID_FUEL, 10_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_SILICON_IRON, 10_000e18);
+        vm.stopPrank();
+
         spawnProof = vm.parseBytes(vm.readFile("test/fixtures/spawn_proof.hex"));
         moveAbsProof = vm.parseBytes(vm.readFile("test/fixtures/move_abs_proof.hex"));
         radarEvadeProof = vm.parseBytes(vm.readFile("test/fixtures/radar_evade_proof.hex"));
+    }
+
+    function _mintBobFleetAtS2() internal returns (uint256) {
+        vm.prank(address(planets));
+        return fleets.mintTieredFleet(bob, H2, S2, 2);
     }
 
     function test_WorldCore_GameTimeFreezesDuringPauseAndSetModuleGated() public {
@@ -99,7 +115,7 @@ contract LastmoorV2Phase1Test is Test {
     }
 
     function test_RealZK_Spawn_MoveAbs_RadarEvade_EndToEnd() public {
-        // 1. Alice mints Pioneer using REAL spawn.nr UltraHonk proof
+        // 1. Alice mints Pioneer using REAL context-bound spawn.nr UltraHonk proof (player=alice, chain_id=31337)
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
         IFleetRegistry.Fleet memory f = fleets.getFleet(aliceFleet);
@@ -117,15 +133,17 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(alice);
         fleets.setRadarDelegate(aliceFleet, radarBot);
 
-        // 2. Alice signs EIP-712 MoveExploreIntent and departs Silentport -> Deep Space (S2) using REAL move_abs.nr proof
+        // 2. Alice signs EIP-712 MoveExploreIntent (with maxEscrowWei + drandTargetOffset) and departs Silentport -> S2
         NavigationEngine.MoveExploreIntent memory intent = NavigationEngine.MoveExploreIntent({
             account: alice,
             fleetId: aliceFleet,
             moveNonce: 0,
             targetCoordHash: H2,
             allowedSteps: nav.STEP_COMPLETE_MOVE() | nav.STEP_FINALIZE_EXPLORE(),
-            maxFuelCost: 0, // Free departure ticket!
+            maxFuelCost: 0, // Free departure ticket (<= 64 Manhattan cells)
             maxGasPrice: 50 gwei,
+            maxEscrowWei: 0.01 ether,
+            drandTargetOffset: 0,
             deadline: world.gameTime() + 1 hours
         });
         bytes32 digest = nav.hashIntent(intent);
@@ -138,7 +156,6 @@ contract LastmoorV2Phase1Test is Test {
             aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], intent, sig
         );
 
-        // Free departure ticket consumed (3 -> 2)
         assertEq(fleets.getFleet(aliceFleet).freeDepartures, 2);
 
         // 3. Permissionless completeMove + finalizeExplore by Keeper with same-tx ETH refund
@@ -154,20 +171,12 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(keeper);
         nav.finalizeExplore(aliceFleet, hex"deadbeef");
 
-        // Keeper reimbursed & Alice received remaining ETH in same tx
         assertGt(keeper.balance, keeperBalBefore, "keeper must receive gas reimbursement + tip");
         assertGt(alice.balance, aliceBalBefore - 0.01 ether, "alice must receive leftover escrow refund");
         assertEq(address(nav).balance, 0, "escrow must be completely cleared");
 
-        // 4. Bob mints & moves to S2, scans Alice; Alice's radarDelegate responds with REAL radar_evade.nr proof
-        vm.prank(bob);
-        uint256 bobFleet = fleets.mintPioneer(spawnProof, H1);
-        NavigationEngine.MoveExploreIntent memory emptyIntent;
-        vm.prank(bob);
-        nav.initiateMove(bobFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.warp(block.timestamp + 200);
-        vm.prank(bob);
-        nav.selfFinalize(bobFleet);
+        // 4. Bob's T2 fleet in S2 scans Alice; Alice's radarDelegate responds with REAL radar_evade.nr proof
+        uint256 bobFleet = _mintBobFleetAtS2();
 
         vm.prank(bob);
         uint256[] memory cids = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
@@ -178,11 +187,11 @@ contract LastmoorV2Phase1Test is Test {
         vm.expectRevert(CombatRadar.UnauthorizedResponder.selector);
         radar.respondRadarPing(cids[0], radarEvadeProof);
 
-        // radarDelegate responds with REAL radar_evade.nr UltraHonk proof!
+        // radarDelegate responds with REAL radar_evade.nr UltraHonk proof (bound to challenge_id = 1)!
         vm.prank(radarBot);
         radar.respondRadarPing(cids[0], radarEvadeProof);
 
-        (,,,, bool resolved, bool evaded) = radar.challenges(cids[0]);
+        (,,,,, bool resolved, bool evaded) = radar.challenges(cids[0]);
         assertTrue(resolved && evaded);
     }
 
@@ -202,7 +211,6 @@ contract LastmoorV2Phase1Test is Test {
     }
 
     function test_PlanetManager_PrepaidDock_LockedTax_TransferSplit_AndPortRepair() public {
-        // Setup: Alice & Bob mint pioneers and move to S2
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
         NavigationEngine.MoveExploreIntent memory emptyIntent;
@@ -212,42 +220,37 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
 
-        // Discover planet at H2 owned by Bob
         vm.prank(address(nav));
         uint256 pid = planets.discoverPlanet(bob, H2, S2);
 
-        // Alice docks for 2 hours & starts mining (locks 10% tax)
         vm.prank(alice);
         planets.dock(aliceFleet, pid, 2);
         vm.prank(alice);
         planets.startMining(aliceFleet, pid);
 
-        // Bob tries to hike tax to 25% mid-session -> does NOT affect Alice's lockedTaxBps
+        // Bob hikes tax to 25% mid-session -> does NOT affect Alice's lockedTaxBps
         vm.prank(bob);
         planets.setPlanetTaxes(pid, 2500, 2500);
 
-        // Settle after 1 hour: tax credited to Bob at locked 10%
         vm.warp(block.timestamp + 3600);
         vm.prank(alice);
         (uint256 net1, uint256 tax1) = planets.settleMining(aliceFleet);
         assertEq(tax1 * 10, net1 + tax1, "locked 10% tax must hold despite owner hike");
         assertEq(planets.claimableTax(bob), tax1);
 
-        // Bob transfers Planet NFT to Charlie -> in-flight tax accrues to Charlie, already settled stays with Bob
+        // Bob transfers Planet NFT to Charlie -> in-flight tax accrues to Charlie
         vm.prank(bob);
         planets.transferFrom(bob, charlie, pid);
 
-        // Snapshot shows pending tax transparently before eviction
-        vm.warp(block.timestamp + 3601); // past paidUntil (2h)
+        vm.warp(block.timestamp + 3601);
         PlanetManager.PlanetMarketSnapshot memory snap = planets.getPlanetMarketSnapshot(pid);
         assertGt(snap.pendingUnsettledTax, 0);
         assertEq(snap.activeBerths, 1);
 
-        // Permissionless evict by keeper settles remaining mining -> tax goes to new owner Charlie
         vm.prank(keeper);
         planets.evict(aliceFleet);
-        assertEq(planets.claimableTax(bob), tax1, "old owner keeps settled tax");
-        assertGt(planets.claimableTax(charlie), 0, "new owner gets in-flight tax");
+        assertEq(planets.claimableTax(bob), tax1);
+        assertGt(planets.claimableTax(charlie), 0);
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_ACTIVE);
 
         // Hourly Silentport repair stepped weights (0-7d = 100)
@@ -264,29 +267,34 @@ contract LastmoorV2Phase1Test is Test {
     function test_DeepSpaceP2P_LockCancelFill_AndDerelict14Plus14() public {
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
-        vm.prank(bob);
-        uint256 bobFleet = fleets.mintPioneer(spawnProof, H1);
         NavigationEngine.MoveExploreIntent memory emptyIntent;
-
         vm.prank(alice);
         nav.initiateMove(aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.prank(bob);
-        nav.initiateMove(bobFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
         vm.warp(block.timestamp + 200);
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
-        vm.prank(bob);
-        nav.selfFinalize(bobFleet);
+
+        uint256 bobFleet = _mintBobFleetAtS2();
+
+        // Seed cargo in ResourceVault for real P2P cargo swap
+        vm.startPrank(address(planets));
+        vault.creditFleetCargo(aliceFleet, LastmoorKeys.ID_SILICON_IRON, 100e18);
+        vault.creditFleetCargo(bobFleet, LastmoorKeys.ID_FUEL, 50e18);
+        vm.stopPrank();
 
         // Alice opens deep-space stall -> P2P_LOCKED
         vm.prank(alice);
-        uint256 oid = market.createDeepSpaceOrder(aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], 1, 100, 2, 50);
+        uint256 oid = market.createDeepSpaceOrder(
+            aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], LastmoorKeys.ID_SILICON_IRON, 100e18, LastmoorKeys.ID_FUEL, 50e18
+        );
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_P2P_LOCKED);
 
-        // Bob fills at matching coordHash -> Alice unlocked
+        // Bob fills at matching coordHash -> Alice unlocked & cargo swapped
         vm.prank(bob);
         market.fillDeepSpaceOrder(oid, bobFleet);
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_ACTIVE);
+        assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 10_050e18);
+        assertEq(vault.balanceOf(bob, LastmoorKeys.ID_SILICON_IRON), 10_100e18);
 
         // 14+14 day derelict & permanent purge
         vm.warp(block.timestamp + 14 days);
@@ -299,22 +307,17 @@ contract LastmoorV2Phase1Test is Test {
         assertEq(fleets.getFleet(aliceFleet).owner, address(0));
     }
 
-    function test_CombatTimeout_Disabled_EmergencySelfRepair_AndTowBeacon() public {
+    function test_CombatTimeout_Disabled_TowBeaconNormalSpeed_AndEmergencySelfRepair() public {
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
-        vm.prank(bob);
-        uint256 bobFleet = fleets.mintPioneer(spawnProof, H1);
         NavigationEngine.MoveExploreIntent memory emptyIntent;
-
         vm.prank(alice);
         nav.initiateMove(aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
-        vm.prank(bob);
-        nav.initiateMove(bobFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
         vm.warp(block.timestamp + 200);
         vm.prank(alice);
         nav.selfFinalize(aliceFleet);
-        vm.prank(bob);
-        nav.selfFinalize(bobFleet);
+
+        uint256 bobFleet = _mintBobFleetAtS2();
 
         // 3 timed-out attacks reduce durability 10000 -> 6000 -> 2000 -> 0 (DISABLED)
         for (uint256 i = 0; i < 3; ++i) {
@@ -327,15 +330,18 @@ contract LastmoorV2Phase1Test is Test {
         assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DISABLED);
         assertEq(fleets.getFleet(aliceFleet).durabilityBps, 0);
 
-        // Tow beacon to Silentport (id = 0) resets salt to 0 on arrival
+        // Tow beacon to Silentport (id = 0) at NORMAL speed, writes real BN254 Poseidon2 salt=0 hash, stays DISABLED (not fake-DOCKED)
         vm.prank(alice);
         radar.activateTowBeacon(aliceFleet, 0);
-        vm.warp(block.timestamp + 1 hours);
+        // S2=(4097,4095,4097) -> S1=(4096,4096,4096): sector Manhattan=3, estCells=24, normal speed=24*10=240s
+        vm.warp(block.timestamp + 240);
         radar.completeTow(aliceFleet);
-        assertEq(fleets.getFleet(aliceFleet).sectorId, S1);
-        assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DOCKED);
+        IFleetRegistry.Fleet memory afterTow = fleets.getFleet(aliceFleet);
+        assertEq(afterTow.sectorId, S1);
+        assertEq(afterTow.coordHash, LastmoorKeys.SILENTPORT_SALT_ZERO_HASH, "must write real BN254 Poseidon2 salt=0 hash");
+        assertEq(afterTow.status, LastmoorKeys.STATUS_DISABLED, "must remain DISABLED until repaired or docked");
 
-        // Emergency self-repair unlocks movement at 2000 bps
+        // Emergency self-repair unlocks movement at 2000 bps (strictly from STATUS_DISABLED)
         vm.prank(alice);
         fleets.emergencySelfRepair(aliceFleet);
         assertEq(fleets.getFleet(aliceFleet).durabilityBps, 2000);

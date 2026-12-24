@@ -1,57 +1,83 @@
-// Lastmoor v2.0 — Ticket 3.1: Single-Multicall Startup Verification
-// Verifies chainId + all 6 core contract addresses and on-chain codehashes in 1 RPC round-trip.
+import { keccak256 } from "./radar-daemon.mjs";
 
-export const CORE_MODULE_KEYS = [
-  "WorldCore",
-  "FleetRegistry",
-  "NavigationEngine",
-  "PlanetManager",
-  "CombatRadar",
-  "MarketExchange",
-];
+const MODULES_SELECTOR = keccak256(Buffer.from("modules(bytes32)")).subarray(0, 4).toString("hex");
 
-/**
- * Builds a single Multicall3 `aggregate3` request verifying chainId and the 6 core contracts.
- * @param {object} manifest - Pinned deployment manifest `{ chainId, multicall3, contracts: { [name]: { address, codehash } } }`
- */
-export function buildStartupMulticallPayload(manifest) {
-  if (!manifest || typeof manifest.chainId !== "number") {
-    throw new Error("Invalid manifest: numeric chainId required");
+async function jsonRpc(rpcUrl, method, params = []) {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  if (!res.ok) {
+    throw new Error(`RPC_HTTP_ERROR_${res.status}`);
   }
-  const calls = [];
-  for (const name of CORE_MODULE_KEYS) {
-    const entry = manifest.contracts?.[name];
-    if (!entry || !/^0x[0-9a-fA-F]{40}$/.test(entry.address) || !/^0x[0-9a-fA-F]{64}$/.test(entry.codehash)) {
-      throw new Error(`Invalid manifest entry for ${name}`);
-    }
-    calls.push({
-      module: name,
-      target: entry.address,
-      expectedCodehash: entry.codehash.toLowerCase(),
-      allowFailure: false,
-    });
+  const data = await res.json();
+  if (data.error) {
+    throw new Error(`RPC_ERROR: ${data.error.message || JSON.stringify(data.error)}`);
   }
-  return {
-    chainId: manifest.chainId,
-    multicall3: manifest.multicall3,
-    rpcCallsCount: 1,
-    calls,
-  };
+  return data.result;
+}
+
+function encodeModulesCall(keyName) {
+  const keyHash = keccak256(Buffer.from(keyName)).toString("hex");
+  return "0x" + MODULES_SELECTOR + keyHash;
+}
+
+function decodeAddressWord(hexWord) {
+  if (!hexWord || !hexWord.startsWith("0x") || hexWord.length < 66) {
+    return "0x0000000000000000000000000000000000000000";
+  }
+  return "0x" + hexWord.slice(-40).toLowerCase();
 }
 
 /**
- * Validates the single Multicall3 response against the pinned manifest (fail-closed).
+ * Live Startup Connectivity & On-Chain Module Integrity Gate.
+ * Queries real JSON-RPC (`eth_chainId`, `eth_getCode`, `WorldCore.modules(bytes32)`).
+ * Fails closed on any mismatch (zero fake green).
  */
-export function verifyStartupMulticallResult(manifest, observed) {
-  if (observed.chainId !== manifest.chainId) {
-    throw new Error(`ChainId mismatch: expected ${manifest.chainId}, got ${observed.chainId}`);
+export async function verifyStartupConnectivity({
+  rpcUrl,
+  expectedChainId,
+  worldCoreAddress,
+  expectedModules = {},
+}) {
+  if (!rpcUrl) throw new Error("MISSING_RPC_URL");
+  if (!worldCoreAddress) throw new Error("MISSING_WORLD_CORE_ADDRESS");
+
+  const chainHex = await jsonRpc(rpcUrl, "eth_chainId");
+  const actualChainId = Number(BigInt(chainHex));
+  if (actualChainId !== Number(expectedChainId)) {
+    throw new Error(`CHAIN_ID_MISMATCH: expected ${expectedChainId}, got ${actualChainId}`);
   }
-  for (const name of CORE_MODULE_KEYS) {
-    const expected = manifest.contracts[name].codehash.toLowerCase();
-    const actual = (observed.codehashes?.[name] || "").toLowerCase();
-    if (actual !== expected) {
-      throw new Error(`Codehash mismatch for ${name}: expected ${expected}, got ${actual}`);
+
+  const worldCode = await jsonRpc(rpcUrl, "eth_getCode", [worldCoreAddress, "latest"]);
+  if (!worldCode || worldCode === "0x") {
+    throw new Error(`WORLD_CORE_NO_CODE: ${worldCoreAddress}`);
+  }
+
+  const verifiedModules = {};
+  for (const [keyName, expectedAddr] of Object.entries(expectedModules)) {
+    const raw = await jsonRpc(rpcUrl, "eth_call", [
+      { to: worldCoreAddress, data: encodeModulesCall(keyName) },
+      "latest",
+    ]);
+    const onChainAddr = decodeAddressWord(raw);
+    if (onChainAddr !== expectedAddr.toLowerCase()) {
+      throw new Error(
+        `MODULE_MISMATCH_${keyName}: expected ${expectedAddr.toLowerCase()}, on-chain ${onChainAddr}`
+      );
     }
+    const modCode = await jsonRpc(rpcUrl, "eth_getCode", [onChainAddr, "latest"]);
+    if (!modCode || modCode === "0x") {
+      throw new Error(`MODULE_NO_CODE_${keyName}: ${onChainAddr}`);
+    }
+    verifiedModules[keyName] = onChainAddr;
   }
-  return { ok: true, chainId: observed.chainId, verifiedModules: CORE_MODULE_KEYS.length };
+
+  return {
+    ok: true,
+    chainId: actualChainId,
+    worldCore: worldCoreAddress.toLowerCase(),
+    verifiedModules,
+  };
 }
