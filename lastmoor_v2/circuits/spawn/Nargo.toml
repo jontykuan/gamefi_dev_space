@@ -1,0 +1,7 @@
+[package]
+name = "spawn"
+type = "bin"
+authors = ["Lastmoor v2.0"]
+compiler_version = ">=1.0.0"
+
+[dependencies]
