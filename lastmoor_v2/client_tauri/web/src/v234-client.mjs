@@ -74,6 +74,69 @@ export const PAUSE_EXEMPT_ACTIONS = new Set([
   "MarketExchange.cancelDeepSpaceOrder",
 ]);
 
+// ─── STRICT PRE-FLIGHT INPUT VALIDATION (NEVER COALESCE EMPTY TO 0) ─────────
+export function assertValidAddress(addr, field = "address") {
+  if (typeof addr !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(addr.trim())) {
+    throw new Error(`INVALID_${field.toUpperCase()}: must be 0x + 40 hex chars`);
+  }
+  if (/^0x0{40}$/i.test(addr.trim())) {
+    throw new Error(`ZERO_${field.toUpperCase()}_FORBIDDEN`);
+  }
+  return addr.trim();
+}
+
+export function assertPositiveInt(val, field = "value", max = Number.MAX_SAFE_INTEGER) {
+  if (val === "" || val === null || val === undefined || typeof val === "boolean") {
+    throw new Error(`EMPTY_${field.toUpperCase()}`);
+  }
+  const n = Number(val);
+  if (!Number.isInteger(n) || n <= 0 || n > max) {
+    throw new Error(`INVALID_${field.toUpperCase()}: must be integer in [1, ${max}]`);
+  }
+  return n;
+}
+
+export function assertValidCoord(coord, field = "coord") {
+  if (!Array.isArray(coord) || coord.length !== 3) {
+    throw new Error(`INVALID_${field.toUpperCase()}: must be [x, y, z]`);
+  }
+  return coord.map((v, i) => {
+    if (v === "" || v === null || v === undefined || typeof v === "boolean") {
+      throw new Error(`EMPTY_${field.toUpperCase()}_${i}`);
+    }
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 65535) {
+      throw new Error(`OUT_OF_RANGE_${field.toUpperCase()}_${i}: must be integer in [0, 65535]`);
+    }
+    return n;
+  });
+}
+
+export function assertValidSalt(saltHex, field = "salt") {
+  if (typeof saltHex !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(saltHex.trim())) {
+    throw new Error(`INVALID_${field.toUpperCase()}: must be 0x + 64 hex chars`);
+  }
+  const v = BigInt(saltHex.trim());
+  if (v === 0n || v >= BN254_FR) {
+    throw new Error(`OUT_OF_FIELD_${field.toUpperCase()}`);
+  }
+  return saltHex.trim().toLowerCase();
+}
+
+export function assertRangeMode(mode) {
+  if (mode === "" || mode === null || mode === undefined) throw new Error("EMPTY_RANGE_MODE");
+  const n = Number(mode);
+  if (n !== 0 && n !== 1) throw new Error("INVALID_RANGE_MODE: must be 0 or 1");
+  return n;
+}
+
+export function assertMinTier(tier) {
+  if (tier === "" || tier === null || tier === undefined) throw new Error("EMPTY_MIN_TIER");
+  const n = Number(tier);
+  if (!Number.isInteger(n) || n < 1 || n > 3) throw new Error("INVALID_MIN_TIER: must be 1, 2, or 3");
+  return n;
+}
+
 // ─── ABI WORD ENCODING / DECODING ────────────────────────────────────────────
 export function padUint(v) {
   const n = BigInt(v);
@@ -270,6 +333,12 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
 }
 
 export async function sendScanSector({ provider, from, combatRadar, fleetId, scanCenter, rangeMode, minTier }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  scanCenter = assertValidCoord(scanCenter, "scanCenter");
+  rangeMode = assertRangeMode(rangeMode);
+  minTier = assertMinTier(minTier);
   const data = encodeScanSector(fleetId, scanCenter, rangeMode, minTier);
   const res = await sendTxAndWaitReceipt({ provider, from, to: combatRadar, data });
   // Read back real on-chain scan results via getLastScan(fleetId)
@@ -284,6 +353,10 @@ export async function sendScanSector({ provider, from, combatRadar, fleetId, sca
 }
 
 export async function sendChallengeScannedTarget({ provider, from, combatRadar, fleetId, targetFleetId }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  targetFleetId = assertPositiveInt(targetFleetId, "targetFleetId");
   const data = encodeChallengeScannedTarget(fleetId, targetFleetId);
   const res = await sendTxAndWaitReceipt({ provider, from, to: combatRadar, data });
   const chRaw = await ethCall(provider, combatRadar, encodeSingleUint(SELECTORS.activeChallengeForTarget, targetFleetId));
@@ -291,23 +364,42 @@ export async function sendChallengeScannedTarget({ provider, from, combatRadar, 
 }
 
 export async function sendChallengeTarget({ provider, from, combatRadar, fleetId, targetAddr, scannerCoord, scannerSalt, targetCoord }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  targetAddr = assertValidAddress(targetAddr, "targetAddr");
+  scannerCoord = assertValidCoord(scannerCoord, "scannerCoord");
+  scannerSalt = assertValidSalt(scannerSalt, "scannerSalt");
+  targetCoord = assertValidCoord(targetCoord, "targetCoord");
   const data = encodeChallengeTarget(fleetId, targetAddr, scannerCoord, scannerSalt, targetCoord);
   return sendTxAndWaitReceipt({ provider, from, to: combatRadar, data });
 }
 
 export async function sendSelfFinalize({ provider, from, navigationEngine, fleetId }) {
+  from = assertValidAddress(from, "from");
+  navigationEngine = assertValidAddress(navigationEngine, "navigationEngine");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
   return sendTxAndWaitReceipt({ provider, from, to: navigationEngine, data: encodeSingleUint(SELECTORS.selfFinalize, fleetId) });
 }
 
 export async function sendJoinPortRepair({ provider, from, fuelEconomy, fleetId }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
   return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.joinPortRepair, fleetId) });
 }
 
 export async function sendEmergencyRepairShip({ provider, from, shipRegistry, shipId }) {
+  from = assertValidAddress(from, "from");
+  shipRegistry = assertValidAddress(shipRegistry, "shipRegistry");
+  shipId = assertPositiveInt(shipId, "shipId");
   return sendTxAndWaitReceipt({ provider, from, to: shipRegistry, data: encodeSingleUint(SELECTORS.emergencyRepairShip, shipId) });
 }
 
 export async function sendCancelOrder({ provider, from, marketExchange, orderId, isDeepSpace }) {
+  from = assertValidAddress(from, "from");
+  marketExchange = assertValidAddress(marketExchange, "marketExchange");
+  orderId = assertPositiveInt(orderId, "orderId");
   const sel = isDeepSpace ? SELECTORS.cancelDeepSpaceOrder : SELECTORS.cancelSectorOrder;
   return sendTxAndWaitReceipt({ provider, from, to: marketExchange, data: encodeSingleUint(sel, orderId) });
 }

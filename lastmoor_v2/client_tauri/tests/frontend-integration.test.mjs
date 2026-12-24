@@ -127,7 +127,7 @@ async function main() {
     );
 
     // Verify freshly generated 16-ABI bundle matches all v2.3.4 named signatures
-    const { verifyV234AbiSignatures } = await import("../web/src/v234-client.mjs");
+    const { verifyV234AbiSignatures, assertValidAddress, assertPositiveInt, assertValidCoord, assertValidSalt } = await import("../web/src/v234-client.mjs");
     const abiCheck = verifyV234AbiSignatures();
     assert.equal(abiCheck.ok, true);
     assert.equal(abiCheck.verifiedCount, 17);
@@ -264,6 +264,21 @@ async function main() {
     assert.equal(computeEscapeWindowSec(4), 120);
     execFileSync("node", ["scripts/import-aetherai-assets.mjs"], { cwd: ROOT, encoding: "utf8" });
     console.log("[PASS] F02/F07: combat-ui.mjs 200 FUEL floor, 60+(N-1)*20s escape window & AetherAI asset slots");
+    // 5. v2.3.7 Pre-Deploy Release Gate script + strict pre-flight input validation
+    assert.throws(() => assertValidAddress("", "targetAddr"), /INVALID_TARGETADDR/);
+    assert.throws(() => assertValidAddress("0x0000000000000000000000000000000000000000", "targetAddr"), /ZERO_TARGETADDR_FORBIDDEN/);
+    assert.throws(() => assertPositiveInt("", "amount"), /EMPTY_AMOUNT/);
+    assert.throws(() => assertPositiveInt(0, "fleetId"), /INVALID_FLEETID/);
+    assert.throws(() => assertValidCoord(["", 32768, 32768], "coord"), /EMPTY_COORD_0/);
+    assert.throws(() => assertValidCoord([70000, 32768, 32768], "coord"), /OUT_OF_RANGE_COORD_0/);
+    assert.throws(() => assertValidSalt("0x" + "00".repeat(32), "salt"), /OUT_OF_FIELD_SALT/);
+
+    execFileSync("node", ["scripts/post-deploy-gate.mjs", "31337", RPC, "--skip-export"], { cwd: ROOT, encoding: "utf8" });
+    const gateReport = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/31337.gate-report.json"), "utf8"));
+    assert.equal(gateReport.status, "PASS");
+    assert.equal(gateReport.verifiedModulesCount, 18);
+    assert.equal(gateReport.poseidon2Verified, true);
+    console.log("[PASS] v2.3.7: strict pre-flight input validation + automated post-deploy-gate.mjs PASS");
     console.log("ALL v2.3.4 FRONTEND & INTEGRATION TESTS PASSED");
   } finally {
     anvil.kill("SIGTERM");

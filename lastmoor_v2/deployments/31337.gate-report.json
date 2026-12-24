@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "2.3.7-gate",
+  "checkedAt": "2026-12-24T12:31:07.077Z",
+  "chainId": 31337,
+  "worldCore": "0x0165878a594ca255338adfa4d48449f69242eb8f",
+  "verifiedModulesCount": 18,
+  "poseidon2Hasher": "0xa85233c63b9ee964add6f2cffe00fd84eb32338f",
+  "poseidon2NoirH1Vector": "0x10878f0b9b942db5d1674bbc2950d0d24be114d77279662bd6a3a6f3e25359c4",
+  "poseidon2Verified": true,
+  "abiManifestHash": "0x8d9c4f7c20534b3ae0b67bf622d3d3b071363a7cd1e01d9b4838d8128f2f7840",
+  "abiSignaturesVerified": 17,
+  "worldPaused": false,
+  "gameTime": 1798115484,
+  "status": "PASS"
+}

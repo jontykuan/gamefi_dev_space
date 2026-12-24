@@ -22,7 +22,11 @@ import {
   sendCancelOrder,
   FailClosedTxLock,
   createInitialDraftStore,
+  assertValidAddress,
+  assertValidCoord,
+  assertPositiveInt,
 } from "./src/v234-client.mjs";
+import { isTauriRuntime, tauriVaultSaveCombatSalt } from "./src/tauri-bridge.mjs";
 import {
   SHIP_SPECS,
   computeDepositFuel,
@@ -908,15 +912,17 @@ function renderBottomDeck() {
         runGuardedAction("CombatRadar.challengeTarget", {
           liveFn: async () => {
             if (!state.poseidon2LiveVerified) throw new Error("POSEIDON2_HASHER_GATE_FAILED");
+            const targetAddr = assertValidAddress($("directTargetAddr").value.trim(), "targetAddr");
+            const targetCoord = assertValidCoord([$("directTx").value, $("directTy").value, $("directTz").value], "targetCoord");
             const res = await sendChallengeTarget({
               provider: state.provider,
               from: state.account,
               combatRadar: state.manifest.combatRadar,
               fleetId: state.fleetId,
-              targetAddr: $("directTargetAddr").value.trim(),
+              targetAddr,
               scannerCoord: state.coord,
               scannerSalt: state.salt,
-              targetCoord: [Number($("directTx").value), Number($("directTy").value), Number($("directTz").value)],
+              targetCoord,
             });
             markCoordSaltExposed(`已於鏈上交易 ${res.txHash.slice(0, 12)}… 公開真實座標 (${state.coord.join(",")}) 與 salt！`);
             state.combatSubtab = "formation";
@@ -924,6 +930,8 @@ function renderBottomDeck() {
             return res;
           },
           demoFn: async () => {
+            assertValidAddress($("directTargetAddr").value.trim(), "targetAddr");
+            assertValidCoord([$("directTx").value, $("directTy").value, $("directTz").value], "targetCoord");
             markCoordSaltExposed(`[DEMO] 模擬公開真實座標 (${state.coord.join(",")}) 與 salt ${state.salt.slice(0, 10)}…`);
             state.combatSubtab = "formation";
             logTx("[DEMO-LOCAL] 模擬指定挑戰並觸發暴露紅條（未送鏈）");
@@ -943,7 +951,8 @@ function renderBottomDeck() {
         saltStore.save(state.chainId, state.manifest?.combatEngine || "0x0", drafts.combatDraft.activeChallengeId, state.account, bundle);
         drafts.combatDraft.commitSaltWalSaved = true;
         drafts.combatDraft.commitSaltHex = cSalt;
-        logTx(`[MEM-WAL] 已於記憶體建立排陣 Salt (${cSalt.slice(0, 10)}…，不寫入 localStorage 明文)`);
+        if (isTauriRuntime()) { tauriVaultSaveCombatSalt({ chainId: state.chainId, combatEngine: state.manifest?.combatEngine || "0x0", challengeId: drafts.combatDraft.activeChallengeId, sideOwner: state.account, payloadJson: JSON.stringify(bundle) }).catch((e) => logTx(`[TAURI-WAL-WARN] ${e.message}`)); }
+        logTx(`[MEM-WAL] 已於記憶體建立排陣 Salt (${cSalt.slice(0, 10)}…，不寫入 localStorage 明文${isTauriRuntime() ? "，同步寫入 Tauri 加密 Vault" : ""})`);
         renderAll();
       });
       $("actCommit").addEventListener("click", () =>
@@ -1021,6 +1030,8 @@ function renderBottomDeck() {
       runGuardedAction(isDeep ? "MarketExchange.createDeepSpaceOrder" : "MarketExchange.createSectorOrder", {
         liveFn: null,
         demoFn: async () => {
+          assertPositiveInt($("mktSellAmt").value, "sellAmount");
+          assertPositiveInt($("mktBuyAmt").value, "buyAmount");
           const oid = 310 + state.orders.length;
           state.orders.unshift({
             id: oid,
