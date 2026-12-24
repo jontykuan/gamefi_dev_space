@@ -10,13 +10,20 @@ import {
   simulateBattlePreview,
   LocalSaltStore,
 } from "../web/combat-ui.mjs";
+import {
+  createJsonRpcProvider,
+  fetchLiveWorldState,
+  sendScanSector,
+  sendChallengeScannedTarget,
+} from "../web/src/v234-client.mjs";
 
 const HOME = os.homedir();
 const ANVIL = path.join(HOME, ".foundry/bin/anvil");
 const FORGE = path.join(HOME, ".foundry/bin/forge");
 const CAST = path.join(HOME, ".foundry/bin/cast");
 
-const CONTRACTS_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../contracts");
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const CONTRACTS_DIR = path.join(ROOT, "contracts");
 
 // Default Anvil accounts #0 (deployer), #1 (Alice), #2 (Bob), #3 (Charlie permissionless settler)
 const PK_DEPLOYER = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
@@ -31,6 +38,7 @@ const ADDR_BOB = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
 const PORT = String(18550 + Math.floor(Math.random() * 400));
 const RPC = `http://127.0.0.1:${PORT}`;
 const S_DEEP = ((4097n << 32n) | (4096n << 16n) | 4096n).toString();
+const S_DEEP_CENTER = [32776, 32768, 32768]; // sector (4097, 4096, 4096)
 
 function castCall(to, sig, args = []) {
   return execFileSync(CAST, ["call", to, sig, ...args, "--rpc-url", RPC], { encoding: "utf8" }).trim();
@@ -42,15 +50,17 @@ function castSend(pk, to, sig, args = []) {
   }).trim();
 }
 
-async function waitForRpc() {
+function castSendUnlocked(fromAddr, to, sig, args = []) {
+  return execFileSync(CAST, ["send", to, sig, ...args, "--from", fromAddr, "--unlocked", "--rpc-url", RPC], {
+    encoding: "utf8",
+  }).trim();
+}
+
+async function waitForRpc(provider) {
   for (let i = 0; i < 40; i++) {
     try {
-      const res = await fetch(RPC, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
-      });
-      if (res.ok) return;
+      await provider.request({ method: "eth_chainId" });
+      return;
     } catch {}
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -63,11 +73,12 @@ function parseUint(raw) {
 
 async function main() {
   const anvil = spawn(ANVIL, ["--port", PORT, "--gas-limit", "100000000", "--silent"], { stdio: "ignore" });
+  const provider = createJsonRpcProvider(RPC);
   try {
-    await waitForRpc();
+    await waitForRpc(provider);
 
-    // 1. Deploy full v2.2 stack via DeployLastmoorV2.s.sol
-    const deployOut = execFileSync(
+    // 1. Deploy full v2.3.4 stack via DeployLastmoorV2.s.sol & export manifest
+    execFileSync(
       FORGE,
       [
         "script",
@@ -84,27 +95,25 @@ async function main() {
       { cwd: CONTRACTS_DIR, encoding: "utf8" }
     );
 
-    const broadcastPath = path.join(CONTRACTS_DIR, "broadcast/DeployLastmoorV2.s.sol/31337/run-latest.json");
-    const broadcast = JSON.parse(fs.readFileSync(broadcastPath, "utf8"));
-    const deployed = {};
-    for (const tx of broadcast.transactions) {
-      if (tx.transactionType === "CREATE" && tx.contractName) {
-        deployed[tx.contractName] = tx.contractAddress;
-      }
-    }
-    const { WorldCore, ResourceVault, ShipRegistry, FleetRegistry, CombatRadar, CombatEngine } = deployed;
-    assert.ok(WorldCore && ShipRegistry && CombatEngine && CombatRadar, "Core v2.2 contracts deployed");
+    execFileSync("node", ["scripts/export-manifest.mjs", "31337"], { cwd: ROOT, encoding: "utf8" });
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/31337.json"), "utf8"));
+    const {
+      worldCore: WorldCore,
+      resourceVault: ResourceVault,
+      shipRegistry: ShipRegistry,
+      fleetRegistry: FleetRegistry,
+      combatRadar: CombatRadar,
+      combatEngine: CombatEngine,
+      planetManager: PlanetManager,
+    } = manifest;
+    assert.ok(WorldCore && ShipRegistry && CombatEngine && CombatRadar && PlanetManager, "Core v2.3.4 contracts deployed");
 
-    // Temporarily authorize deployer as a module to mint test warships & move fleets into S_DEEP
-    // (real ZK spawn/move already verified in LastmoorV2Phase1Test; this E2E exercises the full live v2.2 combat pipeline)
-    const TEST_MOD_KEY = execFileSync(CAST, ["keccak", "TEST_ADMIN_MOD"], { encoding: "utf8" }).trim();
-    const MOCK_VERIFIER_ADDR = deployed.SpawnVerifier; // We'll use deployer-authorized direct setup below
-    castSend(PK_DEPLOYER, WorldCore, "pause()");
-    castSend(PK_DEPLOYER, WorldCore, "setModule(bytes32,address)", [TEST_MOD_KEY, ADDR_DEPLOYER]);
-    castSend(PK_DEPLOYER, WorldCore, "unpause()");
+    // Respect v2.3.1+ scoped RBAC via Anvil impersonation (no fake admin module bypass!)
+    await provider.request({ method: "anvil_impersonateAccount", params: [PlanetManager] });
+    await provider.request({ method: "anvil_impersonateAccount", params: [FleetRegistry] });
+    await provider.request({ method: "anvil_setBalance", params: [PlanetManager, "0x56bc75e2d63100000"] });
+    await provider.request({ method: "anvil_setBalance", params: [FleetRegistry, "0x56bc75e2d63100000"] });
 
-    // Create Alice & Bob fleets directly via FleetRegistry.mintShipyardFleet? Wait: let's mintPioneer using a mock verifier or mintShipyardFleet!
-    // FleetRegistry.mintShipyardFleet(address to, uint8 tier, bytes32 coordHash, uint64 sectorId) is onlyModule!
     const hAlice = execFileSync(CAST, ["keccak", "alice_live_e2e"], { encoding: "utf8" }).trim();
     const hBob = execFileSync(CAST, ["keccak", "bob_live_e2e"], { encoding: "utf8" }).trim();
     castSend(PK_DEPLOYER, FleetRegistry, "mintTieredFleet(address,bytes32,uint64,uint8)", [ADDR_ALICE, hAlice, S_DEEP, "2"]);
@@ -115,33 +124,61 @@ async function main() {
     assert.equal(aliceFleet, 1n);
     assert.equal(bobFleet, 2n);
 
-    // Mint ships: Alice [101, 201, 301, 101] (IDs 1..4), Bob [0, 201, 301] (IDs 5..7)
+    // Mint ships through FleetRegistry (scoped RBAC authorized caller for ShipRegistry.mintShip)
     for (const st of ["101", "201", "301", "101"]) {
-      castSend(PK_DEPLOYER, ShipRegistry, "mintShip(address,uint16)", [ADDR_ALICE, st]);
+      castSendUnlocked(FleetRegistry, ShipRegistry, "mintShip(address,uint16)", [ADDR_ALICE, st]);
     }
     for (const st of ["0", "201", "301"]) {
-      castSend(PK_DEPLOYER, ShipRegistry, "mintShip(address,uint16)", [ADDR_BOB, st]);
+      castSendUnlocked(FleetRegistry, ShipRegistry, "mintShip(address,uint16)", [ADDR_BOB, st]);
     }
 
-    // Credit FUEL to Alice & Bob, plus non-FUEL + FUEL cargo to Bob's fleet
-    castSend(PK_DEPLOYER, ResourceVault, "mintResource(address,uint256,uint256)", [ADDR_ALICE, "0", (10000n * 10n ** 18n).toString()]);
-    castSend(PK_DEPLOYER, ResourceVault, "mintResource(address,uint256,uint256)", [ADDR_BOB, "0", (10000n * 10n ** 18n).toString()]);
-    castSend(PK_DEPLOYER, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "1", (1000n * 10n ** 18n).toString()]);
-    castSend(PK_DEPLOYER, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "2", (500n * 10n ** 18n).toString()]);
-    castSend(PK_DEPLOYER, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "3", (200n * 10n ** 18n).toString()]);
-    castSend(PK_DEPLOYER, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "0", (777n * 10n ** 18n).toString()]);
+    // Credit FUEL & cargo through PlanetManager (registered WorldCore module)
+    castSendUnlocked(PlanetManager, ResourceVault, "mintResource(address,uint256,uint256)", [ADDR_ALICE, "0", (10000n * 10n ** 18n).toString()]);
+    castSendUnlocked(PlanetManager, ResourceVault, "mintResource(address,uint256,uint256)", [ADDR_BOB, "0", (10000n * 10n ** 18n).toString()]);
+    castSendUnlocked(PlanetManager, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "1", (1000n * 10n ** 18n).toString()]);
+    castSendUnlocked(PlanetManager, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "2", (500n * 10n ** 18n).toString()]);
+    castSendUnlocked(PlanetManager, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "3", (200n * 10n ** 18n).toString()]);
+    castSendUnlocked(PlanetManager, ResourceVault, "creditFleetCargo(uint256,uint256,uint256)", ["2", "0", (777n * 10n ** 18n).toString()]);
 
-    // 2. Account A scans sector -> creates live Challenge #1
-    castSend(PK_ALICE, CombatRadar, "scanSector(uint256,uint32[3],uint8,uint8)", ["1", "[100,100,100]", "0", "1"]);
-    const cid = parseUint(castCall(CombatRadar, "activeChallengeForTarget(uint256)(uint256)", ["2"]));
-    assert.equal(cid, 1n, "Live challenge #1 created on Anvil");
+    await provider.request({ method: "anvil_stopImpersonatingAccount", params: [PlanetManager] });
+    await provider.request({ method: "anvil_stopImpersonatingAccount", params: [FleetRegistry] });
 
-    // 3. Build commits using combat-ui.mjs + LocalSaltStore
+    // 2. REAL FRONTEND CLIENT LIVE CHAIN READ + TWO-PHASE RADAR TX (scanSector -> challengeScannedTarget)
+    const liveBefore = await fetchLiveWorldState({ provider, manifest, account: ADDR_ALICE });
+    assert.equal(liveBefore.poseidon2Ok, true, "Frontend live Poseidon2 Noir H1 check passed");
+    assert.equal(liveBefore.fleetId, 1);
+    assert.equal(liveBefore.resources[0], 10000, "Frontend live ResourceVault.balanceOf(FUEL) == 10000");
+
+    const scanRes = await sendScanSector({
+      provider,
+      from: ADDR_ALICE,
+      combatRadar: CombatRadar,
+      fleetId: 1,
+      scanCenter: S_DEEP_CENTER,
+      rangeMode: 0,
+      minTier: 1,
+    });
+    assert.ok(scanRes.txHash.startsWith("0x") && scanRes.txHash.length === 66, "Real scanSector txHash");
+    assert.deepEqual(scanRes.targets, [2], "Real on-chain getLastScan returned target Fleet #2");
+
+    const liveAfterScan = await fetchLiveWorldState({ provider, manifest, account: ADDR_ALICE });
+    assert.equal(liveAfterScan.resources[0], 9990, "Real on-chain FUEL debited by 10 FUEL for 1-sector scan");
+
+    const chRes = await sendChallengeScannedTarget({
+      provider,
+      from: ADDR_ALICE,
+      combatRadar: CombatRadar,
+      fleetId: 1,
+      targetFleetId: 2,
+    });
+    assert.equal(chRes.challengeId, 1, "Real frontend challengeScannedTarget created Challenge #1 on Anvil");
+    const cid = BigInt(chRes.challengeId);
+
+    // 3. Build commits using combat-ui.mjs + memory-only LocalSaltStore
     const saltStore = new LocalSaltStore();
     const aliceSalt = "0x" + crypto.randomBytes(32).toString("hex");
     const bobSalt = "0x" + crypto.randomBytes(32).toString("hex");
 
-    // Alice order: [1, 2, 3, 4]; Bob order: [6, 7, 5] (putting Pioneer #5 as tail!)
     const aliceBundle = buildFormationCommit([1, 2, 3, 4], aliceSalt);
     const bobBundle = buildFormationCommit([6, 7, 5], bobSalt);
     saltStore.save(31337, CombatEngine, cid, ADDR_ALICE, aliceBundle);
@@ -188,7 +225,7 @@ async function main() {
       bLoaded.saltHex,
     ]);
 
-    // 6. Permissionless batched settlement by Charlie (maxSteps=2 per tx!)
+    // 6. Permissionless batched settlement by Charlie (maxSteps=2 per tx)
     let batches = 0;
     while (true) {
       const active = castCall(CombatEngine, "isChallengeActive(uint256)(bool)", ["1"]);
@@ -199,7 +236,7 @@ async function main() {
     }
     assert.ok(batches >= 5, `Expected multi-batch settlement, got ${batches} batches`);
 
-    // 7. Cross-check live on-chain result vs combat-ui.mjs deterministic simulator!
+    // 7. Cross-check live on-chain result vs combat-ui.mjs deterministic simulator
     const sim = simulateBattlePreview(
       [
         { shipId: 1, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
@@ -228,15 +265,13 @@ async function main() {
     assert.equal(lockedAfter, "false", "Ships unlocked in O(1) after settlement");
 
     console.log(
-      `[PASS] Dual-Account Live Anvil E2E: scan -> commit (Alice+Bob) -> reveal -> ${batches} permissionless batches -> lootBps=${sim.lootBps} (8.74%), deposit refunded, FUEL 0% looted, O(1) unlock verified!`
+      `[PASS] Dual-Account Live Anvil E2E: real v234-client scanSector -> challengeScannedTarget -> commit -> reveal -> ${batches} batches -> lootBps=${sim.lootBps}, FUEL 0% looted!`
     );
 
-    // 8. Also run boundary.test.mjs live startup verification against this exact v2.2 Anvil deployment
-    const manifestPath = path.join(os.tmpdir(), "lastmoor_v2_2_manifest.json");
-    fs.writeFileSync(manifestPath, JSON.stringify({ worldCore: deployed.WorldCore, fleetRegistry: deployed.FleetRegistry, navigationEngine: deployed.NavigationEngine, planetManager: deployed.PlanetManager, combatRadar: deployed.CombatRadar, combatEngine: deployed.CombatEngine, shipRegistry: deployed.ShipRegistry, marketExchange: deployed.MarketExchange, resourceVault: deployed.ResourceVault, contracts: deployed }, null, 2));
+    // 8. Run boundary.test.mjs against this exact live Anvil deployment
     const bOut = execFileSync("node", ["tests/boundary.test.mjs"], {
-      cwd: path.resolve(path.dirname(new URL(import.meta.url).pathname), ".."),
-      env: { ...process.env, ANVIL_RPC_URL: RPC, DEPLOYMENT_MANIFEST: manifestPath },
+      cwd: path.join(ROOT, "client_tauri"),
+      env: { ...process.env, ANVIL_RPC_URL: RPC, DEPLOYMENT_MANIFEST: path.join(ROOT, "deployments/31337.json") },
       encoding: "utf8",
     });
     process.stdout.write(bOut);

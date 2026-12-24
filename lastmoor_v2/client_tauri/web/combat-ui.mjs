@@ -1,6 +1,9 @@
 /**
- * Lastmoor v2.2 — Combat Formation Commit-Reveal & Deterministic Battle Simulator
- * Hardened per Goldfish M1: BigInt-exact math + empty/zero durability guards matching CombatEngine.sol.
+ * Lastmoor v2.3.5 — Combat Formation Commit-Reveal & Deterministic Battle Simulator
+ * Hardened per Goldfish M1 + MUSE v2.3.5 review:
+ *  - BigInt-exact math + empty/zero durability guards matching CombatEngine.sol
+ *  - MIN_COMBAT_DEPOSIT_FUEL = 200n floor + Ruling 2C dynamic escape window 60 + (N-1)*20s
+ *  - LocalSaltStore NEVER writes plaintext combat salt JSON to browser localStorage
  */
 
 export const SHIP_SPECS = {
@@ -185,28 +188,32 @@ export function simulateBattlePreview(attInput, defInput) {
   };
 }
 
+/**
+ * In-memory ephemeral combat salt store (zero plaintext localStorage writes).
+ * Persistent WAL storage MUST go through AES-256-GCM encrypted MandatoryBackupGate / Tauri Vault.
+ */
 export class LocalSaltStore {
-  constructor(storage = null) {
-    this.storage = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+  constructor() {
     this.mem = new Map();
   }
   _key(chainId, combatEngine, challengeId, sideOwner) {
-    return `lastmoor:v2_2:salt:${chainId}:${combatEngine.toLowerCase()}:${challengeId}:${sideOwner.toLowerCase()}`;
+    return `lastmoor:v2_3:salt:${chainId}:${combatEngine.toLowerCase()}:${challengeId}:${sideOwner.toLowerCase()}`;
   }
   save(chainId, combatEngine, challengeId, sideOwner, bundle) {
     const k = this._key(chainId, combatEngine, challengeId, sideOwner);
-    const val = JSON.stringify({ ...bundle, savedAt: Date.now() });
-    this.mem.set(k, val);
-    if (this.storage) this.storage.setItem(k, val);
+    this.mem.set(k, JSON.stringify({ ...bundle, savedAt: Date.now() }));
   }
   load(chainId, combatEngine, challengeId, sideOwner) {
     const k = this._key(chainId, combatEngine, challengeId, sideOwner);
-    const raw = this.mem.get(k) || (this.storage ? this.storage.getItem(k) : null);
+    const raw = this.mem.get(k);
     if (!raw) return null;
     try {
       return JSON.parse(raw);
     } catch {
       return null;
     }
+  }
+  clearAll() {
+    this.mem.clear();
   }
 }

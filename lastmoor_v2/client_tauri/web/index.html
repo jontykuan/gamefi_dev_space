@@ -26,9 +26,9 @@
             <span class="brand-ver">v2.3.4</span>
           </div>
 
-          <span id="startupBadge" class="hud-pill ok" data-l2="啟動門禁：已校驗 WorldCore 全部 18 模組地址與位元碼，並對 Poseidon2Hasher 執行 Noir H1 真實測試向量比對。若漏註冊 Hasher，指定挑戰與深空掛單將直接鎖死防誤送。">
+          <span id="startupBadge" class="hud-pill warn" data-l2="啟動門禁：已校驗 WorldCore 全部 18 模組地址與位元碼，並對 Poseidon2Hasher 執行 Noir H1 真實測試向量比對。若漏註冊 Hasher，指定挑戰與深空掛單將直接鎖死防誤送。">
             <span class="pulse-dot"></span>
-            <strong id="startupLabel">18/18 + POSEIDON2 OK</strong>
+            <strong id="startupLabel">OFFLINE DEMO（未接鏈）</strong>
           </span>
 
           <span id="clockBadge" class="hud-pill cyan mono" data-l2="以 WorldCore.gameTime() 為基準之停服感知時鐘；停服期間倒數凍結，僅保留 selfFinalize / cancelStaleEscrow / 撤單逃生通道。">
@@ -66,6 +66,17 @@
           <button class="btn sm" id="btnSimPause" title="測試停服凍結時鐘與逃生按鈕">停服演練</button>
           <button class="btn sm warn" id="btnSimChallenge" title="演練收到挑戰時 HUD 雙段倒數展開">演練警訊</button>
         </div>
+      </div>
+
+
+      <!-- Unmistakable Live Chain vs Offline Demo Banner (Zero Fake Success) -->
+      <div id="modeBanner" class="mode-banner demo">
+        <span id="modeBannerText">⚠ OFFLINE DEMO MODE — 尚未連線至實鏈，所有操作僅為本機模擬（不會產生真實 txHash）</span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <input type="text" id="rpcUrlInput" value="http://127.0.0.1:8545" style="width:170px;padding:2px 6px;font-size:11px;" title="Anvil / EVM JSON-RPC 位址" />
+          <button class="btn sm primary" id="btnConnectRpc">連線 Anvil RPC</button>
+          <button class="btn sm" id="btnRefreshChain" style="display:none;">刷新鏈上狀態</button>
+        </span>
       </div>
 
       <!-- Emergency Dual-Stage Countdown Bar (36px) -->

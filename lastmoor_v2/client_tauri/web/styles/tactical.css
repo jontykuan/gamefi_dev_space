@@ -772,3 +772,32 @@ input:focus, select:focus {
   .command-deck { grid-template-columns: 36% 40% 24%; }
   .res-strip { display: none; }
 }
+
+/* ─── UNMISTAKABLE OFFLINE DEMO VS LIVE CHAIN MODE BANNER ─── */
+.mode-banner {
+  min-height: 28px;
+  padding: 4px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mode-banner.demo {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(251, 191, 36, 0.16),
+    rgba(251, 191, 36, 0.16) 10px,
+    rgba(24, 18, 6, 0.85) 10px,
+    rgba(24, 18, 6, 0.85) 20px
+  );
+  color: #FDE68A;
+  border-top-color: rgba(251, 191, 36, 0.55);
+}
+.mode-banner.live {
+  background: rgba(52, 211, 153, 0.12);
+  color: #A7F3D0;
+  border-top-color: rgba(52, 211, 153, 0.5);
+}
