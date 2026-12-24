@@ -3,275 +3,466 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lastmoor v2.2 — Dark Forest Command Console</title>
-  <style>
-    :root { --bg:#070b14; --panel:#101726; --border:#1e293b; --accent:#38bdf8; --danger:#f87171; --ok:#34d399; --warn:#fbbf24; --muted:#94a3b8; --text:#e2e8f0; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--text); }
-    header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 18px; background:#0b1220; border-bottom:1px solid var(--border); }
-    .badge { padding:3px 8px; border-radius:4px; font-size:12px; border:1px solid var(--border); background:#0f172a; }
-    .badge.ok { border-color:var(--ok); color:var(--ok); }
-    .badge.warn { border-color:var(--warn); color:var(--warn); }
-    .badge.danger { border-color:var(--danger); color:var(--danger); }
-    nav { display:flex; gap:6px; padding:10px 18px; background:#0d1424; border-bottom:1px solid var(--border); overflow-x:auto; }
-    nav button { background:#111c33; color:var(--text); border:1px solid var(--border); padding:8px 14px; border-radius:6px; cursor:pointer; font-family:inherit; }
-    nav button.active { border-color:var(--accent); color:var(--accent); background:#13233f; }
-    main { padding:16px 18px; max-width:1360px; margin:0 auto; }
-    .tab { display:none; }
-    .tab.active { display:block; }
-    .grid2 { display:grid; grid-template-columns:1.2fr 1fr; gap:16px; }
-    .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; margin-bottom:14px; }
-    h2,h3 { margin:0 0 10px; font-size:15px; color:var(--accent); }
-    canvas { width:100%; height:360px; background:#050811; border:1px solid var(--border); border-radius:6px; display:block; }
-    .row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-bottom:1px solid #162033; font-size:13px; }
-    button.act { background:#1e3a5f; color:#fff; border:1px solid var(--accent); padding:7px 12px; border-radius:5px; cursor:pointer; font-family:inherit; font-size:12px; }
-    button.act.danger { background:#3f151d; border-color:var(--danger); color:#fecaca; }
-    button.act:disabled { opacity:.4; cursor:not-allowed; }
-    input,select { background:#0b1220; color:var(--text); border:1px solid var(--border); padding:6px 8px; border-radius:4px; font-family:inherit; }
-    .banner { padding:10px 12px; border-radius:6px; margin-bottom:12px; font-size:13px; border:1px solid var(--warn); background:#251c08; color:#fde68a; }
-    .banner.danger { border-color:var(--danger); background:#2a0f15; color:#fecaca; }
-    pre { background:#050811; padding:10px; border-radius:6px; border:1px solid var(--border); overflow-x:auto; font-size:12px; max-height:220px; }
-  </style>
+  <title>最後錨點 Lastmoor v2.3.4 — 深空戰術指揮台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles/tactical.css" />
 </head>
 <body>
-  <header>
-    <div>
-      <strong>LASTMOOR v2.2</strong>
-      <span id="startupBadge" class="badge ok">startup-verify: 12/12 MODULES OK</span>
-      <span id="clockBadge" class="badge">gameTime: LIVE</span>
-      <span id="walletBadge" class="badge">Wallet: WalletConnect v2 (Desktop) / EIP-1193</span>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <label style="font-size:12px;color:var(--muted);">Asset Theme:
-        <select id="assetTheme">
-          <option value="svg">Sci-Fi Vector SVG (Default)</option>
-          <option value="aetherai">AetherAI Pixel Pack</option>
-        </select>
-      </label>
-      <button class="act" id="togglePauseBtn">Simulate WorldCore Pause</button>
-    </div>
-  </header>
+  <div class="app-shell">
+    <!-- ─── TIER 1: TOP HUD (52px -> 88px emergency override) ─── -->
+    <header class="top-hud">
+      <div class="hud-primary-row">
+        <div class="hud-group">
+          <div class="brand-mark">
+            <svg class="brand-sigil" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <polygon points="12,2 22,8 22,16 12,22 2,16 2,8" stroke="#38BDF8" stroke-width="1.5" fill="rgba(56,189,248,0.1)"/>
+              <circle cx="12" cy="12" r="3" stroke="#FBBF24" stroke-width="1.5"/>
+              <line x1="12" y1="2" x2="12" y2="7" stroke="#38BDF8" stroke-width="1.2"/>
+              <line x1="12" y1="17" x2="12" y2="22" stroke="#38BDF8" stroke-width="1.2"/>
+            </svg>
+            <span class="brand-title">LASTMOOR</span>
+            <span class="brand-ver">v2.3.4</span>
+          </div>
 
-  <nav id="navBar">
-    <button class="active" data-tab="map">1. 2.5D 星圖與航行</button>
-    <button data-tab="hangar">2. 船艦 NFT 機庫</button>
-    <button data-tab="planet">3. 星球基地</button>
-    <button data-tab="market">4. 星區／深空市場</button>
-    <button data-tab="radar">5. 雷達與被動防禦</button>
-    <button data-tab="combat">6. 戰鬥指揮台</button>
-    <button data-tab="vault">7. 私密備份與代理</button>
-  </nav>
+          <span id="startupBadge" class="hud-pill ok" data-l2="啟動門禁：已校驗 WorldCore 全部 18 模組地址與位元碼，並對 Poseidon2Hasher 執行 Noir H1 真實測試向量比對。若漏註冊 Hasher，指定挑戰與深空掛單將直接鎖死防誤送。">
+            <span class="pulse-dot"></span>
+            <strong id="startupLabel">18/18 + POSEIDON2 OK</strong>
+          </span>
 
-  <main>
-    <div id="p2pLeakBanner" class="banner danger" style="display:none;">
-      COORDINATE COMPROMISED — MOVE RECOMMENDED：你曾建立深空明文座標掛單，目前座標已永久公開於鏈上歷史，建議立即移動至新秘密座標。
-    </div>
+          <span id="clockBadge" class="hud-pill cyan mono" data-l2="以 WorldCore.gameTime() 為基準之停服感知時鐘；停服期間倒數凍結，僅保留 selfFinalize / cancelStaleEscrow / 撤單逃生通道。">
+            GT <strong id="gameTimeVal">1,766,534,400</strong>
+          </span>
 
-    <!-- TAB 1: 2.5D Tactical Map & Navigation -->
-    <section id="tab-map" class="tab active">
-      <div class="grid2">
-        <div class="card">
-          <h2>2.5D 戰術星圖（Z 層切片）</h2>
-          <canvas id="starMap" width="760" height="360"></canvas>
-          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;font-size:12px;">
-            <label>Z 層切片: <input type="range" id="zSlice" min="32700" max="32836" value="32768" /></label>
-            <span id="zVal">Z = 32768</span>
-            <span id="fleetStateBadge" class="badge ok">ACTIVE</span>
+          <span id="fleetStatusBadge" class="hud-pill ok" data-l2="艦隊狀態優先序：DERELICT > P2P_LOCKED > COMBAT_LOCKED > MOVING > DISABLED > DOCKED > ACTIVE">
+            <strong id="fleetStatusText">ACTIVE · 深空 S_DEEP</strong>
+          </span>
+        </div>
+
+        <div class="res-strip">
+          <div class="res-chip fuel" data-l2="FUEL 燃料：航行、掃描、停泊與戰鬥保證金（下限 200 FUEL）。戰鬥掠奪快照不含 FUEL（0% 掠奪）。">
+            <span class="k">FUEL</span><span class="v" id="resFuel">12,480</span>
+          </div>
+          <div class="res-chip" data-l2="矽鐵（Silicon-Iron）：基礎維修、船廠修復（0.1/缺損點）與建築升級材料。">
+            <span class="k">矽鐵</span><span class="v" id="resSilicon">4,820</span>
+          </div>
+          <div class="res-chip" data-l2="振晶（Resonance Crystal）：高階精煉與軸向燃料轉換原料。">
+            <span class="k">振晶</span><span class="v" id="resCrystal">640</span>
+          </div>
+          <div class="res-chip" data-l2="海克斯鋼（Hex-Steel）：T1 戰艦鑄造材料（每艘 500）。">
+            <span class="k">海克斯鋼</span><span class="v" id="resHex">1,150</span>
           </div>
         </div>
-        <div class="card">
-          <h2>航行規劃（NavigationEngine + move_abs.nr）</h2>
-          <div class="row"><span>目前座標</span><strong id="curCoord">(32768, 32768, 32768)</strong></div>
-          <div class="row"><span>目標座標</span><span><input id="tx" type="number" value="32790" style="width:74px" /> <input id="ty" type="number" value="32780" style="width:74px" /> <input id="tz" type="number" value="32768" style="width:74px" /></span></div>
-          <div class="row"><span>曼哈頓距離 / 費用</span><span id="moveQuote">34 cells — 免費出航資格 (剩餘 3/3，允許載貨)</span></div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-            <button class="act" id="btnInitMove">initiateMove (ZK)</button>
-            <button class="act" id="btnCompleteMove">completeMove</button>
-            <button class="act" id="btnFinalizeExplore">finalizeExplore (drand)</button>
-            <button class="act danger" id="btnSelfFinalize">selfFinalize (暫停可逃生)</button>
-          </div>
-          <pre id="navLog">待命中：已通過 MandatoryBackupGate，可發起航行。</pre>
+
+        <div class="hud-group">
+          <span id="saltBadge" class="hud-pill ok mono" data-l2="v2.3.4 單次鹽值輪換狀態：指定挑戰或深空掛單會將 (coord, salt) 明文寫入鏈上，之後移動必須使用全新隨機 salt。">
+            SALT: <strong id="saltStatusText">FRESH</strong>
+          </span>
+          <span id="delegateBadge" class="hud-pill violet" data-l2="本地 Rust Vault radarDelegate：僅具自動 respondRadarPing 與防守方排陣/揭露權限，絕不具攻方發起權。">
+            DELEGATE: <strong>ONLINE</strong>
+          </span>
+          <button class="btn sm" id="btnConnectWallet">連接錢包 / RPC</button>
+          <button class="btn sm" id="btnSimPause" title="測試停服凍結時鐘與逃生按鈕">停服演練</button>
+          <button class="btn sm warn" id="btnSimChallenge" title="演練收到挑戰時 HUD 雙段倒數展開">演練警訊</button>
         </div>
       </div>
-    </section>
 
-    <!-- TAB 2: Ship NFT Hangar -->
-    <section id="tab-hangar" class="tab">
-      <div class="card">
-        <h2>船艦 NFT 名冊（ShipRegistry — 透過 isShipLocked 即時校驗）</h2>
-        <div id="hangarList"></div>
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button class="act" id="btnSelfRepair">FleetRegistry.emergencySelfRepair</button>
-          <button class="act" id="btnTow">CombatRadar.activateTowBeacon (0 = Silentport)</button>
+      <!-- Emergency Dual-Stage Countdown Bar (36px) -->
+      <div id="emergencyBar" class="hud-emergency-bar">
+        <div class="hud-group">
+          <strong id="emergencyStageTag" class="display-label" style="color:var(--accent-amber);">⚠ 逃逸窗口開啟（ESC WINDOW）</strong>
+          <span id="emergencyDetail" class="mono" style="color:var(--text-primary);"></span>
+        </div>
+        <div class="hud-group">
+          <span id="emergencyFormulaHint" class="mono" style="font-size:11px;color:var(--text-secondary);" data-l2="Ruling 2C 動態逃逸窗公式：60s + (攻方派遣船數 - 1) × 20s；歸零前停泊或移出星區即安全脫離並退還攻方保證金。"></span>
+          <button class="btn sm warn" id="btnQuickEscape">一鍵急航／最近可停泊星</button>
+          <button class="btn sm danger" id="btnJumpCombat">切至戰鬥排陣 [2]</button>
+          <button class="btn sm" id="btnDismissSim">結束演練</button>
         </div>
       </div>
-    </section>
+    </header>
 
-    <!-- TAB 3: Planet Operations -->
-    <section id="tab-planet" class="tab">
-      <div class="card">
-        <h2>星球運作（PlanetManager — 預付停泊 / 採礦 / 精煉 / 5 線升級 / 靜默港修船池）</h2>
-        <div class="row"><span>目標星球</span><span>Silentport (#0 Public) — 稅率鎖定 5%</span></div>
-        <div class="row"><span>靜默港每小時修船池</span><span>1,000 FUEL/hr（階梯權重 100/50/20，T1 終身 5,000 上限）</span></div>
-        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-          <button class="act">prepaidDock</button>
-          <button class="act">undock</button>
-          <button class="act">evict (無許可驅逐)</button>
-          <button class="act">startMining / settleMining</button>
-          <button class="act">upgradeBuilding (BERTH/COMM/SHIPYARD/MINING/REFINING)</button>
-        </div>
-      </div>
-    </section>
+    <!-- ─── TIER 2: MIDDLE MAIN VIEWPORT (1-col <-> 1-split-2) ─── -->
+    <main id="mainViewport" class="main-viewport">
+      <!-- Left / Full: Persistent 2.5D Tactical Star Map Canvas -->
+      <section class="map-stage reticle-frame" aria-label="2.5D 戰術星圖">
+        <canvas id="starMapCanvas"></canvas>
 
-    <!-- TAB 4: Market Exchange -->
-    <section id="tab-market" class="tab">
-      <div class="grid2">
-        <div class="card">
-          <h2>星區掛單簿（Sector Orders）</h2>
-          <div class="row"><span>#101 賣 500 矽鐵 → 買 120 FUEL（動態稅預覽 3.0%）</span><button class="act">fillSectorOrder</button></div>
-        </div>
-        <div class="card">
-          <h2>深空明文座標掛單（Deep-Space P2P）</h2>
-          <div class="banner">警告：建立深空掛單會將你的精確明文座標 (x, y, z) 永久公開於鏈上，並鎖定艦隊（STATUS_P2P_LOCKED）直到成交或取消。</div>
-          <button class="act danger" id="btnCreateP2P">建立深空 P2P 掛單（觸發明文座標暴露警告）</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 5: Radar & Passive Defense -->
-    <section id="tab-radar" class="tab">
-      <div class="card">
-        <h2>全星區共享雷達掃描與被動回證（CombatRadar + radar_evade.nr）</h2>
-        <div class="row">
-          <span>掃描範圍</span>
-          <select id="rangeMode">
-            <option value="0">1 星區（rangeMode=0：10 × 2^min(n-1,4)，上限 160 FUEL）</option>
-            <option value="1">7 星區（rangeMode=1：50 × 2^min(n-1,4)，上限 800 FUEL）</option>
-          </select>
-        </div>
-        <div class="row"><span>本次掃描預估費用（同星區 10 分鐘內第 <strong id="scanCount">1</strong> 次）</span><strong id="scanCost">10 FUEL</strong></div>
-        <div style="display:flex;gap:8px;margin-top:10px;">
-          <button class="act" id="btnScan">scanSector</button>
-          <button class="act" id="btnRespondPing">RadarDelegateDaemon → respondRadarPing (ZK &lt; 200ms)</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 6: Combat Command Console -->
-    <section id="tab-combat" class="tab">
-      <div class="grid2">
-        <div class="card">
-          <h2>我方分批質押排陣（左→右出戰次序）</h2>
-          <div id="attOrder"></div>
-          <div class="row"><span>預估戰鬥保證金</span><strong id="depositPreview">800 FUEL</strong></div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-            <button class="act" id="btnCommitReveal">Write-Ahead 存盤 → commitFormation → revealFormation</button>
-            <button class="act" id="btnBatchSettle">settleCombatBatch (支援 Delegate 執行防彈窗風暴)</button>
-            <button class="act danger" id="btnTimeout">CombatEngine.resolveTimeout (統一超時入口)</button>
+        <!-- L1 Top-Left Telemetry Overlay -->
+        <div class="map-hud-tl">
+          <div class="map-hud-card">
+            <div class="display-label" style="font-size:10px;color:var(--text-secondary);">LOCAL PRIVATE VAULT · FLEET #1</div>
+            <div class="mono" style="font-size:13px;margin-top:2px;">
+              座標 <strong id="hudCurCoord" style="color:var(--accent-cyan);">(32776, 32768, 32768)</strong>
+              <span style="color:var(--text-dim);margin:0 6px;">|</span>
+              星區 <strong id="hudCurSector">4097·4096·4096</strong>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--text-secondary);margin-top:2px;">
+              coordHash: <span id="hudCoordHash">0x2e3e0ed0…5a7c6ad</span> · 免費出航 <strong id="hudFreeDep" style="color:var(--accent-emerald);">3/3</strong>
+            </div>
           </div>
         </div>
-        <div class="card">
-          <h2>對手公開編隊與確定性戰報預覽（FUEL 0% 掠奪）</h2>
-          <div id="defRoster"></div>
-          <pre id="combatPreviewLog"></pre>
+
+        <!-- Persistent Coordinate & Salt Exposure Alert (v2.3.4) -->
+        <div id="exposureBanner" class="exposure-banner">
+          <strong class="display-label" style="color:var(--accent-crimson);">COORDINATE &amp; SALT EXPOSED — 建議立即移動並輪換 SALT</strong>
+          <div id="exposureReason" style="margin-top:3px;"></div>
+        </div>
+
+        <!-- L1 Bottom Navigation & Z-Slice Control Strip -->
+        <div class="map-hud-bl">
+          <div class="map-hud-card" style="display:flex;align-items:center;gap:12px;">
+            <label class="mono" style="font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;">
+              Z-SLICE
+              <input type="range" id="zSliceInput" min="32750" max="32790" value="32768" style="width:120px;accent-color:var(--accent-cyan);" />
+              <strong id="zSliceVal" style="color:var(--accent-cyan);width:44px;">32768</strong>
+            </label>
+            <span style="color:var(--border-strong);">|</span>
+            <div class="mono" style="font-size:11.5px;">
+              目標 <strong id="hudTargetCoord" style="color:var(--accent-amber);">(32781, 32764, 32778)</strong>
+              · 距離 <strong id="hudManhattan">19</strong> 格
+              · 預估 <strong id="hudMoveCost" style="color:var(--accent-emerald);">免費出航 (0 FUEL)</strong>
+              · 抵達 <strong id="hudEtaGt">+38s</strong>
+            </div>
+          </div>
+          <div class="map-hud-card" style="display:flex;align-items:center;gap:6px;">
+            <span class="mono" style="font-size:10.5px;color:var(--text-secondary);">點擊星圖設定航點 · 快捷鍵 1–5 切換</span>
+            <button class="btn sm" id="btnToggleSplit" style="display:none;">收合右側面板</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Operations Panel (46% in 1-split-2 mode) -->
+      <aside class="ops-panel" aria-label="模組操作面板">
+        <div class="ops-header">
+          <span id="opsTitle" class="ops-title">雷達掃描與戰鬥指揮</span>
+          <div id="opsSubtabs" class="subtab-bar"></div>
+        </div>
+
+        <div class="ops-body">
+          <!-- MODULE 2: RADAR & COMBAT -->
+          <div id="pane-combat" class="module-pane">
+            <!-- Sub-pane A: Radar Scan & Direct Challenge -->
+            <div id="sub-radar" style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-block">
+                <div class="block-head">
+                  <h3>星區主動掃描（scanSector → challengeScannedTarget）</h3>
+                  <span class="hud-pill cyan mono" id="radarCdPill">冷卻就緒</span>
+                </div>
+                <div class="kv-grid" style="margin-bottom:8px;">
+                  <div class="kv-row">
+                    <span class="kv-label" data-l2="同星區 10 分鐘內全服共享遞增倍率：10 × 2^min(n-1, 4)，單星區最高 160 FUEL，7 星區最高 800 FUEL。">星區遞增倍率</span>
+                    <span class="kv-val" id="radarMultVal">×1（10 FUEL）</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-label">掃描範圍 / 最低階級</span>
+                    <span>
+                      <select id="radarRangeSel" style="padding:2px 5px;font-size:11px;">
+                        <option value="0">單星區 (10 FUEL)</option>
+                        <option value="1">7 星區 (50 FUEL)</option>
+                      </select>
+                      <select id="radarMinTierSel" style="padding:2px 5px;font-size:11px;">
+                        <option value="1">T1+</option>
+                        <option value="2">T2+</option>
+                      </select>
+                    </span>
+                  </div>
+                </div>
+                <div id="scanResultsBox"></div>
+              </div>
+
+              <div class="panel-block warn-block">
+                <div class="block-head">
+                  <h3>指定挑戰（CombatRadar.challengeTarget · v2.3.4 精確原像）</h3>
+                  <span class="hud-pill warn mono">暴露真實座標 + SALT</span>
+                </div>
+                <div style="font-size:11.5px;color:#FDE68A;margin-bottom:8px;">
+                  v2.3.4 鏈上強制驗證 <code class="mono">Poseidon2Hasher.hashCoord(scannerCoord, scannerSalt) == coordHash</code>。發起後你的真實座標與當前 <code class="mono">salt</code> 將永久公開於鏈上，承擔「獵人變獵物」風險；戰後移動將自動輪換全新隨機 <code class="mono">salt</code>。
+                </div>
+                <div class="field-label" style="margin-bottom:6px;">
+                  目標玩家地址 (targetAddr)
+                  <input type="text" id="directTargetAddr" value="0x70997970C51812dc3A010C7d01b50e0d17dc79C8" />
+                </div>
+                <div class="form-grid" style="margin-bottom:8px;">
+                  <label class="field-label">目標 X <input type="number" id="directTx" value="32781" /></label>
+                  <label class="field-label">目標 Y <input type="number" id="directTy" value="32764" /></label>
+                  <label class="field-label">目標 Z <input type="number" id="directTz" value="32778" /></label>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">將上鏈公開之我方原像</span>
+                  <span class="kv-val" id="directExposePreview" style="color:var(--accent-amber);font-size:11px;">(32776,32768,32768) + 0x9a4f…1c02</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-pane B: Combat Formation / Commit-Reveal / Settle -->
+            <div id="sub-formation" style="display:none;flex-direction:column;gap:10px;">
+              <div class="panel-block">
+                <div class="block-head">
+                  <h3>敵方公開名冊（次序隱藏）</h3>
+                  <span class="hud-pill danger mono">非 FUEL 貨艙可掠奪 0%–50%</span>
+                </div>
+                <div id="enemyRosterBox"></div>
+              </div>
+
+              <div class="panel-block">
+                <div class="block-head">
+                  <h3>我方子集派遣與排陣（101 突擊 → 201 護盾 → 301 干擾 → 101，1.4×）</h3>
+                  <span class="hud-pill warn mono" id="depositPreviewPill" data-l2="開拓者 50 FUEL / T1 戰艦 200 FUEL 加總，強制適用 MIN_COMBAT_DEPOSIT_FUEL = 200 FUEL 下限。">保證金: 600 FUEL</span>
+                </div>
+                <div id="allyRosterBox"></div>
+                <div class="kv-grid" style="margin-top:8px;">
+                  <div class="kv-row">
+                    <span class="kv-label" data-l2="Ruling 2C：攻方封裝排陣後啟動 60 + (N-1)×20 秒逃逸窗口。">預期逃逸窗口</span>
+                    <span class="kv-val" id="combatEscPreview">100s（3 艘）</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-label">本機 Salt WAL 備份</span>
+                    <span class="kv-val" id="combatWalState" style="color:var(--accent-amber);">未寫入（封裝前必存）</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-block" id="battleReplayBlock">
+                <div class="block-head">
+                  <h3>確定性戰報預覽（BigInt 與 CombatEngine.sol 對齊）</h3>
+                  <span class="hud-pill cyan mono" id="replayOutcomePill">待計算</span>
+                </div>
+                <div id="battleReplayBox" class="mono" style="font-size:11.5px;color:var(--text-secondary);"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- MODULE 3: SHIPYARD, REPAIR & PORT POOL -->
+          <div id="pane-shipyard" class="module-pane">
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>星球停泊與船廠門禁</h3>
+                <span class="hud-pill warn mono" id="dockGateBadge">深空中（未停泊）</span>
+              </div>
+              <div class="kv-grid">
+                <div class="kv-row">
+                  <span class="kv-label">目前位置條件</span>
+                  <span class="kv-val" id="shipyardCondLoc">未停泊於船廠星</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label" data-l2="自有星停泊仍會固定燃燒 20% 協議 FUEL 槽。">預付停泊（小時）</span>
+                  <span style="display:flex;gap:4px;align-items:center;">
+                    <input type="number" id="dockHoursInput" min="1" max="720" value="6" style="width:64px;padding:2px 5px;" />
+                    <button class="btn sm" id="btnSimDock">切換停泊</button>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>艦船修復三路徑（ShipRegistry SSOT · 嚴禁走舊艦隊帳）</h3>
+                <span class="hud-pill cyan mono">v2.3.4 單一帳本</span>
+              </div>
+              <div id="repairShipList"></div>
+              <div class="kv-row" style="margin-top:6px;">
+                <span class="kv-label">① 深空應急修 <span class="mono">(ShipRegistry.emergencyRepairShip)</span></span>
+                <span class="kv-val" style="color:var(--accent-amber);">200 FUEL + 100 矽鐵 → 21%</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">② 船廠全修 <span class="mono">(需停泊於船廠 ≥ Lv.1)</span></span>
+                <span class="kv-val" id="shipyardFullRepairCost">0.1 矽鐵/缺損點 → 100% + 滿盾</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">③ 拖船信標 <span class="mono">(CombatRadar.activateTowBeacon)</span></span>
+                <span class="kv-val">1 Tow Beacon → 寂靜港 / 公開星</span>
+              </div>
+            </div>
+
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>T1 戰艦鑄造（500 海克斯鋼 / 艘） &amp; 寂靜港修港池</h3>
+                <span class="hud-pill ok mono">新人滿血可領 (WO-1)</span>
+              </div>
+              <div class="form-grid" style="margin-bottom:8px;">
+                <button class="btn sm" data-mint="101">101 突擊 (攻180/耐1000)</button>
+                <button class="btn sm" data-mint="201">201 護盾 (盾500/耐1400)</button>
+                <button class="btn sm" data-mint="301">301 干擾 (攻150/耐1100)</button>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label" data-l2="v2.3.3 WO-1 已移除受損門檻：修港池定位為新人起始資金，T1 終身 5,000 FUEL 上限，階梯權重 100/50/20。">寂靜港每小時修港池</span>
+                <span class="kv-val">1,000 FUEL/hr（綁定 fleetId）</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- MODULE 4: MARKET EXCHANGE (SECTOR & DEEP SPACE P2P) -->
+          <div id="pane-market" class="module-pane">
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>雙軌市場掛單（MarketExchange）</h3>
+                <div class="subtab-bar">
+                  <button class="subtab-btn active" id="mktModeSector">星區市場（停泊）</button>
+                  <button class="subtab-btn" id="mktModeDeep">深空 P2P（明文原像）</button>
+                </div>
+              </div>
+              <div class="form-grid" style="margin-bottom:8px;">
+                <label class="field-label">賣出資源
+                  <select id="mktSellRes">
+                    <option value="1">矽鐵 (ID 1)</option>
+                    <option value="2">振晶 (ID 2)</option>
+                    <option value="3">海克斯鋼 (ID 3)</option>
+                    <option value="0">FUEL (ID 0)</option>
+                  </select>
+                </label>
+                <label class="field-label">賣出數量 <input type="number" id="mktSellAmt" value="250" min="1" /></label>
+                <label class="field-label">換取數量 <input type="number" id="mktBuyAmt" value="120" min="1" /></label>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label" data-l2="星區市場依交易對去重與最低門檻動態計稅；深空 P2P 固定 100 bps (1%) 協議燃燒稅。">實付稅率與淨得預估</span>
+                <span class="kv-val" id="mktTaxPreview">2.0%（星區動態稅）→ 淨得 117.6 FUEL</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">可用貨艙 vs 戰鬥鎖定快照</span>
+                <span class="kv-val">可用 4,820 矽鐵 · 鎖定 0</span>
+              </div>
+
+              <div id="deepSpaceRiskBox" class="panel-block danger-block" style="display:none;margin-top:8px;">
+                <strong class="display-label" style="color:var(--accent-crimson);font-size:11px;">⚠ 深空 P2P 強制明文風險（v2.3.4）</strong>
+                <div style="font-size:11.5px;color:#FECACA;margin:4px 0;">
+                  呼叫 <code class="mono">createDeepSpaceOrder</code> 會驗證並永久公開你的真實 <code class="mono">(plaintextCoords, makerSalt)</code>，同時將艦隊鎖定為 <code class="mono">STATUS_P2P_LOCKED</code>。成交或撤單後務必移動並輪換新 <code class="mono">salt</code>。
+                </div>
+                <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;">
+                  <input type="checkbox" id="mktDeepAck" /> 我已確認座標與 salt 將永久公開於鏈上
+                </label>
+              </div>
+            </div>
+
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>現行星區掛單簿</h3>
+                <span class="hud-pill cyan mono">防洗稅配對去重</span>
+              </div>
+              <div id="orderBookBox"></div>
+            </div>
+          </div>
+
+          <!-- MODULE 5: VAULT, BACKUP & RELEASE GATE DIAGNOSTICS -->
+          <div id="pane-vault" class="module-pane">
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>v2.3.4 啟動門禁與 Poseidon2Hasher 校驗</h3>
+                <span class="hud-pill ok mono" id="diagGateStatus">18/18 PASS</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">ABI Manifest Hash</span>
+                <span class="kv-val" id="diagAbiHash" style="font-size:11px;">載入中…</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">v2.3.4 關鍵函式簽章校驗</span>
+                <span class="kv-val" id="diagAbiSigCount" style="color:var(--accent-emerald);">—</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">Poseidon2Hasher Noir H1 向量</span>
+                <span class="kv-val" style="color:var(--accent-emerald);font-size:10.5px;">0x10878f0b…25359c4 ✓</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">本地單次 Salt 輪換歷史</span>
+                <span class="kv-val" id="diagSaltCount">已使用 1 組（禁止重用）</span>
+              </div>
+            </div>
+
+            <div class="panel-block">
+              <div class="block-head">
+                <h3>MandatoryBackupGate &amp; radarDelegate 權限揭露</h3>
+                <span class="hud-pill violet mono">AES-256-GCM + scrypt</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:8px;">
+                綁定 <code class="mono">radarDelegate</code> 授權本地 Rust Vault 自動回應 <code class="mono">CombatRadar.respondRadarPing</code> 及防守方排陣／揭露（絕不具攻方發起權）。切換帳號將自動清除記憶體草稿與暫存金鑰。
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button class="btn sm primary" id="btnExportVault">匯出加密金庫備份</button>
+                <button class="btn sm" id="btnRotateSaltTest">測試產生新 CSPRNG Salt</button>
+                <select id="assetThemeSel" style="font-size:11px;">
+                  <option value="svg">Sci-Fi Vector SVG（預設）</option>
+                  <option value="aetherai">AetherAI 透明底 PNG 槽位</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ─── TIER 3: BOTTOM COMMAND DECK (156px fixed) ─── -->
+    <footer class="command-deck">
+      <!-- Left 28%: 5 Module Tabs (L3 Instant Switch + Draft Indicators) -->
+      <div class="deck-col">
+        <div class="mod-tabs" id="modTabs">
+          <button class="mod-tab active" data-mod="nav">
+            <span class="kbd">[1]</span>
+            <span class="lbl">星圖航行</span>
+            <span class="draft-dot" title="保留未送出草稿"></span>
+          </button>
+          <button class="mod-tab" data-mod="combat">
+            <span class="kbd">[2]</span>
+            <span class="lbl">雷達戰鬥</span>
+            <span class="draft-dot" title="保留未送出草稿"></span>
+          </button>
+          <button class="mod-tab" data-mod="shipyard">
+            <span class="kbd">[3]</span>
+            <span class="lbl">船廠修復</span>
+            <span class="draft-dot" title="保留未送出草稿"></span>
+          </button>
+          <button class="mod-tab" data-mod="market">
+            <span class="kbd">[4]</span>
+            <span class="lbl">星區市場</span>
+            <span class="draft-dot" title="保留未送出草稿"></span>
+          </button>
+          <button class="mod-tab" data-mod="vault">
+            <span class="kbd">[5]</span>
+            <span class="lbl">金庫系統</span>
+            <span class="draft-dot" title="保留未送出草稿"></span>
+          </button>
+        </div>
+
+        <div class="panel-block" style="padding:6px 9px;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
+          <span class="mono" id="fleetSummaryText">艦隊 #1 · 4 艘（1 開拓者 / 3 戰艦）</span>
+          <span class="mono" id="fleetDurSummary" style="color:var(--accent-emerald);">耐久 100.0%</span>
         </div>
       </div>
-    </section>
 
-    <!-- TAB 7: Vault & Delegate -->
-    <section id="tab-vault" class="tab">
-      <div class="card">
-        <h2>雙私密容災與代理權限揭露（2A + #5）</h2>
-        <div class="banner">權限揭露：依鏈上 CombatEngine._resolveCallerSide 實作，綁定 radarDelegate 後，本機加密金鑰可自動執行 respondRadarPing，同時具備**守方** commitFormation / revealFormation 權限（不具攻方或資產轉移權限）。</div>
-        <div class="row"><span>密碼 KDF 加密備份（座標 + 活躍戰鬥 Salt）</span><button class="act">匯出單一加密備份檔 (.json)</button></div>
-        <div class="row"><span>Deployer 目標公開地址（Base Sepolia）</span><code>0xe21BeC18bdD3451A2AeCA8F9585DC96CE9e5b44b</code></div>
+      <!-- Center 46%: Context Primary Actions + Disabled Ship Red Alert Override -->
+      <div class="deck-col">
+        <div id="disabledAlertStrip" class="disabled-alert-strip">
+          <span><strong>⚠ 艦隊含 ≤20% 癱瘓船隻</strong> — 航行已鎖定，請先應急修復至 21% 或啟動拖船信標</span>
+          <span style="display:flex;gap:5px;">
+            <button class="btn sm danger" id="btnQuickEmergencyRepair">應急修 →21%</button>
+            <button class="btn sm warn" id="btnQuickTow">拖船信標</button>
+          </span>
+        </div>
+        <div id="contextCaption" class="mono" style="font-size:11px;color:var(--text-secondary);">
+          [1] 深空巡航模式 · 每次移動自動輪換全新隨機 Salt · 停服期間保留 selfFinalize 逃生
+        </div>
+        <div id="primaryActionBar" class="action-bar"></div>
       </div>
-    </section>
-  </main>
 
-  <script type="module">
-    import { simulateBattlePreview, SHIP_SPECS, isDisabledShip } from "./combat-ui.mjs";
-    import { resolveIconHtml } from "./src/assets/assetManifest.mjs";
+      <!-- Right 26%: Live tx_lock + bb ZK Proving Progress + Hover Tx Log -->
+      <div class="deck-col">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;">
+            <span class="display-label" style="color:var(--text-secondary);">TX_LOCK / BB ZK SIDECAR</span>
+            <span id="txLockPill" class="hud-pill ok mono" style="padding:1px 6px;font-size:10px;">IDLE</span>
+          </div>
+          <div class="zk-progress-track">
+            <div id="zkProgressFill" class="zk-progress-fill"></div>
+          </div>
+        </div>
+        <div id="txMiniLog" class="tx-mini-log" data-l2="即時鏈上交易與本地 Barretenberg (bb) 證明狀態（目標 < 200ms，硬門檻 2,000ms）。">[BOOT] v2.3.4 啟動驗證完成：18/18 模組 + Poseidon2 Noir H1 通過</div>
+      </div>
+    </footer>
+  </div>
 
-    let theme = "svg";
-    let paused = false;
-    let scanN = 1;
+  <!-- L2 Hover Floating Tooltip (<= 150ms, non-blocking) -->
+  <div id="l2Tooltip" role="tooltip"></div>
 
-    const myShips = [
-      { shipId: 1, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
-      { shipId: 2, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
-      { shipId: 3, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
-      { shipId: 4, shipType: 0, maxDurability: 500, durability: 80, maxShield: 0, shield: 0, attack: 20 },
-    ];
-    const oppShips = [
-      { shipId: 6, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
-      { shipId: 7, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
-      { shipId: 5, shipType: 0, maxDurability: 500, durability: 500, maxShield: 100, shield: 100, attack: 20 },
-    ];
-
-    document.querySelectorAll("#navBar button").forEach((btn) => {
-      btn.onclick = () => {
-        document.querySelectorAll("#navBar button").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-      };
-    });
-
-    function drawMap() {
-      const ctx = document.getElementById("starMap").getContext("2d");
-      ctx.clearRect(0, 0, 760, 360);
-      ctx.strokeStyle = "#162238";
-      for (let x = 0; x < 760; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 360); ctx.stroke(); }
-      for (let y = 0; y < 360; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(760, y); ctx.stroke(); }
-      ctx.fillStyle = "#38bdf8"; ctx.beginPath(); ctx.arc(380, 180, 7, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#94a3b8"; ctx.fillText("Silentport (32768,32768,32768)", 392, 184);
-      ctx.fillStyle = "#34d399"; ctx.beginPath(); ctx.arc(460, 140, 5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillText("Your Fleet", 470, 144);
-    }
-
-    function renderAll() {
-      document.getElementById("hangarList").innerHTML = myShips.map((s) => {
-        const dis = isDisabledShip(s.durability, s.maxDurability);
-        return `<div class="row"><span>${resolveIconHtml("ship_" + s.shipType, theme)} #${s.shipId} ${SHIP_SPECS[s.shipType].name} ${s.shipType === 0 ? '<span class="badge warn">SOULBOUND</span>' : ''} ${dis ? '<span class="badge danger">DISABLED 0 DMG MEATSHIELD</span>' : '<span class="badge ok">ACTIVE</span>'}</span><span>耐久 ${s.durability}/${s.maxDurability} | 護盾 ${s.shield}/${s.maxShield}</span></div>`;
-      }).join("");
-      document.getElementById("attOrder").innerHTML = myShips.map((s, i) => `<div class="row"><span>#${i + 1} ${resolveIconHtml("ship_" + s.shipType, theme)} Ship #${s.shipId}</span><span>${isDisabledShip(s.durability, s.maxDurability) ? '0 DMG 肉盾' : 'ATK ' + s.attack}</span></div>`).join("");
-      document.getElementById("defRoster").innerHTML = oppShips.map((s) => `<div class="row"><span>${resolveIconHtml("ship_" + s.shipType, theme)} Ship #${s.shipId}</span><span>耐久 ${s.durability}/${s.maxDurability}</span></div>`).join("");
-      const sim = simulateBattlePreview(myShips, oppShips);
-      document.getElementById("depositPreview").textContent = `${sim.depositFuel} FUEL`;
-      document.getElementById("combatPreviewLog").textContent = JSON.stringify({
-        attackerWon: sim.attackerWon,
-        lootBps: `${sim.lootBps} (${(sim.lootBps / 100).toFixed(2)}%)`,
-        fuelLooted: "0% (EXCLUDED)",
-        pairs: sim.pairLogs.length,
-        tailFocusFire: sim.tailLogs,
-      }, null, 2);
-      drawMap();
-    }
-
-    document.getElementById("assetTheme").onchange = (e) => { theme = e.target.value; renderAll(); };
-    document.getElementById("zSlice").oninput = (e) => { document.getElementById("zVal").textContent = `Z = ${e.target.value}`; drawMap(); };
-    document.getElementById("togglePauseBtn").onclick = () => {
-      paused = !paused;
-      const b = document.getElementById("clockBadge");
-      b.textContent = paused ? "gameTime: PAUSED (FROZEN)" : "gameTime: LIVE";
-      b.className = paused ? "badge warn" : "badge";
-      document.getElementById("btnInitMove").disabled = paused;
-      document.getElementById("btnSelfFinalize").disabled = false;
-    };
-    document.getElementById("btnCreateP2P").onclick = () => {
-      document.getElementById("p2pLeakBanner").style.display = "block";
-    };
-    const updateScanCost = () => {
-      const base = document.getElementById("rangeMode").value === "1" ? 50 : 10;
-      const mult = Math.min(16, 2 ** Math.min(scanN - 1, 4));
-      document.getElementById("scanCount").textContent = String(scanN);
-      document.getElementById("scanCost").textContent = `${base * mult} FUEL`;
-    };
-    document.getElementById("rangeMode").onchange = updateScanCost;
-    document.getElementById("btnScan").onclick = () => { scanN++; updateScanCost(); };
-
-    renderAll();
-  </script>
+  <script type="module" src="./app.mjs"></script>
 </body>
 </html>

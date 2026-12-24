@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 
-import { verifyStartupConnectivity, ALL_12_MODULE_KEYS } from "../src/startup-verify.mjs";
+import {
+  verifyStartupConnectivity,
+  ALL_18_MODULE_KEYS,
+  NOIR_H1_VECTOR,
+} from "../src/startup-verify.mjs";
 import { MandatoryBackupGate, SILENTPORT_SALT_ZERO_HASH } from "../src/backup-gate.mjs";
 import { ZeroBackendEventSync } from "../src/event-sync.mjs";
 import { PauseAwareGameClock } from "../src/game-clock.mjs";
@@ -13,7 +17,12 @@ import {
   assertDelegateStorageAllowed,
   resolveFleetUiState,
 } from "../src/wallet-client.mjs";
-import { simulateBattlePreview } from "../web/combat-ui.mjs";
+import {
+  simulateBattlePreview,
+  computeDepositFuel,
+  computeEscapeWindowSec,
+  MIN_COMBAT_DEPOSIT_FUEL,
+} from "../web/combat-ui.mjs";
 
 const HOME = os.homedir();
 const ANVIL = path.join(HOME, ".foundry/bin/anvil");
@@ -53,7 +62,7 @@ async function main() {
   try {
     await waitForRpc();
 
-    // 1. Live deploy + F01 SSOT manifest export + 12-module startup-verify
+    // 1. Live deploy + F01 SSOT manifest export (v2.3.4: 18 modules + 16 ABIs) + Poseidon2Hasher Noir H1 startup gate
     execFileSync(
       FORGE,
       [
@@ -73,17 +82,21 @@ async function main() {
 
     execFileSync("node", ["scripts/export-manifest.mjs", "31337"], { cwd: ROOT, encoding: "utf8" });
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/31337.json"), "utf8"));
-    assert.equal(Object.keys(manifest.modules).length, 12, "All 12 modules exported");
+    assert.equal(manifest.schemaVersion, "2.3.4");
+    assert.equal(Object.keys(manifest.modules).length, 18, "All 18 v2.3.4 modules exported (incl. POSEIDON2_HASHER)");
+    assert.ok(manifest.modules.POSEIDON2_HASHER, "POSEIDON2_HASHER must be exported");
 
     const startup = await verifyStartupConnectivity({
       rpcUrl: RPC,
       expectedChainId: 31337,
       worldCoreAddress: manifest.worldCore,
       expectedModules: manifest.modules,
-      requireAll12Modules: true,
+      requireAll18Modules: true,
+      verifyPoseidon2Vector: true,
     });
     assert.equal(startup.ok, true);
-    assert.equal(Object.keys(startup.verifiedModules).length, 12);
+    assert.equal(Object.keys(startup.verifiedModules).length, ALL_18_MODULE_KEYS.length);
+    assert.equal(startup.poseidon2Verified, true);
     assert.equal(startup.clock.paused, false);
 
     // Tamper 1 module -> MUST fail closed
@@ -94,18 +107,62 @@ async function main() {
           expectedChainId: 31337,
           worldCoreAddress: manifest.worldCore,
           expectedModules: { ...manifest.modules, COMBAT_ENGINE: "0x000000000000000000000000000000000000dead" },
-          requireAll12Modules: true,
+          requireAll18Modules: true,
         }),
       /MODULE_MISMATCH_COMBAT_ENGINE/
     );
-    console.log("[PASS] F01: export-manifest.mjs + 12/12 startup-verify + tamper fail-closed");
 
-    // 2. F03: MandatoryBackupGate (scrypt KDF, Tow salt=0 reset, crash-safe pendingMove, combat salt lifecycle)
+    // Tamper POSEIDON2_HASHER -> MUST fail closed (v2.3.4 brick prevention)
+    await assert.rejects(
+      () =>
+        verifyStartupConnectivity({
+          rpcUrl: RPC,
+          expectedChainId: 31337,
+          worldCoreAddress: manifest.worldCore,
+          expectedModules: { ...manifest.modules, POSEIDON2_HASHER: "0x000000000000000000000000000000000000dead" },
+          requireAll18Modules: true,
+          verifyPoseidon2Vector: true,
+        }),
+      /MODULE_MISMATCH_POSEIDON2_HASHER/
+    );
+
+    // Verify freshly generated 16-ABI bundle matches all v2.3.4 named signatures
+    const { verifyV234AbiSignatures } = await import("../web/src/v234-client.mjs");
+    const abiCheck = verifyV234AbiSignatures();
+    assert.equal(abiCheck.ok, true);
+    assert.equal(abiCheck.verifiedCount, 17);
+    console.log("[PASS] F01: v2.3.4 export-manifest (18 modules + 16 ABIs) + Poseidon2 Noir H1 gate + named ABI check");
+
+    // 2. F03: MandatoryBackupGate (scrypt KDF, v2.3.4 one-time salt rotation + SALT_REUSE_FORBIDDEN + exposure tracking)
     const gate = new MandatoryBackupGate();
     const scope = { chainId: 31337, worldCore: manifest.worldCore };
     const coordHash1 = "0x" + "11".repeat(32);
     const coordHash2 = "0x" + "22".repeat(32);
     gate.saveFleetSecret(1, { x: 32768, y: 32768, z: 32768, salt: "12345", coordHash: coordHash1, moveNonce: 0 }, scope);
+
+    // Mark exposed (e.g. after challengeTarget / createDeepSpaceOrder)
+    gate.markCoordSaltExposed(1, "CHALLENGE_TARGET", scope);
+    assert.equal(gate.getExposureStatus(1, scope)?.reason, "CHALLENGE_TARGET");
+
+    // Reusing exposed/used salt on next move MUST fail closed
+    assert.throws(
+      () =>
+        gate.stagePendingMove(
+          1,
+          {
+            expectedOldMoveNonce: 0,
+            newCoord: { x: 32770, y: 32768, z: 32768 },
+            newSalt: "12345",
+            newCoordHash: coordHash2,
+          },
+          scope
+        ),
+      /SALT_REUSE_FORBIDDEN/
+    );
+
+    const freshSalt = gate.generateFreshSalt(1, scope);
+    assert.notEqual(freshSalt, "12345");
+
     gate.stageCombatSalt({
       chainId: 31337,
       combatEngine: manifest.combatEngine,
@@ -126,13 +183,13 @@ async function main() {
     assert.equal(gate.verifyBackupRestore(enc, "StrongPassphrase#2026", 1, scope), true);
     assert.equal(gate.assertCanTransact(1, scope), true);
 
-    // Crash-safe pendingMove reconciliation
+    // Crash-safe pendingMove reconciliation with fresh rotated salt clears exposure
     gate.stagePendingMove(
       1,
       {
         expectedOldMoveNonce: 0,
         newCoord: { x: 32770, y: 32768, z: 32768 },
-        newSalt: "99999",
+        newSalt: freshSalt,
         newCoordHash: coordHash2,
       },
       scope
@@ -145,6 +202,7 @@ async function main() {
       gate.reconcilePendingMove(1, { status: 0, moveNonce: 1, coordHash: coordHash2 }, scope).action,
       "PROMOTED_NEW_COORD"
     );
+    assert.equal(gate.getExposureStatus(1, scope), null, "Moving with fresh salt clears exposure warning");
 
     // Tow Beacon salt=0 recovery
     gate.resetFleetAfterTow(
@@ -159,13 +217,13 @@ async function main() {
     assert.throws(() => assertDelegateStorageAllowed({ runtimeMode: "BROWSER_PREVIEW", chainId: 84532 }), /BROWSER_PREVIEW_KEY_STORAGE_FORBIDDEN/);
     assert.equal(resolveFleetUiState({ status: 0, hasActiveSpatialLock: true, hasDisabledActiveShip: true }).state, "COMBAT_LOCKED");
     assert.equal(resolveFleetUiState({ status: 0, hasDisabledActiveShip: true }).state, "DISABLED");
-    console.log("[PASS] F03: scrypt KDF backup, Tow salt=0 reset, pendingMove recovery, WC v2 desktop policy & state precedence");
+    console.log("[PASS] F03: v2.3.4 one-time salt rotation, SALT_REUSE_FORBIDDEN, exposure lifecycle & scrypt KDF backup");
 
     // 3. F04: 10-Contract Zero-Backend Event Sync + Reorg Rollback + WorldCore Pause Clock
     const sync = new ZeroBackendEventSync({ rpcUrl: RPC, manifest });
     const s1 = await sync.syncOnce();
     assert.equal(s1.watchedContracts, 10, "Must watch all 10 contracts (8 gameplay + WorldCore + DrandQuicknetBeacon)");
-    assert.ok(s1.totalCachedLogs >= 12, "Must index initial setModule + unpause logs");
+    assert.ok(s1.totalCachedLogs >= 18, "Must index initial 18 setModule + unpause logs");
 
     const snapId = await rpc("evm_snapshot");
     execFileSync(CAST, ["send", manifest.worldCore, "pause()", "--private-key", PK_DEPLOYER, "--rpc-url", RPC], {
@@ -179,7 +237,7 @@ async function main() {
       expectedChainId: 31337,
       worldCoreAddress: manifest.worldCore,
       expectedModules: manifest.modules,
-      requireAll12Modules: true,
+      requireAll18Modules: true,
     });
     const clock = new PauseAwareGameClock();
     clock.syncFromChain(startupPaused.clock);
@@ -198,11 +256,15 @@ async function main() {
     assert.equal(sReorg.totalCachedLogs, s1.totalCachedLogs, "Cached logs rolled back to exact pre-reorg count");
     console.log("[PASS] F04: 10-contract sync, WorldCore pause-frozen gameTime + safety exits, and reorg rollback");
 
-    // 4. F02/F07: combat-ui.mjs empty/zero guards + import-aetherai-assets.mjs smoke
+    // 4. F02/F07: combat-ui.mjs v2.3.4 200 FUEL deposit floor + Ruling 2C dynamic escape window + asset ingestion
     assert.throws(() => simulateBattlePreview([], []), /EMPTY_BATTLE_SIDE/);
+    assert.equal(computeDepositFuel([{ shipType: 0 }]), MIN_COMBAT_DEPOSIT_FUEL, "Single Pioneer enforces 200 FUEL floor");
+    assert.equal(computeDepositFuel([{ shipType: 101 }, { shipType: 201 }]), 400n);
+    assert.equal(computeEscapeWindowSec(1), 60);
+    assert.equal(computeEscapeWindowSec(4), 120);
     execFileSync("node", ["scripts/import-aetherai-assets.mjs"], { cwd: ROOT, encoding: "utf8" });
-    console.log("[PASS] F02/F07: combat-ui.mjs BigInt guards + AetherAI asset slot ingestion script");
-    console.log("ALL F00-F08 FRONTEND & INTEGRATION TESTS PASSED");
+    console.log("[PASS] F02/F07: combat-ui.mjs 200 FUEL floor, 60+(N-1)*20s escape window & AetherAI asset slots");
+    console.log("ALL v2.3.4 FRONTEND & INTEGRATION TESTS PASSED");
   } finally {
     anvil.kill("SIGTERM");
   }

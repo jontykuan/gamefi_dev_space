@@ -12,6 +12,13 @@ export const SHIP_SPECS = {
 
 export const COUNTER_BPS = 14000n;
 export const MAX_LOOT_BPS = 5000n;
+export const MIN_COMBAT_DEPOSIT_FUEL = 200n;
+
+/** Ruling 2C: Dynamic escape window = 60s + (attackerShipCount - 1) * 20s */
+export function computeEscapeWindowSec(attackerShipCount) {
+  const n = Math.max(1, Number(attackerShipCount || 1));
+  return 60 + (n - 1) * 20;
+}
 
 export function isCounter(attType, defType) {
   const a = Number(attType);
@@ -52,7 +59,8 @@ export function applyRawDamage(durability, shield, rawDmg) {
 }
 
 export function computeDepositFuel(ships) {
-  return ships.reduce((acc, s) => acc + (SHIP_SPECS[Number(s.shipType)]?.depositFuel ?? 200n), 0n);
+  const raw = ships.reduce((acc, s) => acc + (SHIP_SPECS[Number(s.shipType)]?.depositFuel ?? 200n), 0n);
+  return raw < MIN_COMBAT_DEPOSIT_FUEL ? MIN_COMBAT_DEPOSIT_FUEL : raw;
 }
 
 export function buildFormationCommit(orderedShipIds, saltHex) {

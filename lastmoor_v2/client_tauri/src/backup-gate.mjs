@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 
+export const BN254_FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+
 export const SILENTPORT_SALT_ZERO_HASH =
   "0x189f9f84612415eb7dc1b583c9925a5dc639d6db034601089022430bf09688b4";
 
@@ -27,6 +29,8 @@ export class MandatoryBackupGate {
     this.verifiedFleets = new Set();
     this.pendingMoves = new Map();
     this.combatSalts = new Map();
+    this.usedSalts = new Map(); // scopeKey -> Set<normalizedSalt>
+    this.exposedCoords = new Map(); // scopeKey -> { reason, exposedAt, salt }
   }
 
   _key(fleetId, scope = null) {
@@ -52,8 +56,21 @@ export class MandatoryBackupGate {
     if (BigInt(salt) === 0n) {
       throw new Error("ZERO_SALT_FORBIDDEN");
     }
+    const saltBn = BigInt(salt);
+    if (saltBn >= BN254_FR) throw new Error("SALT_EXCEEDS_BN254_FR");
+    const normSalt = "0x" + saltBn.toString(16).padStart(64, "0");
     const cleanHash = assertBytes32Hex(coordHash, "COORD_HASH", false);
     const k = this._key(fleetId, scope);
+    const prev = this.records.get(k);
+    const used = this.usedSalts.get(k) || new Set();
+    if (prev && prev.coordHash !== cleanHash && used.has(normSalt)) {
+      throw new Error("SALT_REUSE_FORBIDDEN");
+    }
+    used.add(normSalt);
+    this.usedSalts.set(k, used);
+    if (prev && prev.coordHash !== cleanHash) {
+      this.exposedCoords.delete(k);
+    }
     this.records.set(k, {
       fleetId: String(fleetId),
       chainId: scope?.chainId ?? 31337,
@@ -102,6 +119,14 @@ export class MandatoryBackupGate {
     const existing = this.pendingMoves.get(k);
     if (existing && !["CONFIRMED_COMPLETE", "FAILED"].includes(existing.state)) {
       throw new Error("UNRESOLVED_PENDING_MOVE_EXISTS");
+    }
+    if (journal?.newSalt !== undefined && journal?.newSalt !== null) {
+      const saltStr = String(journal.newSalt);
+      const used = this.usedSalts.get(k);
+      const prev = this.records.get(k);
+      if ((used && used.has(saltStr)) || (prev && String(prev.salt) === saltStr)) {
+        throw new Error("SALT_REUSE_FORBIDDEN: v2.3.4 requires a fresh random salt on every move");
+      }
     }
     const entry = {
       ...journal,
@@ -287,6 +312,43 @@ export class MandatoryBackupGate {
 
   assertCanInitiateFirstMove(fleetId, scope = null) {
     return this.assertCanTransact(fleetId, scope);
+  }
+
+
+  /**
+   * v2.3.4 Mandatory One-Time Salt Rotation: generates a fresh 31-byte CSPRNG salt (< BN254_FR),
+   * guaranteed non-zero and never previously used for this fleet.
+   */
+  generateFreshSalt(fleetId, scope = null) {
+    const k = this._key(fleetId, scope);
+    const used = this.usedSalts.get(k) || new Set();
+    for (let i = 0; i < 16; i++) {
+      const buf = crypto.randomBytes(31);
+      const val = BigInt("0x" + buf.toString("hex"));
+      if (val === 0n || val >= BN254_FR) continue;
+      const hex = "0x" + val.toString(16).padStart(64, "0");
+      if (!used.has(hex)) return hex;
+    }
+    throw new Error("CSPRNG_SALT_EXHAUSTED");
+  }
+
+  /**
+   * v2.3.4: Records that a fleet's plaintext (coord, salt) was published on-chain
+   * via challengeTarget or createDeepSpaceOrder. UI must warn until moved with a fresh salt.
+   */
+  markCoordSaltExposed(fleetId, reason = "CHALLENGE_TARGET", scope = null) {
+    const k = this._key(fleetId, scope);
+    const rec = this.records.get(k);
+    this.exposedCoords.set(k, {
+      reason,
+      salt: rec?.salt ?? null,
+      exposedAt: Date.now(),
+    });
+    this._persist();
+  }
+
+  getExposureStatus(fleetId, scope = null) {
+    return this.exposedCoords.get(this._key(fleetId, scope)) || null;
   }
 
   _persist() {
