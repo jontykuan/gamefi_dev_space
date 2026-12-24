@@ -451,6 +451,15 @@ contract CombatEngine is ICombatEngine {
             vault.unlockLootSnapshot(cid);
         }
 
+        // Sync ship-level battle damage back to FleetRegistry durability ledger
+        if (!isTimeout && b.attMaxDur > 0 && b.defMaxDur > 0) {
+            IFleetRegistry fleets = IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY));
+            uint16 attDmg = uint16(10_000 - (b.attRemDur * 10_000) / b.attMaxDur);
+            uint16 defDmg = uint16(10_000 - (b.defRemDur * 10_000) / b.defMaxDur);
+            if (attDmg > 0) fleets.applyCombatDamage(b.attackerFleetId, attDmg);
+            if (defDmg > 0) fleets.applyCombatDamage(b.defenderFleetId, defDmg);
+        }
+
         address eq = _mod(LastmoorKeys.EQUIPMENT_AND_STATIONS);
         if (eq != address(0) && !isTimeout) {
             uint256[] storage loserShips = attackerWon

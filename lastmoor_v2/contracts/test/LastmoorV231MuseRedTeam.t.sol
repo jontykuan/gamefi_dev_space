@@ -356,6 +356,8 @@ contract LastmoorV231MuseRedTeamTest is Test {
         // 4. Port Repair: bound to fleetId + Silentport re-check at claim
         vm.prank(charlie);
         uint256 charlieFleet = fleets.mintPioneer(hex"01", keccak256("rt_charlie_sp"));
+        vm.prank(address(combat));
+        fleets.applyCombatDamage(charlieFleet, 2000);
         vm.prank(charlie);
         fuelEco.joinPortRepair(charlieFleet);
         uint64 ep = uint64(world.gameTime() / 1 hours);
@@ -571,13 +573,24 @@ contract LastmoorV231MuseRedTeamTest is Test {
         }
         assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb)), taxBefore, "sub-50e18 wash trades must not hike sector tax");
 
-        // Even >= 50e18 repeated by same pair within same hour counts only ONCE
+        // v2.3.2: Even >= 250e18 repeated by same pair (aged >= 1d) within same hour counts only ONCE (+10 bps)
+        vm.prank(alice);
+        planets.undock(aliceFleet);
+        vm.prank(bob);
+        planets.undock(bobFleet);
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.prank(alice);
+        planets.dock(aliceFleet, planet1, 4);
+        vm.prank(bob);
+        planets.dock(bobFleet, planet1, 4);
+        uint64 hb2 = uint64(world.gameTime() / 1 hours);
+        uint16 taxBefore2 = market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb2));
         for (uint256 i = 0; i < 4; ++i) {
             vm.prank(alice);
-            uint256 oid = market.createSectorOrder(aliceFleet, LastmoorKeys.ID_SILICON_IRON, 60e18, LastmoorKeys.ID_FUEL, 60e18);
+            uint256 oid = market.createSectorOrder(aliceFleet, LastmoorKeys.ID_SILICON_IRON, 300e18, LastmoorKeys.ID_FUEL, 300e18);
             vm.prank(bob);
             market.fillSectorOrder(oid, bobFleet);
         }
-        assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb)), taxBefore + 10, "same pair within 1h counts at most once (+10 bps)");
+        assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb2)), taxBefore2 + 10, "same pair within 1h counts at most once (+10 bps)");
     }
 }

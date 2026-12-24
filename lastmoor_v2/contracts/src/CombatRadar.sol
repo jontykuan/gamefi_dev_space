@@ -43,12 +43,20 @@ contract CombatRadar is ICombatRadar {
         uint16 count;
     }
 
+    struct ScanResult {
+        uint32[3] scanCenter;
+        uint64 expiresAt;
+        uint8 count;
+        uint256[5] targets;
+    }
+
     IWorldCore public immutable worldCore;
 
     uint64 public constant PRE_LOCK_WINDOW = 2 minutes;
     uint64 public constant RESPONSE_WINDOW = 10 minutes;
     uint64 public constant SCAN_ESCALATION_WINDOW = 10 minutes;
     uint64 public constant SCAN_COOLDOWN = 5 minutes;
+    uint64 public constant SCAN_RESULT_TTL = 5 minutes;
     uint64 public constant RADAR_RADIUS_SQ = 4;
     uint8 public constant MAX_SAMPLE_COUNT = 5;
     uint64 public constant NORMAL_SECONDS_PER_UNIT = 10;
@@ -62,6 +70,7 @@ contract CombatRadar is ICombatRadar {
     mapping(uint256 => TowSession) public towSessions;
     mapping(uint256 => uint64) public lastScanAt;
     mapping(uint64 => SectorScanWindow) public sectorScanWindows;
+    mapping(uint256 => ScanResult) private _lastScans;
 
     error GamePaused();
     error NotFleetOwner();
@@ -91,6 +100,9 @@ contract CombatRadar is ICombatRadar {
         uint32[3] scanCenter,
         uint64 radiusSq,
         uint64 deadline
+    );
+    event RadarScanCompleted(
+        uint256 indexed scannerFleetId, uint32[3] scanCenter, uint256[] targetFleetIds, uint64 expiresAt
     );
     event RadarPingEvaded(uint256 indexed challengeId, uint256 indexed targetFleetId, address indexed responder);
     event ChallengeEscaped(uint256 indexed challengeId, uint256 indexed targetFleetId);
@@ -140,10 +152,11 @@ contract CombatRadar is ICombatRadar {
         return _isChallengeActive(fleetId, true);
     }
 
+    /// @notice Phase 1 of two-phase radar scan (K Ruling v2.3.2): samples up to 5 targets without auto-challenging.
     function scanSector(uint256 scannerFleetId, uint32[3] calldata scanCenter, uint8 rangeMode, uint8 minTier)
         external
         whenNotPaused
-        returns (uint256[] memory challengeIds)
+        returns (uint256[] memory targetFleetIds)
     {
         if (rangeMode > 1) revert InvalidRangeMode();
         IFleetRegistry fleets = _fleets();
@@ -157,13 +170,67 @@ contract CombatRadar is ICombatRadar {
         }
 
         uint64 gt = worldCore.gameTime();
-        (uint256[] memory candidates, bytes32[] memory snapshots, uint256 found) =
+        (uint256[] memory candidates, uint256 found) =
             _sampleScanTargets(fleets, scannerFleetId, scannerSector, rangeMode, minTier, gt);
 
-        challengeIds = new uint256[](found);
+        targetFleetIds = new uint256[](found);
+        ScanResult storage sr = _lastScans[scannerFleetId];
+        uint64 expiresAt = gt + SCAN_RESULT_TTL;
+        sr.scanCenter = scanCenter;
+        sr.expiresAt = expiresAt;
+        sr.count = uint8(found);
         for (uint256 i = 0; i < found; ++i) {
-            challengeIds[i] = _createChallenge(scannerFleetId, candidates[i], snapshots[i], scanCenter, gt);
+            targetFleetIds[i] = candidates[i];
+            sr.targets[i] = candidates[i];
         }
+        fleets.touchActivity(scannerFleetId);
+        emit RadarScanCompleted(scannerFleetId, scanCenter, targetFleetIds, expiresAt);
+    }
+
+    function getLastScan(uint256 scannerFleetId)
+        external
+        view
+        returns (uint32[3] memory scanCenter, uint64 expiresAt, uint8 count, uint256[5] memory targetFleetIds)
+    {
+        ScanResult storage sr = _lastScans[scannerFleetId];
+        return (sr.scanCenter, sr.expiresAt, sr.count, sr.targets);
+    }
+
+    /// @notice Phase 2 of two-phase radar scan: challenge a specific target from the scanner's active scan list.
+    function challengeScannedTarget(uint256 scannerFleetId, uint256 targetFleetId)
+        external
+        whenNotPaused
+        returns (uint256 challengeId)
+    {
+        IFleetRegistry fleets = _fleets();
+        IFleetRegistry.Fleet memory scanner = _getFleet(scannerFleetId);
+        if (scanner.owner != msg.sender) revert NotFleetOwner();
+        if (scanner.status != LastmoorKeys.STATUS_ACTIVE) revert FleetCannotScan();
+        if (_isChallengeActive(scannerFleetId, false)) revert FleetSpatiallyLocked();
+
+        uint64 gt = worldCore.gameTime();
+        ScanResult storage sr = _lastScans[scannerFleetId];
+        if (gt > sr.expiresAt) revert InvalidTarget();
+
+        uint256 len = sr.count;
+        uint256 matchIdx = 5;
+        for (uint256 i = 0; i < len; ++i) {
+            if (sr.targets[i] == targetFleetId) {
+                matchIdx = i;
+                break;
+            }
+        }
+        if (matchIdx == 5 || _isChallengeActive(targetFleetId, false)) revert InvalidTarget();
+
+        IFleetRegistry.Fleet memory target = _getFleet(targetFleetId);
+        if (target.sectorId == LastmoorKeys.MAIN_SECTOR_ID || target.status != LastmoorKeys.STATUS_ACTIVE) {
+            revert InvalidTarget();
+        }
+        // Consume target slot from scan list so it cannot be double-challenged from one scan
+        sr.targets[matchIdx] = sr.targets[len - 1];
+        sr.count = uint8(len - 1);
+
+        challengeId = _createChallenge(scannerFleetId, targetFleetId, target.coordHash, sr.scanCenter, gt);
         fleets.touchActivity(scannerFleetId);
     }
 
@@ -204,11 +271,14 @@ contract CombatRadar is ICombatRadar {
 
     function respondRadarPing(uint256 challengeId, bytes calldata proof) external whenNotPaused {
         RadarChallenge storage ch = challenges[challengeId];
-        if (ch.scannerFleetId == 0) revert ChallengeNotFound();
+        if (ch.scannerFleetId == 0 || activeChallengeForTarget[ch.targetFleetId] != challengeId) {
+            revert ChallengeNotFound();
+        }
         if (ch.resolved) revert ChallengeAlreadyResolved();
         if (worldCore.gameTime() > ch.deadline) revert ResponseWindowClosed();
 
         IFleetRegistry.Fleet memory target = _getFleet(ch.targetFleetId);
+        if (target.coordHash != ch.targetCoordHashSnapshot) revert ChallengeAlreadyResolved();
         if (msg.sender != target.owner && (target.radarDelegate == address(0) || msg.sender != target.radarDelegate)) {
             revert UnauthorizedResponder();
         }
@@ -356,10 +426,9 @@ contract CombatRadar is ICombatRadar {
         uint8 rangeMode,
         uint8 minTier,
         uint64 gt
-    ) internal view returns (uint256[] memory candidates, bytes32[] memory snapshots, uint256 found) {
+    ) internal view returns (uint256[] memory candidates, uint256 found) {
         uint64[] memory sectors = _collectScanSectors(scannerSector, rangeMode);
         candidates = new uint256[](MAX_SAMPLE_COUNT);
-        snapshots = new bytes32[](MAX_SAMPLE_COUNT);
 
         for (uint256 s = 0; s < sectors.length && found < MAX_SAMPLE_COUNT; ++s) {
             if (sectors[s] == LastmoorKeys.MAIN_SECTOR_ID) continue;
@@ -373,7 +442,6 @@ contract CombatRadar is ICombatRadar {
                 IFleetRegistry.Fleet memory target = _getFleet(fid);
                 if (target.tier >= minTier && target.status == LastmoorKeys.STATUS_ACTIVE) {
                     candidates[found] = fid;
-                    snapshots[found] = target.coordHash;
                     found++;
                 }
             }
@@ -384,7 +452,7 @@ contract CombatRadar is ICombatRadar {
         uint256 scannerFleetId,
         uint256 targetFleetId,
         bytes32 snap,
-        uint32[3] calldata scanCenter,
+        uint32[3] memory scanCenter,
         uint64 gt
     ) internal returns (uint256 cid) {
         uint64 deadline = gt + RESPONSE_WINDOW;

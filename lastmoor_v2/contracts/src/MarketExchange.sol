@@ -45,7 +45,8 @@ contract MarketExchange is ERC1155Holder {
     uint16 public baseTradeTaxBps = 200;
     uint16 public maxTradeTaxBps = 1000;
     uint16 public constant DEEP_SPACE_TAX_BPS = 100;
-    uint256 public constant MIN_DENSITY_VOLUME = 50e18;
+    uint256 public constant MIN_DENSITY_VOLUME = 250e18;
+    uint32 public constant MAX_HOURLY_DENSITY_BUMP = 5;
 
     mapping(uint64 => mapping(uint64 => uint32)) public hourlyTradeCount;
     mapping(uint64 => mapping(uint64 => mapping(bytes32 => bool))) public pairCountedInHour;
@@ -158,10 +159,11 @@ contract MarketExchange is ERC1155Holder {
             if (!relayed) revert SectorOutOfRange();
         }
 
-        uint64 hourBucket = worldCore.gameTime() / 3600;
+        uint64 gt = worldCore.gameTime();
+        uint64 hourBucket = gt / 3600;
         uint32 density = hourlyTradeCount[o.sectorId][hourBucket];
-        // Pair-deduped & min-volume gated density increment prevents 2-address tax wash griefing (G6-B09)
-        if (o.buyAmount >= MIN_DENSITY_VOLUME) {
+        // Anti-sybil wash tax: pair-dedup + 250e18 min volume + 24h taker age + hourly bump cap
+        if (o.buyAmount >= MIN_DENSITY_VOLUME && density < MAX_HOURLY_DENSITY_BUMP && gt >= taker.firstSeenAt + 1 days) {
             bytes32 pairHash = o.maker < msg.sender
                 ? keccak256(abi.encode(o.maker, msg.sender))
                 : keccak256(abi.encode(msg.sender, o.maker));

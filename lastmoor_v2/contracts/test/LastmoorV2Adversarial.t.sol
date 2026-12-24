@@ -194,12 +194,14 @@ contract LastmoorV2AdversarialTest is Test {
         vm.expectRevert(FleetRegistry.CannotTransferWhileMoving.selector);
         fleets.transferFrom(alice, bob, fid);
 
-        // After SELF_FINALIZE_GRACE (1 hour), alice can selfFinalize, recover escrow, and transfer cleanly
+        // v2.3.2: After SELF_FINALIZE_GRACE (1 hour), alice can selfFinalize (forfeiting escrow to 0xdEaD) and transfer cleanly
         uint256 balBefore = alice.balance;
+        uint256 deadBefore = address(0x000000000000000000000000000000000000dEaD).balance;
         vm.warp(block.timestamp + 3601);
         vm.prank(alice);
         nav.selfFinalize(fid);
-        assertEq(alice.balance - balBefore, 0.02 ether, "alice recovers escrow on selfFinalize");
+        assertEq(alice.balance, balBefore, "alice forfeits escrow on selfFinalize");
+        assertEq(address(0x000000000000000000000000000000000000dEaD).balance - deadBefore, 0.02 ether, "forfeited escrow burned to dead address");
         assertEq(address(nav).balance, 0);
 
         vm.prank(alice);
@@ -274,9 +276,11 @@ contract LastmoorV2AdversarialTest is Test {
         assertEq(skipped.length, 0, "minTier=2 must skip T1 fleet");
 
         vm.warp(block.timestamp + 6 minutes);
-        vm.prank(bob);
-        uint256[] memory cids = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
-        assertEq(cids.length, 1);
+        vm.startPrank(bob);
+        uint256[] memory targets = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
+        assertEq(targets.length, 1);
+        uint256 cid = radar.challengeScannedTarget(bobFleet, targets[0]);
+        vm.stopPrank();
         assertFalse(radar.hasActiveSpatialLock(aliceFleet));
         vm.warp(block.timestamp + 2 minutes);
         assertTrue(radar.hasActiveSpatialLock(aliceFleet));
@@ -303,7 +307,7 @@ contract LastmoorV2AdversarialTest is Test {
         radar.activateTowBeacon(aliceFleet, 0);
 
         vm.prank(alice);
-        radar.respondRadarPing(cids[0], radarEvadeProof);
+        radar.respondRadarPing(cid, radarEvadeProof);
         assertFalse(radar.hasActiveSpatialLock(aliceFleet));
 
         vm.prank(alice);
@@ -322,10 +326,9 @@ contract LastmoorV2AdversarialTest is Test {
         vm.stopPrank();
 
         vm.prank(bob);
-        uint256[] memory cids = radar.scanSector(scannerF, [uint32(2), uint32(2), uint32(2)], 0, 1);
-        assertEq(cids.length, 1, "clamped boundary sector must be scanned once with zero duplicates");
-        (, uint256 hitTarget,,,,,,) = radar.challenges(cids[0]);
-        assertEq(hitTarget, targetF);
+        uint256[] memory targets = radar.scanSector(scannerF, [uint32(2), uint32(2), uint32(2)], 0, 1);
+        assertEq(targets.length, 1, "clamped boundary sector must be scanned once with zero duplicates");
+        assertEq(targets[0], targetF);
     }
 
     function test_AntiSybil_FreeDepartureAllowsCargo_CapsAt64Cells_AndT1RepairCap() public {
@@ -348,6 +351,10 @@ contract LastmoorV2AdversarialTest is Test {
         assertLt(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), fuelBefore, ">64 cells must burn 3-axis fuel");
 
         // T1 Lifetime Port Repair cap on FuelEconomy (5,000e18 = 5 solo hourly epochs of 1,000e18)
+        world.pause();
+        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
+        world.unpause();
+        fleets.applyCombatDamage(fid, 2000);
         for (uint256 e = 0; e < 6; ++e) {
             uint64 epoch = world.gameTime() / 3600;
             vm.prank(alice);

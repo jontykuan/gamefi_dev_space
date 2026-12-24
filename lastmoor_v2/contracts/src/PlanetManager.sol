@@ -165,11 +165,10 @@ contract PlanetManager is ERC721, IPlanetManager {
             if (p.zeroSaltCoordHash != bytes32(0) && zeroSaltCoordHash != p.zeroSaltCoordHash) {
                 revert InvalidParam();
             }
-            if (zeroSaltCoordHash != p.zeroSaltCoordHash && zeroSaltCoordHash != p.coordHash && _planetCoordExists[zeroSaltCoordHash]) {
-                revert InvalidParam();
-            }
+            // Do not write unverified public coord into _planetCoordExists (prevents permanent discovery pollution)
             p.zeroSaltCoordHash = zeroSaltCoordHash;
-            _planetCoordExists[zeroSaltCoordHash] = true;
+        } else {
+            p.zeroSaltCoordHash = bytes32(0);
         }
         p.isPublic = isPublic;
     }

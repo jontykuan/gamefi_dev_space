@@ -69,3 +69,23 @@
 - **`PlanetManager`（原 `16,190 B`）**：合併 16 個未於測試參照之 custom errors 為 `Unauthorized()`/`InvalidParam()`/`InvalidState()`（保留 `FleetSpatiallyLocked`, `FuelExtractorRequired`, `InvalidRecipe`, `NotWorking`）；以單一 `_mod(bytes32)` + `_requireModule(bytes32)` 取代重複 helper；`planetCoordExists` 改 `private`；3 個未外部讀取之 constant 改 `internal`；合併 `_requireDockedAt(fid, pid, checkExpiry)`；預期回收 `~1,100–1,450 B`。
 - **`FleetRegistry`（原 `15,658 B`）**：合併 8 個未於測試參照之 custom errors（保留全部 7 個測試參照 error）；6 個內部常數改 `internal constant`；以 `_requireModule` / `_requireModule2` 取代 `onlyModule`；預期回收 `~650–880 B`。
 - **`NavigationEngine` / `CombatRadar` / `MiningStakeManager`**：`via_ir = false` 下抽離 `_calcKeeperPaid`、`_sampleScanTargets` 內層 scope 與 `_checkpointPlanet`，杜絕 stack-too-deep。
+
+
+---
+
+## v2.3.2 Hardening Addendum (2026-12-24 17:40 — K Rulings & MUSE v2.3.1 Re-Audit Closure)
+
+### Binding K Rulings Confirmed
+1. **Shield Formula (`1140`, K Ruling 2.1A)**: Confirmed retained — `1` shield absorbs `2` raw attack, post-break overflow applies `1:1` to durability.
+2. **Combat Deposit Floor (`MIN_COMBAT_DEPOSIT_FUEL = 200e18`)**: Confirmed retained to prevent low-cost reveal-forfeit griefing even on single-Pioneer attacks.
+3. **Two-Phase Radar Scan**: `CombatRadar.scanSector` now returns and stores up to 5 sampled target fleet IDs (`SCAN_RESULT_TTL = 5 minutes`, emits `RadarScanCompleted`) without auto-creating challenges; players explicitly invoke `challengeScannedTarget(scannerFleetId, targetFleetId)` for Phase 2.
+4. **Own-Planet Docking 20% Burn Sink**: Intentional net-equivalent of paying `100%` dock fee and receiving `80%` owner share back (only the `20%` protocol burn is charged, preventing 0-cost docking without redundant self-transfer).
+
+### Security & Ledger Hardening Applied
+- **`CombatRadar.respondRadarPing`**: Enforces active target challenge match (`activeChallengeForTarget[target] == challengeId`) and `coordHash` snapshot equality.
+- **`EquipmentAndStations.onBattleSettled`**: Enforces per-`battleId` idempotency (`battleWearRecorded[battleId]`), preventing duplicate condition wear.
+- **`NavigationEngine`**: `selfFinalize` grace raised to `1 hours` and forfeits `gasEscrowWei` to treasury when skipping exploration; `_settleEscrow` unconditionally caps keeper `effPrice <= block.basefee + MAX_KEEPER_PRIORITY_FEE` (even when `basefee == 0`) and caps `gasUsed <= 450_000`.
+- **`PlanetManager.setPlanetPublic`**: No longer writes unverified `zeroSaltCoordHash` into `_planetCoordExists`, eliminating permanent coordinate pollution; unpublishing clears `zeroSaltCoordHash`.
+- **`MarketExchange`**: Anti-sybil wash tax raised to `MIN_DENSITY_VOLUME = 250e18`, requires taker fleet age `>= 24 hours`, and caps hourly density bump at `MAX_HOURLY_DENSITY_BUMP = 5` (`<= +50 bps/hr`).
+- **`FuelEconomy.joinPortRepair`**: Anti-sybil 9:1 guard — requires fleet to be genuinely damaged (`durabilityBps < 10_000`) and weights shares proportionally to missing durability.
+- **`CombatEngine` / `FleetRegistry` / `ShipRegistry`**: Synchronizes ship-level battle damage and shipyard/emergency repairs bidirectionally with `FleetRegistry.durabilityBps` and `STATUS_DISABLED` (`< 2000 bps`).

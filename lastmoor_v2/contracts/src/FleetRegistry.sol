@@ -91,6 +91,12 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) revert InvalidState();
     }
 
+    function _setStatus(Fleet storage f, uint256 fleetId, uint8 nextStatus) internal {
+        uint8 prev = f.status;
+        f.status = nextStatus;
+        emit FleetStatusChanged(fleetId, prev, nextStatus);
+    }
+
     constructor(address worldCore_) ERC721("Lastmoor Fleet", "LMFLT") {
         worldCore = IWorldCore(worldCore_);
     }
@@ -226,12 +232,11 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         if (target == LastmoorKeys.STATUS_ACTIVE && f.durabilityBps < MIN_MOVE_DURABILITY_BPS) {
             target = LastmoorKeys.STATUS_DISABLED;
         }
-        f.status = target;
         f.lastActiveAt = worldCore.gameTime();
         if (prev == LastmoorKeys.STATUS_P2P_LOCKED && target != LastmoorKeys.STATUS_P2P_LOCKED) {
             f.moveNonce += 1;
         }
-        emit FleetStatusChanged(fleetId, prev, target);
+        _setStatus(f, fleetId, target);
     }
 
     function touchActivity(uint256 fleetId) external {
@@ -247,26 +252,21 @@ contract FleetRegistry is ERC721, IFleetRegistry {
     function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps) {
         _requireModule(LastmoorKeys.COMBAT_ENGINE);
         Fleet storage f = _requireLiveFleet(fleetId);
-        if (damageBps >= f.durabilityBps) {
-            f.durabilityBps = 0;
-            uint8 prev = f.status;
-            f.status = LastmoorKeys.STATUS_DISABLED;
+        f.durabilityBps = damageBps >= f.durabilityBps ? 0 : f.durabilityBps - damageBps;
+        if (f.durabilityBps < MIN_MOVE_DURABILITY_BPS && f.status != LastmoorKeys.STATUS_DISABLED) {
             f.moveNonce += 1;
-            emit FleetStatusChanged(fleetId, prev, LastmoorKeys.STATUS_DISABLED);
-        } else {
-            f.durabilityBps -= damageBps;
+            _setStatus(f, fleetId, LastmoorKeys.STATUS_DISABLED);
         }
         return f.durabilityBps;
     }
 
     function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external {
-        _requireModule(LastmoorKeys.ITEM_CONSUMABLES);
+        _requireModule2(LastmoorKeys.ITEM_CONSUMABLES, LastmoorKeys.SHIP_REGISTRY);
         Fleet storage f = _requireLiveFleet(fleetId);
         uint16 capped = newDurabilityBps > MAX_DURABILITY_BPS ? MAX_DURABILITY_BPS : newDurabilityBps;
         if (capped > f.durabilityBps) f.durabilityBps = capped;
         if (f.status == LastmoorKeys.STATUS_DISABLED && f.durabilityBps >= MIN_MOVE_DURABILITY_BPS) {
-            f.status = LastmoorKeys.STATUS_ACTIVE;
-            emit FleetStatusChanged(fleetId, LastmoorKeys.STATUS_DISABLED, LastmoorKeys.STATUS_ACTIVE);
+            _setStatus(f, fleetId, LastmoorKeys.STATUS_ACTIVE);
         }
     }
 

@@ -276,10 +276,11 @@ contract NavigationEngine is EIP712, INavigationEngine {
         uint256 escrow = pm.gasEscrowWei;
         pm.gasEscrowWei = 0;
 
+        // Burn forfeited escrow to dead address (always accepts ETH, avoids non-payable owner DoS)
         if (escrow > 0) {
-            _sendEth(msg.sender, escrow);
+            _sendEth(address(0x000000000000000000000000000000000000dEaD), escrow);
         }
-        emit ExploreFinalized(fleetId, ExploreOutcome.EMPTY, 0, 0, msg.sender, 0, escrow);
+        emit ExploreFinalized(fleetId, ExploreOutcome.EMPTY, 0, 0, msg.sender, escrow, 0);
     }
 
     /// @notice Reclaims 100% ETH escrow if fleet became derelict or ownership changed.
@@ -342,11 +343,9 @@ contract NavigationEngine is EIP712, INavigationEngine {
         playerRefund = escrow;
         if (isKeeper && escrow > 0) {
             uint256 gasUsed = gasStart - gasleft() + 35_000;
-            uint256 cap = maxGasPrice;
-            if (block.basefee > 0) {
-                uint256 baseCap = block.basefee + MAX_KEEPER_PRIORITY_FEE;
-                if (baseCap < cap) cap = baseCap;
-            }
+            if (gasUsed > 450_000) gasUsed = 450_000;
+            uint256 cap = block.basefee + MAX_KEEPER_PRIORITY_FEE;
+            if (maxGasPrice < cap) cap = maxGasPrice;
             uint256 effPrice = tx.gasprice < cap ? tx.gasprice : cap;
             uint256 reimbursement = gasUsed * effPrice + keeperTipWei;
             keeperPaid = reimbursement > escrow ? escrow : reimbursement;

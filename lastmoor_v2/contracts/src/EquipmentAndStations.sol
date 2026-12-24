@@ -69,6 +69,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     mapping(uint256 => uint256) public equippedToShip;
     mapping(uint256 => uint256) public shipEquippedAncientGear;
     mapping(uint256 => DerelictStation) public derelictStations;
+    mapping(uint256 => bool) public battleWearRecorded;
     mapping(address => ExploreSession) public exploreSessions;
 
     error GamePaused();
@@ -83,6 +84,7 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
     error InvalidPayment();
     error ExploreStateInvalid();
     error StationUnavailable();
+    error AlreadySettled();
     error RandomnessNotReady();
     error TransferFailed();
 
@@ -207,9 +209,11 @@ contract EquipmentAndStations is ERC721, ReentrancyGuard, IEquipmentAndStations 
         }
     }
 
-    /// @notice Strictly COMBAT_ENGINE only; K Ruling #2: equipment & items are NEVER looted (wear only).
-    function onBattleSettled(uint256, address, address, uint256[] calldata loserShipIds, bool isTimeout) external {
+    /// @notice Strictly COMBAT_ENGINE only; K Ruling #2: equipment & items are NEVER looted (wear only, once per battleId).
+    function onBattleSettled(uint256 battleId, address, address, uint256[] calldata loserShipIds, bool isTimeout) external {
         if (msg.sender != _mod(LastmoorKeys.COMBAT_ENGINE)) revert Unauthorized();
+        if (battleWearRecorded[battleId]) revert AlreadySettled();
+        battleWearRecorded[battleId] = true;
         if (isTimeout || loserShipIds.length == 0) return;
         for (uint256 i = 0; i < loserShipIds.length; ++i) {
             StdGear storage sg = shipStdGear[loserShipIds[i]];

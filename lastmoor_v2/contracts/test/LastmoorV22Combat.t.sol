@@ -108,10 +108,11 @@ contract LastmoorV22CombatTest is Test {
     }
 
     function _scanChallenge(address scanner, uint256 scannerFleet) internal returns (uint256 cid) {
-        vm.prank(scanner);
-        uint256[] memory cids = radar.scanSector(scannerFleet, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
-        require(cids.length > 0, "no challenge");
-        return cids[0];
+        vm.startPrank(scanner);
+        uint256[] memory targets = radar.scanSector(scannerFleet, [uint32(32776), uint32(32768), uint32(32768)], 0, 1);
+        require(targets.length > 0, "no target");
+        cid = radar.challengeScannedTarget(scannerFleet, targets[0]);
+        vm.stopPrank();
     }
 
     // ─── Test 1: Happy path commit-reveal + counter triangle + 2:1 shield + tail focus-fire + non-FUEL loot ───

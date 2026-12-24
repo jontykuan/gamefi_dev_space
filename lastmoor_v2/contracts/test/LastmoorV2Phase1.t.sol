@@ -174,18 +174,20 @@ contract LastmoorV2Phase1Test is Test {
 
         uint256 bobFleet = _mintBobFleetAtS2();
 
-        vm.prank(bob);
-        uint256[] memory cids = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
-        assertEq(cids.length, 1);
+        vm.startPrank(bob);
+        uint256[] memory targets = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
+        assertEq(targets.length, 1);
+        uint256 cid = radar.challengeScannedTarget(bobFleet, targets[0]);
+        vm.stopPrank();
 
         vm.prank(charlie);
         vm.expectRevert(CombatRadar.UnauthorizedResponder.selector);
-        radar.respondRadarPing(cids[0], radarEvadeProof);
+        radar.respondRadarPing(cid, radarEvadeProof);
 
         vm.prank(radarBot);
-        radar.respondRadarPing(cids[0], radarEvadeProof);
+        radar.respondRadarPing(cid, radarEvadeProof);
 
-        (,,,,,, bool resolved, bool evaded) = radar.challenges(cids[0]);
+        (,,,,,, bool resolved, bool evaded) = radar.challenges(cid);
         assertTrue(resolved && evaded);
     }
 
@@ -208,11 +210,15 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
 
-        // Hourly Silentport repair stepped weights (0-7d = 100) while in Silentport (MAIN_SECTOR_ID)
+        // Hourly Silentport repair stepped weights (0-7d = 100, proportional to damage) while in Silentport
+        world.pause();
+        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
+        world.unpause();
+        fleets.applyCombatDamage(aliceFleet, 5000);
         uint64 epoch = world.gameTime() / 3600;
         vm.prank(alice);
         fuelEconomy.joinPortRepair(aliceFleet);
-        assertEq(fuelEconomy.epochFleetWeight(epoch, aliceFleet), 100);
+        assertEq(fuelEconomy.epochFleetWeight(epoch, aliceFleet), 50);
         vm.warp(block.timestamp + 3600);
         vm.prank(alice);
         uint256 reward = fuelEconomy.claimPortRepair(epoch);

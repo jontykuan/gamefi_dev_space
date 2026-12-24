@@ -183,7 +183,7 @@ contract ShipRegistry is ERC721, IShipRegistry {
 
     function repairShip(uint256 shipId, uint32 newDurability, uint32 newShield) external {
         _requireModule(LastmoorKeys.ITEM_CONSUMABLES);
-        _applyRepair(shipId, newDurability, newShield);
+        _applyRepair(shipId, newDurability, newShield, false);
     }
 
     function emergencyRepairShip(uint256 shipId) external whenNotPaused {
@@ -197,7 +197,7 @@ contract ShipRegistry is ERC721, IShipRegistry {
             IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, EMERGENCY_REPAIR_SILICON);
         }
         uint32 targetDur = uint32((uint256(s.maxDurability) * 21 + 99) / 100);
-        _applyRepair(shipId, targetDur, s.shield);
+        _applyRepair(shipId, targetDur, s.shield, true);
     }
 
     function shipyardRepairShip(uint256 shipId, uint256 planetId) external whenNotPaused {
@@ -213,19 +213,29 @@ contract ShipRegistry is ERC721, IShipRegistry {
                 msg.sender, LastmoorKeys.ID_SILICON_IRON, missing * SHIPYARD_REPAIR_SILICON_PER_PT
             );
         }
-        _applyRepair(shipId, s.maxDurability, s.maxShield);
+        _applyRepair(shipId, s.maxDurability, s.maxShield, true);
     }
 
-    function _applyRepair(uint256 shipId, uint32 newDurability, uint32 newShield) internal {
+    function _applyRepair(uint256 shipId, uint32 newDurability, uint32 newShield, bool syncFleet) internal {
         Ship storage s = _ships[shipId];
         bool wasDisabled = _isDisabledMem(s.durability, s.maxDurability);
         s.durability = newDurability > s.maxDurability ? s.maxDurability : newDurability;
         s.shield = newShield > s.maxShield ? s.maxShield : newShield;
         bool nowDisabled = _isDisabledMem(s.durability, s.maxDurability);
+        address owner = _ownerOf(shipId);
         if (s.stakedPlanetId == 0 && wasDisabled && !nowDisabled) {
-            address owner = _ownerOf(shipId);
             if (disabledActiveShipCount[owner] > 0) {
                 disabledActiveShipCount[owner] -= 1;
+            }
+        }
+        // Sync repaired ship durability ratio to owner's fleet ledger (ItemConsumables handles proportional sync itself)
+        if (syncFleet && s.stakedPlanetId == 0 && s.maxDurability > 0) {
+            address fr = _mod(LastmoorKeys.FLEET_REGISTRY);
+            if (fr != address(0)) {
+                uint256 fid = IFleetRegistry(fr).ownerFleetId(owner);
+                if (fid != 0) {
+                    IFleetRegistry(fr).repairFleet(fid, uint16((uint256(s.durability) * 10_000) / s.maxDurability));
+                }
             }
         }
         emit ShipRepaired(shipId, s.durability, s.shield);

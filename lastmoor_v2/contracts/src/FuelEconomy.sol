@@ -173,8 +173,13 @@ contract FuelEconomy is IFuelEconomy {
         uint64 epoch = gt / 3600;
         if (epochFleetWeight[epoch][fleetId] != 0) revert AlreadyJoinedEpoch();
 
+        // Anti-sybil 9:1 guard: only genuinely damaged fleets can draw from the port repair pool
+        if (f.durabilityBps >= 10_000) revert FleetNotActive();
         uint64 age = gt > f.firstSeenAt ? gt - f.firstSeenAt : 0;
-        uint256 weight = age < 7 days ? 100 : (age < 14 days ? 50 : 20);
+        uint256 ageFactor = age < 7 days ? 100 : (age < 14 days ? 50 : 20);
+        uint256 missingBps = 10_000 - uint256(f.durabilityBps);
+        uint256 weight = (missingBps * ageFactor) / 10_000;
+        if (weight == 0) weight = 1;
 
         epochFleetWeight[epoch][fleetId] = weight;
         epochTotalWeight[epoch] += weight;
