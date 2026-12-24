@@ -101,6 +101,16 @@ contract CombatRadar is ICombatRadar {
         uint64 radiusSq,
         uint64 deadline
     );
+    event DirectChallengeIssued(
+        uint256 indexed challengeId,
+        uint256 indexed scannerFleetId,
+        uint256 indexed targetFleetId,
+        uint32[3] scannerCoord,
+        uint32[3] targetCoord
+    );
+    event SpatialLockScheduled(
+        uint256 indexed challengeId, uint256 indexed targetFleetId, uint64 lockAt, uint256 attackerShipCount
+    );
     event RadarScanCompleted(
         uint256 indexed scannerFleetId, uint32[3] scanCenter, uint256[] targetFleetIds, uint64 expiresAt
     );
@@ -120,8 +130,16 @@ contract CombatRadar is ICombatRadar {
         if (worldCore.paused()) revert GamePaused();
     }
 
+    function _mod(bytes32 key) internal view returns (address) {
+        return worldCore.modules(key);
+    }
+
+    function _gt() internal view returns (uint64) {
+        return worldCore.gameTime();
+    }
+
     function _fleets() internal view returns (IFleetRegistry) {
-        return IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        return IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY));
     }
 
     function _getFleet(uint256 fleetId) internal view returns (IFleetRegistry.Fleet memory) {
@@ -140,7 +158,7 @@ contract CombatRadar is ICombatRadar {
         if (cid == 0) return false;
         RadarChallenge storage ch = challenges[cid];
         if (ch.resolved) return false;
-        if (requireLocked && worldCore.gameTime() < ch.lockAt) return false;
+        if (requireLocked && (ch.lockAt == 0 || _gt() < ch.lockAt)) return false;
         return true;
     }
 
@@ -169,7 +187,7 @@ contract CombatRadar is ICombatRadar {
             revert InvalidScanCenter();
         }
 
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         (uint256[] memory candidates, uint256 found) =
             _sampleScanTargets(fleets, scannerFleetId, scannerSector, rangeMode, minTier, gt);
 
@@ -208,7 +226,7 @@ contract CombatRadar is ICombatRadar {
         if (scanner.status != LastmoorKeys.STATUS_ACTIVE) revert FleetCannotScan();
         if (_isChallengeActive(scannerFleetId, false)) revert FleetSpatiallyLocked();
 
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         ScanResult storage sr = _lastScans[scannerFleetId];
         if (gt > sr.expiresAt) revert InvalidTarget();
 
@@ -234,11 +252,13 @@ contract CombatRadar is ICombatRadar {
         fleets.touchActivity(scannerFleetId);
     }
 
-    function challengeTarget(uint256 scannerFleetId, address targetAddr, uint32[3] calldata targetCoord)
-        external
-        whenNotPaused
-        returns (uint256 challengeId)
-    {
+    /// @notice Direct target challenge (K Ruling 1A): attacker exposes plaintext scannerCoord and proves range to targetCoord.
+    function challengeTarget(
+        uint256 scannerFleetId,
+        address targetAddr,
+        uint32[3] calldata scannerCoord,
+        uint32[3] calldata targetCoord
+    ) external whenNotPaused returns (uint256 challengeId) {
         IFleetRegistry fleets = _fleets();
         uint64 scannerSector = _validateAndChargeScanner(scannerFleetId, 0);
         uint256 targetFleetId = fleets.ownerFleetId(targetAddr);
@@ -250,12 +270,26 @@ contract CombatRadar is ICombatRadar {
             target.sectorId == LastmoorKeys.MAIN_SECTOR_ID
                 || LastmoorKeys.sectorManhattan(scannerSector, target.sectorId) > 1
                 || target.status != LastmoorKeys.STATUS_ACTIVE
+                || LastmoorKeys.coordToSector(scannerCoord) != scannerSector
                 || LastmoorKeys.coordToSector(targetCoord) != target.sectorId
+                || LastmoorKeys.distSq(scannerCoord, targetCoord) > RADAR_RADIUS_SQ
         ) {
             revert InvalidTarget();
         }
-        challengeId = _createChallenge(scannerFleetId, targetFleetId, target.coordHash, targetCoord, worldCore.gameTime());
+        challengeId = _createChallenge(scannerFleetId, targetFleetId, target.coordHash, targetCoord, _gt());
+        emit DirectChallengeIssued(challengeId, scannerFleetId, targetFleetId, scannerCoord, targetCoord);
         fleets.touchActivity(scannerFleetId);
+    }
+
+    /// @notice K Ruling 2C: Schedules spatial lock after attacker commits formation, scaled by committed ship count.
+    function activateSpatialLock(uint256 challengeId, uint256 attackerShipCount) external {
+        if (msg.sender != _mod(LastmoorKeys.COMBAT_ENGINE)) revert UnauthorizedModule();
+        RadarChallenge storage ch = challenges[challengeId];
+        if (ch.scannerFleetId == 0 || ch.resolved || ch.lockAt != 0) return;
+        uint64 win = uint64(60 + (attackerShipCount > 1 ? (attackerShipCount - 1) * 20 : 0));
+        if (win > 300) win = 300;
+        ch.lockAt = _gt() + win;
+        emit SpatialLockScheduled(challengeId, ch.targetFleetId, ch.lockAt, attackerShipCount);
     }
 
     /// @notice Permissionless invalidation when defender escaped the challenged coordinate during pre-lock window.
@@ -263,7 +297,7 @@ contract CombatRadar is ICombatRadar {
         RadarChallenge storage ch = challenges[challengeId];
         if (ch.scannerFleetId == 0) revert ChallengeNotFound();
         if (ch.resolved) revert ChallengeAlreadyResolved();
-        if (worldCore.gameTime() > ch.deadline) revert ResponseWindowClosed();
+        if (_gt() > ch.deadline) revert ResponseWindowClosed();
         if (!_isEscaped(_getFleet(ch.targetFleetId), ch.targetCoordHashSnapshot)) revert TargetDidNotEscape();
         _cancelChallenge(ch, challengeId);
         emit ChallengeEscaped(challengeId, ch.targetFleetId);
@@ -275,7 +309,7 @@ contract CombatRadar is ICombatRadar {
             revert ChallengeNotFound();
         }
         if (ch.resolved) revert ChallengeAlreadyResolved();
-        if (worldCore.gameTime() > ch.deadline) revert ResponseWindowClosed();
+        if (_gt() > ch.deadline) revert ResponseWindowClosed();
 
         IFleetRegistry.Fleet memory target = _getFleet(ch.targetFleetId);
         if (target.coordHash != ch.targetCoordHashSnapshot) revert ChallengeAlreadyResolved();
@@ -290,7 +324,7 @@ contract CombatRadar is ICombatRadar {
         pubInputs[3] = bytes32(uint256(ch.scanCenter[2]));
         pubInputs[4] = bytes32(uint256(ch.radiusSq));
         pubInputs[5] = bytes32(challengeId);
-        if (!IVerifier(worldCore.modules(LastmoorKeys.RADAR_EVADE_VERIFIER)).verify(proof, pubInputs)) {
+        if (!IVerifier(_mod(LastmoorKeys.RADAR_EVADE_VERIFIER)).verify(proof, pubInputs)) {
             revert InvalidEvadeProof();
         }
 
@@ -307,19 +341,19 @@ contract CombatRadar is ICombatRadar {
         if (activeScannerChallengeCount[ch.scannerFleetId] > 0) {
             activeScannerChallengeCount[ch.scannerFleetId] -= 1;
         }
-        address eng = worldCore.modules(LastmoorKeys.COMBAT_ENGINE);
+        address eng = _mod(LastmoorKeys.COMBAT_ENGINE);
         if (eng != address(0)) {
             ICombatEngine(eng).cancelByEvade(challengeId);
         }
     }
 
     function clearTowOnTransfer(uint256 fleetId) external {
-        if (msg.sender != worldCore.modules(LastmoorKeys.FLEET_REGISTRY)) revert UnauthorizedModule();
+        if (msg.sender != _mod(LastmoorKeys.FLEET_REGISTRY)) revert UnauthorizedModule();
         towSessions[fleetId].active = false;
     }
 
     function clearChallengeOnSettlement(uint256 challengeId, uint256 targetFleetId) external {
-        if (msg.sender != worldCore.modules(LastmoorKeys.COMBAT_ENGINE)) revert UnauthorizedModule();
+        if (msg.sender != _mod(LastmoorKeys.COMBAT_ENGINE)) revert UnauthorizedModule();
         RadarChallenge storage ch = challenges[challengeId];
         if (!ch.resolved) {
             ch.resolved = true;
@@ -335,14 +369,14 @@ contract CombatRadar is ICombatRadar {
     function activateTowBeacon(uint256 fleetId, uint256 targetPublicPlanetId) external whenNotPaused {
         IFleetRegistry.Fleet memory f = _getFleet(fleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
-        address shipReg = worldCore.modules(LastmoorKeys.SHIP_REGISTRY);
+        address shipReg = _mod(LastmoorKeys.SHIP_REGISTRY);
         if (
             f.status != LastmoorKeys.STATUS_DISABLED
                 && (shipReg == address(0) || !IShipRegistry(shipReg).hasDisabledActiveShip(msg.sender))
         ) revert FleetNotDisabled();
         if (hasActiveSpatialLock(fleetId)) revert FleetSpatiallyLocked();
 
-        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        address vault = _mod(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
             IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_TOW_BEACON, 1);
         }
@@ -354,14 +388,14 @@ contract CombatRadar is ICombatRadar {
             targetSector = LastmoorKeys.MAIN_SECTOR_ID;
         } else {
             bool isPub;
-            (targetHash, targetSector, isPub) = IPlanetManager(worldCore.modules(LastmoorKeys.PLANET_MANAGER))
+            (targetHash, targetSector, isPub) = IPlanetManager(_mod(LastmoorKeys.PLANET_MANAGER))
                 .getPublicPlanetCoord(targetPublicPlanetId);
             if (!isPub || targetHash == bytes32(0)) revert TargetPlanetNotPublic();
         }
 
         uint64 sectorDist = LastmoorKeys.sectorManhattan(f.sectorId, targetSector);
         uint64 estCells = (sectorDist == 0 ? 1 : sectorDist) * 8;
-        uint64 arrival = worldCore.gameTime() + estCells * NORMAL_SECONDS_PER_UNIT;
+        uint64 arrival = _gt() + estCells * NORMAL_SECONDS_PER_UNIT;
 
         towSessions[fleetId] = TowSession({
             targetPlanetId: targetPublicPlanetId,
@@ -377,7 +411,7 @@ contract CombatRadar is ICombatRadar {
         if (_getFleet(fleetId).owner != msg.sender) revert NotFleetOwner();
         TowSession storage ts = towSessions[fleetId];
         if (!ts.active) revert TowNotActive();
-        if (worldCore.gameTime() < ts.arrivalGameTime) revert TowNotArrived();
+        if (_gt() < ts.arrivalGameTime) revert TowNotArrived();
 
         ts.active = false;
         _fleets().resetCoordAfterTow(fleetId, ts.targetCoordHash, ts.targetSectorId);
@@ -393,17 +427,17 @@ contract CombatRadar is ICombatRadar {
         if (scanner.status != LastmoorKeys.STATUS_ACTIVE) revert FleetCannotScan();
         if (scanner.sectorId == LastmoorKeys.MAIN_SECTOR_ID) revert CannotScanMainSector();
 
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         if (lastScanAt[scannerFleetId] != 0 && gt < lastScanAt[scannerFleetId] + SCAN_COOLDOWN) {
             revert ScanOnCooldown();
         }
         lastScanAt[scannerFleetId] = gt;
 
-        address shipReg = worldCore.modules(LastmoorKeys.SHIP_REGISTRY);
+        address shipReg = _mod(LastmoorKeys.SHIP_REGISTRY);
         if (shipReg != address(0) && IShipRegistry(shipReg).hasDisabledActiveShip(msg.sender)) {
             revert FleetCannotScan();
         }
-        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        address vault = _mod(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
             SectorScanWindow storage sw = sectorScanWindows[scanner.sectorId];
             if (sw.windowStart == 0 || gt >= sw.windowStart + SCAN_ESCALATION_WINDOW) {
@@ -427,10 +461,10 @@ contract CombatRadar is ICombatRadar {
         uint8 minTier,
         uint64 gt
     ) internal view returns (uint256[] memory candidates, uint256 found) {
-        uint64[] memory sectors = _collectScanSectors(scannerSector, rangeMode);
+        (uint64[7] memory sectors, uint256 sectorCount) = _collectScanSectors(scannerSector, rangeMode);
         candidates = new uint256[](MAX_SAMPLE_COUNT);
 
-        for (uint256 s = 0; s < sectors.length && found < MAX_SAMPLE_COUNT; ++s) {
+        for (uint256 s = 0; s < sectorCount && found < MAX_SAMPLE_COUNT; ++s) {
             if (sectors[s] == LastmoorKeys.MAIN_SECTOR_ID) continue;
             uint256[] memory inSector = fleets.getSectorFleets(sectors[s]);
             uint256 len = inSector.length;
@@ -463,16 +497,16 @@ contract CombatRadar is ICombatRadar {
             targetCoordHashSnapshot: snap,
             scanCenter: scanCenter,
             radiusSq: RADAR_RADIUS_SQ,
-            lockAt: gt + PRE_LOCK_WINDOW,
+            lockAt: _mod(LastmoorKeys.COMBAT_ENGINE) == address(0) ? gt + PRE_LOCK_WINDOW : 0,
             deadline: deadline,
             resolved: false,
             evaded: false
         });
         activeChallengeForTarget[targetFleetId] = cid;
         activeScannerChallengeCount[scannerFleetId] += 1;
-        address eng = worldCore.modules(LastmoorKeys.COMBAT_ENGINE);
+        address eng = _mod(LastmoorKeys.COMBAT_ENGINE);
         if (eng != address(0)) {
-            address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+            address vault = _mod(LastmoorKeys.RESOURCE_VAULT);
             if (vault != address(0)) IResourceVault(vault).lockLootSnapshot(cid, targetFleetId);
             ICombatEngine(eng).registerChallenge(
                 cid, scannerFleetId, targetFleetId, _getFleet(scannerFleetId).owner, _getFleet(targetFleetId).owner, deadline
@@ -481,29 +515,21 @@ contract CombatRadar is ICombatRadar {
         emit RadarChallengeCreated(cid, scannerFleetId, targetFleetId, scanCenter, RADAR_RADIUS_SQ, deadline);
     }
 
-    function _collectScanSectors(uint64 center, uint8 rangeMode) internal pure returns (uint64[] memory out) {
-        if (rangeMode == 0) {
-            out = new uint64[](1);
-            out[0] = center;
-            return out;
-        }
+    function _collectScanSectors(uint64 center, uint8 rangeMode)
+        internal
+        pure
+        returns (uint64[7] memory tmp, uint256 n)
+    {
+        tmp[n++] = center;
+        if (rangeMode == 0) return (tmp, n);
         uint64 sx = (center >> 32) & 0xFFFF;
         uint64 sy = (center >> 16) & 0xFFFF;
         uint64 sz = center & 0xFFFF;
-
-        uint64[7] memory tmp;
-        uint256 n = 0;
-        tmp[n++] = center;
         if (sx < LastmoorKeys.MAX_SECTOR_AXIS) tmp[n++] = ((sx + 1) << 32) | (sy << 16) | sz;
         if (sx > 0) tmp[n++] = ((sx - 1) << 32) | (sy << 16) | sz;
         if (sy < LastmoorKeys.MAX_SECTOR_AXIS) tmp[n++] = (sx << 32) | ((sy + 1) << 16) | sz;
         if (sy > 0) tmp[n++] = (sx << 32) | ((sy - 1) << 16) | sz;
         if (sz < LastmoorKeys.MAX_SECTOR_AXIS) tmp[n++] = (sx << 32) | (sy << 16) | (sz + 1);
         if (sz > 0) tmp[n++] = (sx << 32) | (sy << 16) | (sz - 1);
-
-        out = new uint64[](n);
-        for (uint256 i = 0; i < n; ++i) {
-            out[i] = tmp[i];
-        }
     }
 }

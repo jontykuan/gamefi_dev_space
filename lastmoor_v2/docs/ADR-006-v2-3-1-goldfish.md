@@ -89,3 +89,15 @@
 - **`MarketExchange`**: Anti-sybil wash tax raised to `MIN_DENSITY_VOLUME = 250e18`, requires taker fleet age `>= 24 hours`, and caps hourly density bump at `MAX_HOURLY_DENSITY_BUMP = 5` (`<= +50 bps/hr`).
 - **`FuelEconomy.joinPortRepair`**: Anti-sybil 9:1 guard — requires fleet to be genuinely damaged (`durabilityBps < 10_000`) and weights shares proportionally to missing durability.
 - **`CombatEngine` / `FleetRegistry` / `ShipRegistry`**: Synchronizes ship-level battle damage and shipyard/emergency repairs bidirectionally with `FleetRegistry.durabilityBps` and `STATUS_DISABLED` (`< 2000 bps`).
+
+
+---
+
+## v2.3.3 Addendum (2026-12-24 — K Rulings 1A / 2C / 3A / 4A & WO-1..WO-3)
+
+- **WO-1 (`FuelEconomy.joinPortRepair`)**: Removed damage-required gate and damage-proportional scaling; restored pure fleet-age stepped weights (`0–7d = 100`, `7–14d = 50`, `>14d = 20`) as newcomer starter funding.
+- **WO-2 (Unified Ship/Fleet Durability SSOT)**: `ShipRegistry` tracks O(1) `activeTotalDurability[owner]` & `activeTotalMaxDurability[owner]` and syncs exact `fleetDurabilityBps(owner)` into `FleetRegistry.syncFleetDurability` on every ship mint, combat update, repair, mining stake/unstake, and transfer. Fleet-level `STATUS_DISABLED` triggers strictly when unified `durabilityBps < 2000` (preventing 1-ship PvP immunity exploits while `hasDisabledActiveShip` still blocks movement and scanning). Removed redundant fleet durability writes in `CombatEngine._finalizeSettlement` and `ItemConsumables.useRepairKit`.
+- **WO-3 / Ruling 1A (`CombatRadar.challengeTarget` & `LastmoorKeys.coordToSector`)**: `challengeTarget(scannerFleetId, targetAddr, scannerCoord, targetCoord)` requires the attacker to expose plaintext `scannerCoord` + `targetCoord`, enforces `[0, 65535]` bounds with clean `LastmoorKeys.InvalidCoord()` revert (eliminating arithmetic panic), verifies both sectors and `distSq <= RADAR_RADIUS_SQ`, and emits `DirectChallengeIssued`.
+- **WO-3 / Ruling 2C (Commit-Triggered Formation-Scaled Spatial Lock)**: Challenges start unlocked (`lockAt = 0`) until the attacker commits via `CombatEngine.commitFormation`, which calls `CombatRadar.activateSpatialLock(challengeId, shipCount)` to schedule `lockAt = gt + clamp(60 + (n - 1) * 20, 60, 300)` (`1 ship = 60s`, `4 ships = 120s`, `13+ ships = 300s cap`). Escaping during the escape window refunds the attacker's deposit and unlocks attacker ships; `cancelByEvade` reverts `InvalidPhase()` once defender commits.
+- **Rulings 3A & 4A (Confirmed Frozen)**: Shield damage stays excluded from win/loss & loot ratio (hull only); combat loot snapshot permanently excludes FUEL.
+- **Verification**: `forge test --summary` **42/42 PASS**; all 15 business contracts strictly `< 16,384 B` runtime bytecode (`NavigationEngine` 16,218 B, `PlanetManager` 16,194 B, `FleetRegistry` 15,381 B, `CombatRadar` 14,962 B, `CombatEngine` 14,762 B, `ShipRegistry` 14,252 B).

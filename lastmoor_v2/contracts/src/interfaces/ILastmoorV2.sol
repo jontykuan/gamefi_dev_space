@@ -78,9 +78,18 @@ library LastmoorKeys {
         return dx + dy + dz;
     }
 
+    error InvalidCoord();
+
     function coordToSector(uint32[3] calldata c) internal pure returns (uint64) {
-        if (c[0] > MAX_COORD || c[1] > MAX_COORD || c[2] > MAX_COORD) revert();
+        if (c[0] > MAX_COORD || c[1] > MAX_COORD || c[2] > MAX_COORD) revert InvalidCoord();
         return (uint64(c[0] >> 3) << 32) | (uint64(c[1] >> 3) << 16) | uint64(c[2] >> 3);
+    }
+
+    function distSq(uint32[3] calldata a, uint32[3] calldata b) internal pure returns (uint256) {
+        uint256 dx = a[0] >= b[0] ? uint256(a[0]) - uint256(b[0]) : uint256(b[0]) - uint256(a[0]);
+        uint256 dy = a[1] >= b[1] ? uint256(a[1]) - uint256(b[1]) : uint256(b[1]) - uint256(a[1]);
+        uint256 dz = a[2] >= b[2] ? uint256(a[2]) - uint256(b[2]) : uint256(b[2]) - uint256(a[2]);
+        return dx * dx + dy * dy + dz * dz;
     }
 }
 
@@ -163,6 +172,7 @@ interface IFleetRegistry {
     function touchActivity(uint256 fleetId) external;
     function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps);
     function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external;
+    function syncFleetDurability(uint256 fleetId, uint16 newDurabilityBps, bool hasDisabledShip) external;
     function resetCoordAfterTow(uint256 fleetId, bytes32 zeroSaltCoordHash, uint64 targetSectorId) external;
     function popNextValidDerelict() external returns (uint256 fleetId, uint8 tier, uint256 purgedCount);
 }
@@ -206,6 +216,7 @@ interface ICombatRadar {
     function activeScannerChallengeCount(uint256 fleetId) external view returns (uint256);
     function clearChallengeOnSettlement(uint256 challengeId, uint256 targetFleetId) external;
     function clearTowOnTransfer(uint256 fleetId) external;
+    function activateSpatialLock(uint256 challengeId, uint256 attackerShipCount) external;
 }
 
 interface ICombatEngine {

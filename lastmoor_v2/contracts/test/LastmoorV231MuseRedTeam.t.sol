@@ -234,14 +234,15 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vm.expectRevert(CombatRadar.InvalidScanCenter.selector);
         radar.scanSector(aliceFleet, [uint32(10), uint32(10), uint32(10)], 0, 1);
 
+        uint32[3] memory deepCoord = [uint32(32776), uint32(32768), uint32(32768)];
         // Invalid challengeTarget coord outside S_DEEP reverts
         vm.prank(alice);
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, [uint32(10), uint32(10), uint32(10)]);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(10), uint32(10), uint32(10)]);
 
         // Valid challengeTarget creates challenge
         vm.prank(alice);
-        uint256 cid = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
 
         // Attacker CANNOT transfer uncommitted warship while active challenge exists
         vm.prank(alice);
@@ -253,21 +254,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vm.expectRevert(FleetRegistry.CannotTransferWhileMoving.selector);
         fleets.transferFrom(alice, charlie, aliceFleet);
 
-        // Warp past spatial lock (30s) -> bob CANNOT initiateMove while spatially locked!
-        vm.warp(block.timestamp + 125);
-        NavigationEngine.MoveExploreIntent memory emptyIntent;
-        vm.prank(bob);
-        vm.expectRevert(NavigationEngine.FleetSpatiallyLocked.selector);
-        nav.initiateMove(bobFleet, hex"01", DEEP2_HASH, S_DEEP2, [uint32(8), uint32(0), uint32(0)], emptyIntent, "");
-
-        // Warp past SCAN_COOLDOWN (300s) while still inside RESPONSE_WINDOW (600s)
-        vm.warp(block.timestamp + 200);
-        // Second challenge on bobFleet cannot coexist
-        vm.prank(alice);
-        vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
-
-        // Commit 1 Pioneer (50 FUEL base) -> MIN_COMBAT_DEPOSIT_FUEL = 200e18 floor enforced!
+        // Commit 1 Pioneer (50 FUEL base) -> MIN_COMBAT_DEPOSIT_FUEL = 200e18 floor enforced & schedules 60s spatial lock (Ruling 2C)
         uint256 aliceFuelBefore = vault.balanceOf(alice, LastmoorKeys.ID_FUEL);
         uint256[] memory aIds = new uint256[](1);
         aIds[0] = 1; // alice Pioneer
@@ -275,6 +262,20 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vm.prank(alice);
         combat.commitFormation(cid, aIds, commitHash);
         assertEq(aliceFuelBefore - vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 200e18, "200 FUEL deposit floor enforced");
+
+        // Warp past spatial lock (60s for 1 ship) -> bob CANNOT initiateMove while spatially locked!
+        vm.warp(block.timestamp + 65);
+        NavigationEngine.MoveExploreIntent memory emptyIntent;
+        vm.prank(bob);
+        vm.expectRevert(NavigationEngine.FleetSpatiallyLocked.selector);
+        nav.initiateMove(bobFleet, hex"01", DEEP2_HASH, S_DEEP2, [uint32(8), uint32(0), uint32(0)], emptyIntent, "");
+
+        // Warp past SCAN_COOLDOWN (300s) while still inside RESPONSE_WINDOW (600s)
+        vm.warp(block.timestamp + 250);
+        // Second challenge on bobFleet cannot coexist
+        vm.prank(alice);
+        vm.expectRevert(CombatRadar.InvalidTarget.selector);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
 
         // Warp past deadline -> escapeChallenge reverts with ChallengeExpired
         vm.warp(block.timestamp + 20 minutes);
@@ -294,7 +295,7 @@ contract LastmoorV231MuseRedTeamTest is Test {
         );
         vm.prank(alice);
         vm.expectRevert(CombatRadar.InvalidTarget.selector);
-        radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
         vm.prank(bob);
         market.cancelDeepSpaceOrder(p2pId);
 
@@ -529,13 +530,16 @@ contract LastmoorV231MuseRedTeamTest is Test {
         vm.stopPrank();
 
         vm.startPrank(address(combat));
-        ships.applyShipCombatResult(sId, 999, 200); // only 1 point damaged (< 5%)
-        fleets.applyCombatDamage(aliceFleet, 5_000); // fleet at 5000 bps
+        ships.applyShipCombatResult(1, 150, 0); // Pioneer at 150/500
+        ships.applyShipCombatResult(sId, 999, 200); // Assault only 1 point damaged
         vm.stopPrank();
+        // Unified SSOT: (150 + 999) * 10000 / 1500 = 7660 bps
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 7_660);
 
         vm.prank(alice);
         consumables.useRepairKit(sId);
-        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 5_000, "1-point ship repair must NOT bump fleet durability");
+        // 1-point repair only adds +6 bps (to 7666), never farming +2500 bps!
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 7_666, "1-point ship repair only reflects true 1/1300 hull delta");
 
         // 2. AssetMarketplace: blocks listing planet with active berths, double-listing ship, and 1-wei dust sale
         uint8 payEth = assetMarket.PAY_ETH();
@@ -592,5 +596,88 @@ contract LastmoorV231MuseRedTeamTest is Test {
             market.fillSectorOrder(oid, bobFleet);
         }
         assertEq(market.currentDynamicTaxBps(market.hourlyTradeCount(S_DEEP, hb2)), taxBefore2 + 10, "same pair within 1h counts at most once (+10 bps)");
+    }
+
+    // ─── v2.3.3 Regression: K Rulings 1A (Coord Verify+Expose), 2C (Commit-Scaled Lock), WO-1 (PortRepair), WO-2 (Unified SSOT) ───
+    function test_V233_KRulings_1A_2C_UnifiedDurability_AndPortRepair() public {
+        // 1. WO-1: Undamaged newcomer fleet joins Port Repair Pool with pure age weight 100
+        vm.prank(charlie);
+        uint256 charlieFleet = fleets.mintPioneer(hex"01", keccak256("v233_charlie"));
+        uint64 ep = world.gameTime() / 3600;
+        vm.prank(charlie);
+        fuelEco.joinPortRepair(charlieFleet);
+        assertEq(fuelEco.epochFleetWeight(ep, charlieFleet), 100, "WO-1: undamaged newcomer gets weight 100");
+
+        // 2. WO-2: Unified Ship/Fleet Durability SSOT across damage (<20% -> DISABLED), repair (>=20% -> ACTIVE), stake/unstake
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(aliceFleet, false);
+        fleets.completeFleetMove(aliceFleet, DEEP_HASH, S_DEEP);
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, DEEP_HASH, S_DEEP);
+        vm.stopPrank();
+
+        // Damage Alice's sole Pioneer to 45/500 (9% < 20%) -> fleet immediately STATUS_DISABLED!
+        vm.prank(address(combat));
+        ships.applyShipCombatResult(1, 45, 0);
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 900);
+        assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_DISABLED);
+
+        // Emergency repair restores Pioneer above 20% (105/500 = 21%) -> fleet immediately STATUS_ACTIVE!
+        vm.prank(alice);
+        ships.emergencyRepairShip(1);
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 2_100);
+        assertEq(fleets.getFleet(aliceFleet).status, LastmoorKeys.STATUS_ACTIVE);
+
+        // 3. Ruling 1A: Extreme coord reverts cleanly with InvalidCoord() (no panic); out-of-range reverts InvalidTarget()
+        uint32[3] memory deepCoord = [uint32(32776), uint32(32768), uint32(32768)];
+        vm.startPrank(alice);
+        vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
+        radar.challengeTarget(aliceFleet, bob, [type(uint32).max, uint32(32768), uint32(32768)], deepCoord);
+        vm.expectRevert(LastmoorKeys.InvalidCoord.selector);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(65536), uint32(32768), uint32(32768)]);
+        // Out of radar range (distSq > 256, same sector boundary check -> 17 units away in adjacent sector fails sector check; 20 units away fails range)
+        vm.expectRevert(CombatRadar.InvalidTarget.selector);
+        radar.challengeTarget(aliceFleet, bob, deepCoord, [uint32(32796), uint32(32768), uint32(32768)]);
+        vm.stopPrank();
+
+        // 4. Ruling 2C: Commit-triggered spatial lock scaled by formation size (4 ships -> 120s), escape refunds deposit!
+        vm.startPrank(address(fleets));
+        uint256 a2 = ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
+        uint256 a3 = ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
+        uint256 a4 = ships.mintShip(alice, LastmoorKeys.SHIP_ASSAULT);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        uint256 cid = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
+        // Before commit: lockAt == 0, not spatially locked even after 200s
+        (,,,, uint64 lockAt0,,,) = radar.challenges(cid);
+        assertEq(lockAt0, 0);
+        vm.warp(block.timestamp + 200);
+        assertFalse(radar.hasActiveSpatialLock(bobFleet));
+
+        // Alice commits 4 ships -> escape window = 60 + (4-1)*20 = 120s
+        uint256[] memory aIds = new uint256[](4);
+        aIds[0] = 1;
+        aIds[1] = a2;
+        aIds[2] = a3;
+        aIds[3] = a4;
+        uint256 aliceFuelBefore = vault.balanceOf(alice, LastmoorKeys.ID_FUEL);
+        uint64 commitTime = world.gameTime();
+        bytes32 h2c = combat.computeCommitHash(cid, alice, aIds, keccak256("s2c"));
+        vm.prank(alice);
+        combat.commitFormation(cid, aIds, h2c);
+        (,,,, uint64 lockAt1,,,) = radar.challenges(cid);
+        assertEq(lockAt1, commitTime + 120, "4 ships -> 120s escape window");
+
+        // At +119s Bob is STILL unlocked and escapes via move -> Alice's deposit refunded & ships unlocked!
+        vm.warp(block.timestamp + 119);
+        assertFalse(radar.hasActiveSpatialLock(bobFleet));
+        vm.startPrank(address(nav));
+        fleets.setFleetMoving(bobFleet, false);
+        fleets.completeFleetMove(bobFleet, DEEP2_HASH, S_DEEP2);
+        vm.stopPrank();
+        radar.escapeChallenge(cid);
+        assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), aliceFuelBefore, "attacker deposit refunded on escape");
+        assertFalse(ships.isShipLocked(a2), "attacker ships unlocked on escape");
     }
 }

@@ -88,8 +88,7 @@ contract ItemConsumables {
     }
 
     function useRepairKit(uint256 shipId) external whenNotPaused {
-        (IShipRegistry ships, IShipRegistry.Ship memory s, IFleetRegistry fleets, uint256 fid, IFleetRegistry.Fleet memory f) =
-            _validateShipUse(shipId);
+        (IShipRegistry ships, IShipRegistry.Ship memory s,,,) = _validateShipUse(shipId);
         if (s.durability >= s.maxDurability) revert ShipAlreadyFull();
 
         IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
@@ -99,19 +98,9 @@ contract ItemConsumables {
         if (addDur == 0) addDur = 1;
         uint32 newDur = s.durability + addDur;
         if (newDur > s.maxDurability) newDur = s.maxDurability;
-        uint32 actualAdded = newDur - s.durability;
 
+        // ShipRegistry SSOT automatically syncs exact unified fleet durability to FleetRegistry
         ships.repairShip(shipId, newDur, s.shield);
-
-        // Proportional fleet durability recovery; < 5% actual ship repair grants 0 fleet bump (G6-B06)
-        if (f.durabilityBps < 10_000 && uint256(actualAdded) * 100 >= uint256(s.maxDurability) * 5) {
-            uint256 bump = (uint256(actualAdded) * 5_000) / uint256(s.maxDurability);
-            if (bump > FLEET_REPAIR_BUMP_BPS) bump = FLEET_REPAIR_BUMP_BPS;
-            uint16 newFleetBps = f.durabilityBps + uint16(bump);
-            if (newFleetBps > 10_000) newFleetBps = 10_000;
-            fleets.repairFleet(fid, newFleetBps);
-        }
-
         emit RepairKitUsed(msg.sender, shipId, newDur);
     }
 

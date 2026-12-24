@@ -210,15 +210,11 @@ contract LastmoorV2Phase1Test is Test {
         vm.prank(alice);
         uint256 aliceFleet = fleets.mintPioneer(spawnProof, H1);
 
-        // Hourly Silentport repair stepped weights (0-7d = 100, proportional to damage) while in Silentport
-        world.pause();
-        world.setModule(LastmoorKeys.COMBAT_ENGINE, address(this));
-        world.unpause();
-        fleets.applyCombatDamage(aliceFleet, 5000);
+        // WO-1 (v2.3.3): Port Repair Pool is newcomer starter funding (no damage gate, pure age weight 0-7d = 100)
         uint64 epoch = world.gameTime() / 3600;
         vm.prank(alice);
         fuelEconomy.joinPortRepair(aliceFleet);
-        assertEq(fuelEconomy.epochFleetWeight(epoch, aliceFleet), 50);
+        assertEq(fuelEconomy.epochFleetWeight(epoch, aliceFleet), 100);
         vm.warp(block.timestamp + 3600);
         vm.prank(alice);
         uint256 reward = fuelEconomy.claimPortRepair(epoch);

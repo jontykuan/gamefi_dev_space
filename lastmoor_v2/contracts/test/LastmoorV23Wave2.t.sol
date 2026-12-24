@@ -275,12 +275,11 @@ contract LastmoorV23Wave2Test is Test {
         consumables.useShieldCell(assaultId);
         vm.stopPrank();
 
-        vm.startPrank(address(combat));
+        vm.prank(address(combat));
         ships.applyShipCombatResult(assaultId, 150, 0);
-        fleets.applyCombatDamage(aliceFleet, 8_500);
-        vm.stopPrank();
         assertTrue(ships.isDisabled(assaultId));
-        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 1_500);
+        // Unified SSOT: (500 Pioneer + 150 Assault) * 10000 / 1500 = 4333 bps
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 4_333);
 
         vm.startPrank(alice);
         consumables.useRepairKit(assaultId);
@@ -290,7 +289,8 @@ contract LastmoorV23Wave2Test is Test {
         IShipRegistry.Ship memory s = ships.getShip(assaultId);
         assertEq(s.durability, 550, "+40% of 1000 maxDurability");
         assertEq(s.shield, 100, "+50% of 200 maxShield");
-        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 3_500, "proportional fleet durability bumped above 20%");
+        // Unified SSOT: (500 Pioneer + 550 Assault) * 10000 / 1500 = 7000 bps
+        assertEq(fleets.getFleet(aliceFleet).durabilityBps, 7_000, "unified fleet durability synced from ShipRegistry SSOT");
         assertFalse(ships.isDisabled(assaultId));
 
         vm.startPrank(alice);

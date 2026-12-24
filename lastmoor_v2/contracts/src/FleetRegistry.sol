@@ -73,6 +73,10 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         return worldCore.modules(key);
     }
 
+    function _gt() internal view returns (uint64) {
+        return worldCore.gameTime();
+    }
+
     function _requireModule(bytes32 key) internal view {
         if (msg.sender != _mod(key)) revert Unauthorized();
     }
@@ -139,7 +143,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
     function setRadarDelegate(uint256 fleetId, address delegate) external whenNotPaused {
         Fleet storage f = _requireFleetOwner(fleetId);
         f.radarDelegate = delegate;
-        f.lastActiveAt = worldCore.gameTime();
+        f.lastActiveAt = _gt();
         emit RadarDelegateUpdated(fleetId, delegate);
     }
 
@@ -154,11 +158,10 @@ contract FleetRegistry is ERC721, IFleetRegistry {
             IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, EMERGENCY_SELF_REPAIR_COST);
         }
         f.durabilityBps = MIN_MOVE_DURABILITY_BPS;
-        f.status = LastmoorKeys.STATUS_ACTIVE;
-        f.lastActiveAt = worldCore.gameTime();
+        f.lastActiveAt = _gt();
         f.moveNonce += 1;
         emit EmergencySelfRepaired(fleetId, MIN_MOVE_DURABILITY_BPS, EMERGENCY_SELF_REPAIR_COST);
-        emit FleetStatusChanged(fleetId, prev, LastmoorKeys.STATUS_ACTIVE);
+        _setStatus(f, fleetId, LastmoorKeys.STATUS_ACTIVE);
     }
 
     function markDerelict(uint256 fleetId) external whenNotPaused {
@@ -167,7 +170,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         if (f.status == LastmoorKeys.STATUS_DERELICT || f.status == LastmoorKeys.STATUS_MOVING) {
             revert NotEligibleForDerelict();
         }
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         if (gt < f.lastActiveAt + DERELICT_INACTIVITY) revert NotEligibleForDerelict();
         uint8 prev = f.status;
         address pm = _mod(LastmoorKeys.PLANET_MANAGER);
@@ -213,7 +216,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
             f.freeDepartures -= 1;
         }
         f.status = LastmoorKeys.STATUS_MOVING;
-        f.lastActiveAt = worldCore.gameTime();
+        f.lastActiveAt = _gt();
         emit FleetStatusChanged(fleetId, LastmoorKeys.STATUS_ACTIVE, LastmoorKeys.STATUS_MOVING);
     }
 
@@ -232,7 +235,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         if (target == LastmoorKeys.STATUS_ACTIVE && f.durabilityBps < MIN_MOVE_DURABILITY_BPS) {
             target = LastmoorKeys.STATUS_DISABLED;
         }
-        f.lastActiveAt = worldCore.gameTime();
+        f.lastActiveAt = _gt();
         if (prev == LastmoorKeys.STATUS_P2P_LOCKED && target != LastmoorKeys.STATUS_P2P_LOCKED) {
             f.moveNonce += 1;
         }
@@ -245,18 +248,15 @@ contract FleetRegistry is ERC721, IFleetRegistry {
                 && msg.sender != _mod(LastmoorKeys.FUEL_ECONOMY)
         ) revert Unauthorized();
         if (_fleets[fleetId].owner != address(0)) {
-            _fleets[fleetId].lastActiveAt = worldCore.gameTime();
+            _fleets[fleetId].lastActiveAt = _gt();
         }
     }
 
     function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps) {
         _requireModule(LastmoorKeys.COMBAT_ENGINE);
         Fleet storage f = _requireLiveFleet(fleetId);
-        f.durabilityBps = damageBps >= f.durabilityBps ? 0 : f.durabilityBps - damageBps;
-        if (f.durabilityBps < MIN_MOVE_DURABILITY_BPS && f.status != LastmoorKeys.STATUS_DISABLED) {
-            f.moveNonce += 1;
-            _setStatus(f, fleetId, LastmoorKeys.STATUS_DISABLED);
-        }
+        uint16 nextBps = damageBps >= f.durabilityBps ? 0 : f.durabilityBps - damageBps;
+        _applyDurability(f, fleetId, nextBps, false);
         return f.durabilityBps;
     }
 
@@ -264,8 +264,25 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         _requireModule2(LastmoorKeys.ITEM_CONSUMABLES, LastmoorKeys.SHIP_REGISTRY);
         Fleet storage f = _requireLiveFleet(fleetId);
         uint16 capped = newDurabilityBps > MAX_DURABILITY_BPS ? MAX_DURABILITY_BPS : newDurabilityBps;
-        if (capped > f.durabilityBps) f.durabilityBps = capped;
-        if (f.status == LastmoorKeys.STATUS_DISABLED && f.durabilityBps >= MIN_MOVE_DURABILITY_BPS) {
+        if (capped > f.durabilityBps) _applyDurability(f, fleetId, capped, false);
+    }
+
+    /// @notice Unified SSOT sync from ShipRegistry (K Ruling v2.3.3).
+    function syncFleetDurability(uint256 fleetId, uint16 newDurabilityBps, bool hasDisabledShip) external {
+        _requireModule(LastmoorKeys.SHIP_REGISTRY);
+        Fleet storage f = _fleets[fleetId];
+        if (f.owner == address(0) || f.status == LastmoorKeys.STATUS_DERELICT) return;
+        _applyDurability(f, fleetId, newDurabilityBps > MAX_DURABILITY_BPS ? MAX_DURABILITY_BPS : newDurabilityBps, hasDisabledShip);
+    }
+
+    function _applyDurability(Fleet storage f, uint256 fleetId, uint16 nextBps, bool hasDisabledShip) internal {
+        f.durabilityBps = nextBps;
+        hasDisabledShip;
+        bool disabled = nextBps < MIN_MOVE_DURABILITY_BPS;
+        if (disabled && f.status == LastmoorKeys.STATUS_ACTIVE) {
+            f.moveNonce += 1;
+            _setStatus(f, fleetId, LastmoorKeys.STATUS_DISABLED);
+        } else if (!disabled && f.status == LastmoorKeys.STATUS_DISABLED) {
             _setStatus(f, fleetId, LastmoorKeys.STATUS_ACTIVE);
         }
     }
@@ -300,7 +317,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         f.sectorId = newSectorId;
         f.status = f.durabilityBps < MIN_MOVE_DURABILITY_BPS ? LastmoorKeys.STATUS_DISABLED : LastmoorKeys.STATUS_ACTIVE;
         f.moveNonce += 1;
-        f.lastActiveAt = worldCore.gameTime();
+        f.lastActiveAt = _gt();
         emit FleetStatusChanged(fleetId, prev, f.status);
     }
 
@@ -308,7 +325,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         internal
         returns (uint256 foundId, uint8 foundTier, uint256 purgedCount)
     {
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         uint256 processed = 0;
         while (derelictHead < _derelictQueue.length && processed < limit) {
             uint256 candidate = _derelictQueue[derelictHead];
@@ -339,7 +356,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         internal
         returns (uint256 fleetId)
     {
-        uint64 gt = worldCore.gameTime();
+        uint64 gt = _gt();
         if (firstSeenAt[to] == 0) firstSeenAt[to] = gt;
         fleetId = nextFleetId++;
         _fleets[fleetId] = Fleet({
@@ -380,7 +397,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
             f.moveNonce += 1;
             f.radarDelegate = address(0);
             if (radar != address(0)) ICombatRadar(radar).clearTowOnTransfer(tokenId);
-            if (firstSeenAt[to] == 0) firstSeenAt[to] = worldCore.gameTime();
+            if (firstSeenAt[to] == 0) firstSeenAt[to] = _gt();
         }
     }
 

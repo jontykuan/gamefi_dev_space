@@ -588,12 +588,13 @@ contract LastmoorV22CombatTest is Test {
         vm.prank(address(nav));
         uint256 pid = planets.discoverPlanet(bob, keccak256("bob_deep"), S_DEEP);
 
-        // Alice initiates direct targeted challenge against Bob's address + coordinate
+        // Alice initiates direct targeted challenge exposing her own coord + target coord (Ruling 1A)
+        uint32[3] memory deepCoord = [uint32(32776), uint32(32768), uint32(32768)];
         vm.prank(alice);
-        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
         assertGt(cid1, 0);
 
-        // During PRE_LOCK_WINDOW (< 2 min), spatial lock is NOT active yet -> Bob can dock to escape!
+        // Before attacker commits, spatial lock is NOT active (Ruling 2C) -> Bob can dock to escape!
         assertFalse(radar.hasActiveSpatialLock(bobFleet));
         vm.prank(bob);
         planets.dock(bobFleet, pid, 1);
@@ -608,10 +609,18 @@ contract LastmoorV22CombatTest is Test {
         planets.undock(bobFleet);
         vm.warp(block.timestamp + 6 minutes);
         vm.prank(alice);
-        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, [uint32(32776), uint32(32768), uint32(32768)]);
+        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, deepCoord, deepCoord);
 
-        // Bob fails to leave before PRE_LOCK_WINDOW ends -> caught in spatial lock!
-        vm.warp(block.timestamp + 2 minutes);
+        // Attacker commits 1 ship -> activates spatial lock after 60s escape window (Ruling 2C)
+        uint256[] memory aIds = new uint256[](1);
+        aIds[0] = 1; // Alice pioneer
+        bytes32 commitHash = combat.computeCommitHash(cid2, alice, aIds, keccak256("lock_test"));
+        vm.prank(alice);
+        combat.commitFormation(cid2, aIds, commitHash);
+        assertFalse(radar.hasActiveSpatialLock(bobFleet));
+
+        // Bob fails to leave before 60s escape window ends -> caught in spatial lock!
+        vm.warp(block.timestamp + 61);
         assertTrue(radar.hasActiveSpatialLock(bobFleet));
 
         // Docking is now blocked (cannot escape after lockAt)

@@ -23,6 +23,8 @@ contract ShipRegistry is ERC721, IShipRegistry {
     uint256 public nextShipId = 1;
     mapping(uint256 => Ship) private _ships;
     mapping(address => uint256) public disabledActiveShipCount;
+    mapping(address => uint256) public activeTotalDurability;
+    mapping(address => uint256) public activeTotalMaxDurability;
 
     error GamePaused();
     error UnauthorizedModule();
@@ -104,7 +106,10 @@ contract ShipRegistry is ERC721, IShipRegistry {
             stakedPlanetId: 0,
             lockedChallengeId: 0
         });
+        activeTotalDurability[to] += maxDur;
+        activeTotalMaxDurability[to] += maxDur;
         _mint(to, shipId);
+        _syncFleetLedger(to);
         emit ShipMinted(shipId, to, shipType);
     }
 
@@ -163,27 +168,47 @@ contract ShipRegistry is ERC721, IShipRegistry {
         }
     }
 
+    function fleetDurabilityBps(address owner) public view returns (uint16) {
+        uint256 maxD = activeTotalMaxDurability[owner];
+        if (maxD == 0) return 10_000;
+        return uint16((activeTotalDurability[owner] * 10_000) / maxD);
+    }
+
+    function _syncFleetLedger(address owner) internal {
+        address fr = _mod(LastmoorKeys.FLEET_REGISTRY);
+        if (fr == address(0)) return;
+        uint256 fid = IFleetRegistry(fr).ownerFleetId(owner);
+        if (fid != 0) {
+            IFleetRegistry(fr).syncFleetDurability(fid, fleetDurabilityBps(owner), disabledActiveShipCount[owner] > 0);
+        }
+    }
+
     function applyShipCombatResult(uint256 shipId, uint32 newDurability, uint32 newShield) external {
         _requireModule(LastmoorKeys.COMBAT_ENGINE);
         Ship storage s = _ships[shipId];
-        bool wasDisabled = _isDisabledMem(s.durability, s.maxDurability);
+        uint32 oldDur = s.durability;
+        bool wasDisabled = _isDisabledMem(oldDur, s.maxDurability);
         s.durability = newDurability > s.maxDurability ? s.maxDurability : newDurability;
         s.shield = newShield > s.maxShield ? s.maxShield : newShield;
         bool nowDisabled = _isDisabledMem(s.durability, s.maxDurability);
-        if (s.stakedPlanetId == 0 && wasDisabled != nowDisabled) {
+        if (s.stakedPlanetId == 0) {
             address owner = _ownerOf(shipId);
-            if (nowDisabled) {
-                disabledActiveShipCount[owner] += 1;
-            } else if (disabledActiveShipCount[owner] > 0) {
-                disabledActiveShipCount[owner] -= 1;
+            activeTotalDurability[owner] = activeTotalDurability[owner] - oldDur + s.durability;
+            if (wasDisabled != nowDisabled) {
+                if (nowDisabled) {
+                    disabledActiveShipCount[owner] += 1;
+                } else if (disabledActiveShipCount[owner] > 0) {
+                    disabledActiveShipCount[owner] -= 1;
+                }
             }
+            _syncFleetLedger(owner);
         }
         emit ShipCombatUpdated(shipId, s.durability, s.shield);
     }
 
     function repairShip(uint256 shipId, uint32 newDurability, uint32 newShield) external {
         _requireModule(LastmoorKeys.ITEM_CONSUMABLES);
-        _applyRepair(shipId, newDurability, newShield, false);
+        _applyRepair(shipId, newDurability, newShield);
     }
 
     function emergencyRepairShip(uint256 shipId) external whenNotPaused {
@@ -197,7 +222,7 @@ contract ShipRegistry is ERC721, IShipRegistry {
             IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, EMERGENCY_REPAIR_SILICON);
         }
         uint32 targetDur = uint32((uint256(s.maxDurability) * 21 + 99) / 100);
-        _applyRepair(shipId, targetDur, s.shield, true);
+        _applyRepair(shipId, targetDur, s.shield);
     }
 
     function shipyardRepairShip(uint256 shipId, uint256 planetId) external whenNotPaused {
@@ -213,30 +238,23 @@ contract ShipRegistry is ERC721, IShipRegistry {
                 msg.sender, LastmoorKeys.ID_SILICON_IRON, missing * SHIPYARD_REPAIR_SILICON_PER_PT
             );
         }
-        _applyRepair(shipId, s.maxDurability, s.maxShield, true);
+        _applyRepair(shipId, s.maxDurability, s.maxShield);
     }
 
-    function _applyRepair(uint256 shipId, uint32 newDurability, uint32 newShield, bool syncFleet) internal {
+    function _applyRepair(uint256 shipId, uint32 newDurability, uint32 newShield) internal {
         Ship storage s = _ships[shipId];
-        bool wasDisabled = _isDisabledMem(s.durability, s.maxDurability);
+        uint32 oldDur = s.durability;
+        bool wasDisabled = _isDisabledMem(oldDur, s.maxDurability);
         s.durability = newDurability > s.maxDurability ? s.maxDurability : newDurability;
         s.shield = newShield > s.maxShield ? s.maxShield : newShield;
         bool nowDisabled = _isDisabledMem(s.durability, s.maxDurability);
         address owner = _ownerOf(shipId);
-        if (s.stakedPlanetId == 0 && wasDisabled && !nowDisabled) {
-            if (disabledActiveShipCount[owner] > 0) {
+        if (s.stakedPlanetId == 0) {
+            activeTotalDurability[owner] = activeTotalDurability[owner] - oldDur + s.durability;
+            if (wasDisabled && !nowDisabled && disabledActiveShipCount[owner] > 0) {
                 disabledActiveShipCount[owner] -= 1;
             }
-        }
-        // Sync repaired ship durability ratio to owner's fleet ledger (ItemConsumables handles proportional sync itself)
-        if (syncFleet && s.stakedPlanetId == 0 && s.maxDurability > 0) {
-            address fr = _mod(LastmoorKeys.FLEET_REGISTRY);
-            if (fr != address(0)) {
-                uint256 fid = IFleetRegistry(fr).ownerFleetId(owner);
-                if (fid != 0) {
-                    IFleetRegistry(fr).repairFleet(fid, uint16((uint256(s.durability) * 10_000) / s.maxDurability));
-                }
-            }
+            _syncFleetLedger(owner);
         }
         emit ShipRepaired(shipId, s.durability, s.shield);
     }
@@ -248,6 +266,9 @@ contract ShipRegistry is ERC721, IShipRegistry {
         if (s.stakedPlanetId != 0 || isShipLocked(shipId)) revert ShipLocked();
         if (_isDisabledMem(s.durability, s.maxDurability)) revert ShipDisabled();
         s.stakedPlanetId = planetId;
+        activeTotalDurability[owner] -= s.durability;
+        activeTotalMaxDurability[owner] -= s.maxDurability;
+        _syncFleetLedger(owner);
         emit ShipMiningStakeChanged(shipId, planetId);
     }
 
@@ -257,9 +278,12 @@ contract ShipRegistry is ERC721, IShipRegistry {
         Ship storage s = _ships[shipId];
         if (s.stakedPlanetId == 0) revert ShipLocked();
         s.stakedPlanetId = 0;
+        activeTotalDurability[owner] += s.durability;
+        activeTotalMaxDurability[owner] += s.maxDurability;
         if (_isDisabledMem(s.durability, s.maxDurability)) {
             disabledActiveShipCount[owner] += 1;
         }
+        _syncFleetLedger(owner);
         emit ShipMiningStakeChanged(shipId, 0);
     }
 
@@ -299,6 +323,15 @@ contract ShipRegistry is ERC721, IShipRegistry {
             }
         }
         from = super._update(to, tokenId, auth);
+        if (cur != address(0) && to != address(0)) {
+            Ship storage s2 = _ships[tokenId];
+            activeTotalDurability[cur] -= s2.durability;
+            activeTotalMaxDurability[cur] -= s2.maxDurability;
+            activeTotalDurability[to] += s2.durability;
+            activeTotalMaxDurability[to] += s2.maxDurability;
+            _syncFleetLedger(cur);
+            _syncFleetLedger(to);
+        }
     }
 
     function _isDisabledMem(uint32 dur, uint32 maxDur) internal pure returns (bool) {
