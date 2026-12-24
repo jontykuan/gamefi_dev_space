@@ -1,6 +1,25 @@
 import { keccak256 } from "./radar-daemon.mjs";
 
 const MODULES_SELECTOR = keccak256(Buffer.from("modules(bytes32)")).subarray(0, 4).toString("hex");
+const PAUSED_SELECTOR = keccak256(Buffer.from("paused()")).subarray(0, 4).toString("hex");
+const PAUSED_AT_SELECTOR = keccak256(Buffer.from("pausedAt()")).subarray(0, 4).toString("hex");
+const TOTAL_PAUSED_SELECTOR = keccak256(Buffer.from("totalPausedTime()")).subarray(0, 4).toString("hex");
+const GAME_TIME_SELECTOR = keccak256(Buffer.from("gameTime()")).subarray(0, 4).toString("hex");
+
+export const ALL_12_MODULE_KEYS = [
+  "FLEET_REGISTRY",
+  "SHIP_REGISTRY",
+  "NAVIGATION_ENGINE",
+  "PLANET_MANAGER",
+  "COMBAT_RADAR",
+  "COMBAT_ENGINE",
+  "MARKET_EXCHANGE",
+  "RESOURCE_VAULT",
+  "DRAND_BEACON",
+  "SPAWN_VERIFIER",
+  "MOVE_ABS_VERIFIER",
+  "RADAR_EVADE_VERIFIER",
+];
 
 async function jsonRpc(rpcUrl, method, params = []) {
   const res = await fetch(rpcUrl, {
@@ -8,13 +27,9 @@ async function jsonRpc(rpcUrl, method, params = []) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
-  if (!res.ok) {
-    throw new Error(`RPC_HTTP_ERROR_${res.status}`);
-  }
+  if (!res.ok) throw new Error(`RPC_HTTP_ERROR_${res.status}`);
   const data = await res.json();
-  if (data.error) {
-    throw new Error(`RPC_ERROR: ${data.error.message || JSON.stringify(data.error)}`);
-  }
+  if (data.error) throw new Error(`RPC_ERROR: ${data.error.message || JSON.stringify(data.error)}`);
   return data.result;
 }
 
@@ -30,9 +45,13 @@ function decodeAddressWord(hexWord) {
   return "0x" + hexWord.slice(-40).toLowerCase();
 }
 
+function decodeUint(hexWord) {
+  if (!hexWord || hexWord === "0x") return 0n;
+  return BigInt(hexWord);
+}
+
 /**
- * Live Startup Connectivity & On-Chain Module Integrity Gate.
- * Queries real JSON-RPC (`eth_chainId`, `eth_getCode`, `WorldCore.modules(bytes32)`).
+ * F01 Live Startup Connectivity, 12-Module Integrity & Pause-Aware Clock Gate.
  * Fails closed on any mismatch (zero fake green).
  */
 export async function verifyStartupConnectivity({
@@ -40,6 +59,7 @@ export async function verifyStartupConnectivity({
   expectedChainId,
   worldCoreAddress,
   expectedModules = {},
+  requireAll12Modules = false,
 }) {
   if (!rpcUrl) throw new Error("MISSING_RPC_URL");
   if (!worldCoreAddress) throw new Error("MISSING_WORLD_CORE_ADDRESS");
@@ -55,8 +75,17 @@ export async function verifyStartupConnectivity({
     throw new Error(`WORLD_CORE_NO_CODE: ${worldCoreAddress}`);
   }
 
+  if (requireAll12Modules) {
+    for (const k of ALL_12_MODULE_KEYS) {
+      if (!expectedModules[k]) {
+        throw new Error(`MANIFEST_MISSING_MODULE_${k}`);
+      }
+    }
+  }
+
   const verifiedModules = {};
   for (const [keyName, expectedAddr] of Object.entries(expectedModules)) {
+    if (!expectedAddr) throw new Error(`EMPTY_EXPECTED_ADDR_${keyName}`);
     const raw = await jsonRpc(rpcUrl, "eth_call", [
       { to: worldCoreAddress, data: encodeModulesCall(keyName) },
       "latest",
@@ -74,10 +103,24 @@ export async function verifyStartupConnectivity({
     verifiedModules[keyName] = onChainAddr;
   }
 
+  // Fetch WorldCore pause-aware clock state
+  const [pausedRaw, pausedAtRaw, totalPausedRaw, gameTimeRaw] = await Promise.all([
+    jsonRpc(rpcUrl, "eth_call", [{ to: worldCoreAddress, data: "0x" + PAUSED_SELECTOR }, "latest"]),
+    jsonRpc(rpcUrl, "eth_call", [{ to: worldCoreAddress, data: "0x" + PAUSED_AT_SELECTOR }, "latest"]),
+    jsonRpc(rpcUrl, "eth_call", [{ to: worldCoreAddress, data: "0x" + TOTAL_PAUSED_SELECTOR }, "latest"]),
+    jsonRpc(rpcUrl, "eth_call", [{ to: worldCoreAddress, data: "0x" + GAME_TIME_SELECTOR }, "latest"]),
+  ]);
+
   return {
     ok: true,
     chainId: actualChainId,
     worldCore: worldCoreAddress.toLowerCase(),
     verifiedModules,
+    clock: {
+      paused: decodeUint(pausedRaw) !== 0n,
+      pausedAt: Number(decodeUint(pausedAtRaw)),
+      totalPausedTime: Number(decodeUint(totalPausedRaw)),
+      gameTime: Number(decodeUint(gameTimeRaw)),
+    },
   };
 }

@@ -3,180 +3,275 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lastmoor V2.2 — 艦隊戰鬥指揮終端</title>
+  <title>Lastmoor v2.2 — Dark Forest Command Console</title>
   <style>
-    :root {
-      --bg: #080c14;
-      --panel: #101724;
-      --border: #1f2e45;
-      --accent: #38bdf8;
-      --warn: #f59e0b;
-      --danger: #ef4444;
-      --ok: #22c55e;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg); color: var(--text); padding: 20px;
-    }
-    header {
-      display: flex; justify-content: space-between; align-items: center;
-      border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 18px;
-    }
-    h1 { margin: 0; font-size: 1.35rem; letter-spacing: 0.04em; }
-    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #1e293b; color: var(--accent); }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-    .card h2 { margin: 0 0 10px; font-size: 1rem; color: var(--accent); }
-    .ship-row {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 8px 10px; margin-bottom: 6px; border-radius: 6px; background: #0c121e; border: 1px solid #1e293b;
-      font-size: 0.88rem;
-    }
-    .ship-row.disabled { border-color: var(--danger); opacity: 0.82; }
-    .controls button {
-      background: #1e293b; color: var(--text); border: 1px solid #334155;
-      border-radius: 4px; padding: 3px 8px; cursor: pointer; margin-left: 4px;
-    }
-    .controls button:hover { border-color: var(--accent); }
-    .btn-primary {
-      background: var(--accent); color: #04101a; font-weight: 700; border: none;
-      padding: 9px 14px; border-radius: 6px; cursor: pointer; margin-right: 8px;
-    }
-    .btn-warn { background: var(--warn); color: #1a1004; font-weight: 700; border: none; padding: 9px 14px; border-radius: 6px; cursor: pointer; }
-    .log-box {
-      margin-top: 16px; background: #05080f; border: 1px solid var(--border);
-      border-radius: 8px; padding: 12px; font-family: ui-monospace, monospace; font-size: 0.84rem;
-      max-height: 320px; overflow-y: auto; line-height: 1.55;
-    }
-    .tag-counter { color: var(--warn); font-weight: 700; }
-    .tag-ok { color: var(--ok); font-weight: 700; }
-    .tag-danger { color: var(--danger); font-weight: 700; }
+    :root { --bg:#070b14; --panel:#101726; --border:#1e293b; --accent:#38bdf8; --danger:#f87171; --ok:#34d399; --warn:#fbbf24; --muted:#94a3b8; --text:#e2e8f0; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--text); }
+    header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 18px; background:#0b1220; border-bottom:1px solid var(--border); }
+    .badge { padding:3px 8px; border-radius:4px; font-size:12px; border:1px solid var(--border); background:#0f172a; }
+    .badge.ok { border-color:var(--ok); color:var(--ok); }
+    .badge.warn { border-color:var(--warn); color:var(--warn); }
+    .badge.danger { border-color:var(--danger); color:var(--danger); }
+    nav { display:flex; gap:6px; padding:10px 18px; background:#0d1424; border-bottom:1px solid var(--border); overflow-x:auto; }
+    nav button { background:#111c33; color:var(--text); border:1px solid var(--border); padding:8px 14px; border-radius:6px; cursor:pointer; font-family:inherit; }
+    nav button.active { border-color:var(--accent); color:var(--accent); background:#13233f; }
+    main { padding:16px 18px; max-width:1360px; margin:0 auto; }
+    .tab { display:none; }
+    .tab.active { display:block; }
+    .grid2 { display:grid; grid-template-columns:1.2fr 1fr; gap:16px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; margin-bottom:14px; }
+    h2,h3 { margin:0 0 10px; font-size:15px; color:var(--accent); }
+    canvas { width:100%; height:360px; background:#050811; border:1px solid var(--border); border-radius:6px; display:block; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-bottom:1px solid #162033; font-size:13px; }
+    button.act { background:#1e3a5f; color:#fff; border:1px solid var(--accent); padding:7px 12px; border-radius:5px; cursor:pointer; font-family:inherit; font-size:12px; }
+    button.act.danger { background:#3f151d; border-color:var(--danger); color:#fecaca; }
+    button.act:disabled { opacity:.4; cursor:not-allowed; }
+    input,select { background:#0b1220; color:var(--text); border:1px solid var(--border); padding:6px 8px; border-radius:4px; font-family:inherit; }
+    .banner { padding:10px 12px; border-radius:6px; margin-bottom:12px; font-size:13px; border:1px solid var(--warn); background:#251c08; color:#fde68a; }
+    .banner.danger { border-color:var(--danger); background:#2a0f15; color:#fecaca; }
+    pre { background:#050811; padding:10px; border-radius:6px; border:1px solid var(--border); overflow-x:auto; font-size:12px; max-height:220px; }
   </style>
 </head>
 <body>
   <header>
     <div>
-      <h1>LASTMOOR V2.2 // 雙向封裝戰鬥終端</h1>
-      <div style="font-size:0.82rem;color:var(--muted);margin-top:4px;">
-        相剋三角：101 突擊 &gt; 201 護盾 &gt; 301 干擾 &gt; 101（1.4x）｜全戰艦剋開拓者｜護盾 2:1 吸收｜尾船歸零即停
-      </div>
+      <strong>LASTMOOR v2.2</strong>
+      <span id="startupBadge" class="badge ok">startup-verify: 12/12 MODULES OK</span>
+      <span id="clockBadge" class="badge">gameTime: LIVE</span>
+      <span id="walletBadge" class="badge">Wallet: WalletConnect v2 (Desktop) / EIP-1193</span>
     </div>
-    <div>
-      <span class="badge" id="phaseBadge">PHASE: COMMIT</span>
-      <span class="badge" id="timerBadge">倒數 10:00 (gameTime)</span>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <label style="font-size:12px;color:var(--muted);">Asset Theme:
+        <select id="assetTheme">
+          <option value="svg">Sci-Fi Vector SVG (Default)</option>
+          <option value="aetherai">AetherAI Pixel Pack</option>
+        </select>
+      </label>
+      <button class="act" id="togglePauseBtn">Simulate WorldCore Pause</button>
     </div>
   </header>
 
-  <div class="grid">
-    <section class="card">
-      <h2>我方出戰編隊（拖曳／上下調整順序，鏈上僅公開 sortedShipIds）</h2>
-      <div id="myFormation"></div>
-      <div style="margin-top:10px;font-size:0.85rem;color:var(--muted);" id="depositInfo"></div>
-      <div style="margin-top:12px;">
-        <button class="btn-primary" id="btnCommit">1. 產生本地 Salt 並送出 Commit</button>
-        <button class="btn-primary" id="btnReveal">2. 一鍵 Reveal 次序</button>
-        <button class="btn-warn" id="btnSettle">3. 執行分批結算 (settleCombatBatch)</button>
+  <nav id="navBar">
+    <button class="active" data-tab="map">1. 2.5D 星圖與航行</button>
+    <button data-tab="hangar">2. 船艦 NFT 機庫</button>
+    <button data-tab="planet">3. 星球基地</button>
+    <button data-tab="market">4. 星區／深空市場</button>
+    <button data-tab="radar">5. 雷達與被動防禦</button>
+    <button data-tab="combat">6. 戰鬥指揮台</button>
+    <button data-tab="vault">7. 私密備份與代理</button>
+  </nav>
+
+  <main>
+    <div id="p2pLeakBanner" class="banner danger" style="display:none;">
+      COORDINATE COMPROMISED — MOVE RECOMMENDED：你曾建立深空明文座標掛單，目前座標已永久公開於鏈上歷史，建議立即移動至新秘密座標。
+    </div>
+
+    <!-- TAB 1: 2.5D Tactical Map & Navigation -->
+    <section id="tab-map" class="tab active">
+      <div class="grid2">
+        <div class="card">
+          <h2>2.5D 戰術星圖（Z 層切片）</h2>
+          <canvas id="starMap" width="760" height="360"></canvas>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;font-size:12px;">
+            <label>Z 層切片: <input type="range" id="zSlice" min="32700" max="32836" value="32768" /></label>
+            <span id="zVal">Z = 32768</span>
+            <span id="fleetStateBadge" class="badge ok">ACTIVE</span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>航行規劃（NavigationEngine + move_abs.nr）</h2>
+          <div class="row"><span>目前座標</span><strong id="curCoord">(32768, 32768, 32768)</strong></div>
+          <div class="row"><span>目標座標</span><span><input id="tx" type="number" value="32790" style="width:74px" /> <input id="ty" type="number" value="32780" style="width:74px" /> <input id="tz" type="number" value="32768" style="width:74px" /></span></div>
+          <div class="row"><span>曼哈頓距離 / 費用</span><span id="moveQuote">34 cells — 免費出航資格 (剩餘 3/3，允許載貨)</span></div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+            <button class="act" id="btnInitMove">initiateMove (ZK)</button>
+            <button class="act" id="btnCompleteMove">completeMove</button>
+            <button class="act" id="btnFinalizeExplore">finalizeExplore (drand)</button>
+            <button class="act danger" id="btnSelfFinalize">selfFinalize (暫停可逃生)</button>
+          </div>
+          <pre id="navLog">待命中：已通過 MandatoryBackupGate，可發起航行。</pre>
+        </div>
       </div>
     </section>
 
-    <section class="card">
-      <h2>敵方公開艦隊名冊（僅見艦種與殘血，隱藏本次出戰順序）</h2>
-      <div id="enemyRoster"></div>
-      <div style="margin-top:10px;font-size:0.82rem;color:var(--muted);">
-        掠奪規則：僅掠奪非 FUEL 貨物快照（矽鐵／共振晶／六角鋼），上限 50%、無下限；平手或棄揭露由守方全收保證金。
+    <!-- TAB 2: Ship NFT Hangar -->
+    <section id="tab-hangar" class="tab">
+      <div class="card">
+        <h2>船艦 NFT 名冊（ShipRegistry — 透過 isShipLocked 即時校驗）</h2>
+        <div id="hangarList"></div>
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button class="act" id="btnSelfRepair">FleetRegistry.emergencySelfRepair</button>
+          <button class="act" id="btnTow">CombatRadar.activateTowBeacon (0 = Silentport)</button>
+        </div>
       </div>
     </section>
-  </div>
 
-  <section class="card" style="margin-top:16px;">
-    <h2>戰報與逐對結算明細</h2>
-    <div class="log-box" id="battleLog">等待雙方送出封裝承諾...</div>
-  </section>
+    <!-- TAB 3: Planet Operations -->
+    <section id="tab-planet" class="tab">
+      <div class="card">
+        <h2>星球運作（PlanetManager — 預付停泊 / 採礦 / 精煉 / 5 線升級 / 靜默港修船池）</h2>
+        <div class="row"><span>目標星球</span><span>Silentport (#0 Public) — 稅率鎖定 5%</span></div>
+        <div class="row"><span>靜默港每小時修船池</span><span>1,000 FUEL/hr（階梯權重 100/50/20，T1 終身 5,000 上限）</span></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <button class="act">prepaidDock</button>
+          <button class="act">undock</button>
+          <button class="act">evict (無許可驅逐)</button>
+          <button class="act">startMining / settleMining</button>
+          <button class="act">upgradeBuilding (BERTH/COMM/SHIPYARD/MINING/REFINING)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Market Exchange -->
+    <section id="tab-market" class="tab">
+      <div class="grid2">
+        <div class="card">
+          <h2>星區掛單簿（Sector Orders）</h2>
+          <div class="row"><span>#101 賣 500 矽鐵 → 買 120 FUEL（動態稅預覽 3.0%）</span><button class="act">fillSectorOrder</button></div>
+        </div>
+        <div class="card">
+          <h2>深空明文座標掛單（Deep-Space P2P）</h2>
+          <div class="banner">警告：建立深空掛單會將你的精確明文座標 (x, y, z) 永久公開於鏈上，並鎖定艦隊（STATUS_P2P_LOCKED）直到成交或取消。</div>
+          <button class="act danger" id="btnCreateP2P">建立深空 P2P 掛單（觸發明文座標暴露警告）</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: Radar & Passive Defense -->
+    <section id="tab-radar" class="tab">
+      <div class="card">
+        <h2>全星區共享雷達掃描與被動回證（CombatRadar + radar_evade.nr）</h2>
+        <div class="row">
+          <span>掃描範圍</span>
+          <select id="rangeMode">
+            <option value="0">1 星區（rangeMode=0：10 × 2^min(n-1,4)，上限 160 FUEL）</option>
+            <option value="1">7 星區（rangeMode=1：50 × 2^min(n-1,4)，上限 800 FUEL）</option>
+          </select>
+        </div>
+        <div class="row"><span>本次掃描預估費用（同星區 10 分鐘內第 <strong id="scanCount">1</strong> 次）</span><strong id="scanCost">10 FUEL</strong></div>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button class="act" id="btnScan">scanSector</button>
+          <button class="act" id="btnRespondPing">RadarDelegateDaemon → respondRadarPing (ZK &lt; 200ms)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: Combat Command Console -->
+    <section id="tab-combat" class="tab">
+      <div class="grid2">
+        <div class="card">
+          <h2>我方分批質押排陣（左→右出戰次序）</h2>
+          <div id="attOrder"></div>
+          <div class="row"><span>預估戰鬥保證金</span><strong id="depositPreview">800 FUEL</strong></div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+            <button class="act" id="btnCommitReveal">Write-Ahead 存盤 → commitFormation → revealFormation</button>
+            <button class="act" id="btnBatchSettle">settleCombatBatch (支援 Delegate 執行防彈窗風暴)</button>
+            <button class="act danger" id="btnTimeout">CombatEngine.resolveTimeout (統一超時入口)</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>對手公開編隊與確定性戰報預覽（FUEL 0% 掠奪）</h2>
+          <div id="defRoster"></div>
+          <pre id="combatPreviewLog"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: Vault & Delegate -->
+    <section id="tab-vault" class="tab">
+      <div class="card">
+        <h2>雙私密容災與代理權限揭露（2A + #5）</h2>
+        <div class="banner">權限揭露：依鏈上 CombatEngine._resolveCallerSide 實作，綁定 radarDelegate 後，本機加密金鑰可自動執行 respondRadarPing，同時具備**守方** commitFormation / revealFormation 權限（不具攻方或資產轉移權限）。</div>
+        <div class="row"><span>密碼 KDF 加密備份（座標 + 活躍戰鬥 Salt）</span><button class="act">匯出單一加密備份檔 (.json)</button></div>
+        <div class="row"><span>Deployer 目標公開地址（Base Sepolia）</span><code>0xe21BeC18bdD3451A2AeCA8F9585DC96CE9e5b44b</code></div>
+      </div>
+    </section>
+  </main>
 
   <script type="module">
-    import { SHIP_SPECS, isDisabled, calcDepositFuel, buildFormationCommit, simulateBattlePreview, LocalSaltStore } from "./combat-ui.mjs";
+    import { simulateBattlePreview, SHIP_SPECS, isDisabledShip } from "./combat-ui.mjs";
+    import { resolveIconHtml } from "./src/assets/assetManifest.mjs";
 
-    const store = new LocalSaltStore(window.localStorage);
+    let theme = "svg";
+    let paused = false;
+    let scanN = 1;
+
     const myShips = [
-      { shipId: 3, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
-      { shipId: 4, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
-      { shipId: 5, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
-      { shipId: 6, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
+      { shipId: 1, shipType: 101, maxDurability: 1000, durability: 1000, maxShield: 200, shield: 200, attack: 180 },
+      { shipId: 2, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
+      { shipId: 3, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
+      { shipId: 4, shipType: 0, maxDurability: 500, durability: 80, maxShield: 0, shield: 0, attack: 20 },
     ];
-    const enemyShips = [
-      { shipId: 7, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
-      { shipId: 8, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
-      { shipId: 2, shipType: 0, maxDurability: 500, durability: 500, maxShield: 100, shield: 100, attack: 20 },
+    const oppShips = [
+      { shipId: 6, shipType: 201, maxDurability: 1400, durability: 1400, maxShield: 500, shield: 500, attack: 120 },
+      { shipId: 7, shipType: 301, maxDurability: 1100, durability: 1100, maxShield: 300, shield: 300, attack: 150 },
+      { shipId: 5, shipType: 0, maxDurability: 500, durability: 500, maxShield: 100, shield: 100, attack: 20 },
     ];
 
-    function render() {
-      const myEl = document.getElementById("myFormation");
-      myEl.innerHTML = myShips.map((s, i) => {
-        const dis = isDisabled(s.durability, s.maxDurability);
-        return `<div class="ship-row ${dis ? "disabled" : ""}">
-          <div><strong>#${i + 1}</strong> [ID ${s.shipId}] ${SHIP_SPECS[s.shipType].cn} — 耐久 ${s.durability}/${s.maxDurability}｜盾 ${s.shield}/${s.maxShield} ${dis ? '<span class="tag-danger">[癱瘓·擋槍0傷]</span>' : ""}</div>
-          <div class="controls">
-            <button data-up="${i}">▲</button>
-            <button data-dn="${i}">▼</button>
-          </div>
-        </div>`;
+    document.querySelectorAll("#navBar button").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("#navBar button").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      };
+    });
+
+    function drawMap() {
+      const ctx = document.getElementById("starMap").getContext("2d");
+      ctx.clearRect(0, 0, 760, 360);
+      ctx.strokeStyle = "#162238";
+      for (let x = 0; x < 760; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 360); ctx.stroke(); }
+      for (let y = 0; y < 360; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(760, y); ctx.stroke(); }
+      ctx.fillStyle = "#38bdf8"; ctx.beginPath(); ctx.arc(380, 180, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#94a3b8"; ctx.fillText("Silentport (32768,32768,32768)", 392, 184);
+      ctx.fillStyle = "#34d399"; ctx.beginPath(); ctx.arc(460, 140, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText("Your Fleet", 470, 144);
+    }
+
+    function renderAll() {
+      document.getElementById("hangarList").innerHTML = myShips.map((s) => {
+        const dis = isDisabledShip(s.durability, s.maxDurability);
+        return `<div class="row"><span>${resolveIconHtml("ship_" + s.shipType, theme)} #${s.shipId} ${SHIP_SPECS[s.shipType].name} ${s.shipType === 0 ? '<span class="badge warn">SOULBOUND</span>' : ''} ${dis ? '<span class="badge danger">DISABLED 0 DMG MEATSHIELD</span>' : '<span class="badge ok">ACTIVE</span>'}</span><span>耐久 ${s.durability}/${s.maxDurability} | 護盾 ${s.shield}/${s.maxShield}</span></div>`;
       }).join("");
-      myEl.querySelectorAll("[data-up]").forEach((b) => b.onclick = () => {
-        const i = Number(b.dataset.up);
-        if (i > 0) { [myShips[i - 1], myShips[i]] = [myShips[i], myShips[i - 1]]; render(); }
-      });
-      myEl.querySelectorAll("[data-dn]").forEach((b) => b.onclick = () => {
-        const i = Number(b.dataset.dn);
-        if (i < myShips.length - 1) { [myShips[i + 1], myShips[i]] = [myShips[i], myShips[i + 1]]; render(); }
-      });
-      const dep = calcDepositFuel(myShips) / 10n ** 18n;
-      document.getElementById("depositInfo").textContent = `本次質押保證金預估：${dep.toString()} FUEL（勝方全退，平手／負／棄揭露全歸守方）`;
-
-      document.getElementById("enemyRoster").innerHTML = enemyShips.map((s) =>
-        `<div class="ship-row"><div>[ID ${s.shipId}] ${SHIP_SPECS[s.shipType].cn} — 耐久 ${s.durability}/${s.maxDurability}｜盾 ${s.shield}/${s.maxShield}</div></div>`
-      ).join("");
+      document.getElementById("attOrder").innerHTML = myShips.map((s, i) => `<div class="row"><span>#${i + 1} ${resolveIconHtml("ship_" + s.shipType, theme)} Ship #${s.shipId}</span><span>${isDisabledShip(s.durability, s.maxDurability) ? '0 DMG 肉盾' : 'ATK ' + s.attack}</span></div>`).join("");
+      document.getElementById("defRoster").innerHTML = oppShips.map((s) => `<div class="row"><span>${resolveIconHtml("ship_" + s.shipType, theme)} Ship #${s.shipId}</span><span>耐久 ${s.durability}/${s.maxDurability}</span></div>`).join("");
+      const sim = simulateBattlePreview(myShips, oppShips);
+      document.getElementById("depositPreview").textContent = `${sim.depositFuel} FUEL`;
+      document.getElementById("combatPreviewLog").textContent = JSON.stringify({
+        attackerWon: sim.attackerWon,
+        lootBps: `${sim.lootBps} (${(sim.lootBps / 100).toFixed(2)}%)`,
+        fuelLooted: "0% (EXCLUDED)",
+        pairs: sim.pairLogs.length,
+        tailFocusFire: sim.tailLogs,
+      }, null, 2);
+      drawMap();
     }
 
-    function log(html) {
-      const box = document.getElementById("battleLog");
-      box.innerHTML += `<div>${html}</div>`;
-      box.scrollTop = box.scrollHeight;
-    }
-
-    document.getElementById("btnCommit").onclick = () => {
-      const rnd = new Uint8Array(32);
-      crypto.getRandomValues(rnd);
-      const saltHex = "0x" + [...rnd].map((x) => x.toString(16).padStart(2, "0")).join("");
-      const bundle = buildFormationCommit(myShips.map((s) => s.shipId), saltHex);
-      store.save(31337, "0x0000000000000000000000000000000000000000", 1, "0xattacker", bundle);
-      document.getElementById("phaseBadge").textContent = "PHASE: REVEAL";
-      log(`<span class="tag-ok">[COMMIT]</span> 鏈上提交 sortedShipIds=[${bundle.sortedShipIds.join(",")}]，Salt 已安全存入本機 (${saltHex.slice(0, 14)}...)`);
+    document.getElementById("assetTheme").onchange = (e) => { theme = e.target.value; renderAll(); };
+    document.getElementById("zSlice").oninput = (e) => { document.getElementById("zVal").textContent = `Z = ${e.target.value}`; drawMap(); };
+    document.getElementById("togglePauseBtn").onclick = () => {
+      paused = !paused;
+      const b = document.getElementById("clockBadge");
+      b.textContent = paused ? "gameTime: PAUSED (FROZEN)" : "gameTime: LIVE";
+      b.className = paused ? "badge warn" : "badge";
+      document.getElementById("btnInitMove").disabled = paused;
+      document.getElementById("btnSelfFinalize").disabled = false;
     };
-
-    document.getElementById("btnReveal").onclick = () => {
-      const saved = store.load(31337, "0x0000000000000000000000000000000000000000", 1, "0xattacker");
-      if (!saved) return log(`<span class="tag-danger">[ERROR]</span> 找不到本機 Salt，請先 Commit。`);
-      document.getElementById("phaseBadge").textContent = "PHASE: SETTLE";
-      log(`<span class="tag-ok">[REVEAL]</span> 送出 permIndices=[${saved.permIndices.join(",")}] 與本機 Salt，雙方揭露完成。`);
+    document.getElementById("btnCreateP2P").onclick = () => {
+      document.getElementById("p2pLeakBanner").style.display = "block";
     };
-
-    document.getElementById("btnSettle").onclick = () => {
-      const res = simulateBattlePreview(myShips, enemyShips);
-      document.getElementById("phaseBadge").textContent = "PHASE: DONE";
-      for (const p of res.pairs) {
-        log(`[PAIR #${p.index}] 攻 Ship#${p.attShipId}${p.attCounter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 造成 ${p.attRawDmg} 傷 vs 守 Ship#${p.defShipId}${p.defCounter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 造成 ${p.defRawDmg} 傷 → 攻剩耐久 ${p.attAfter.durability}/盾 ${p.attAfter.shield}｜守剩耐久 ${p.defAfter.durability}/盾 ${p.defAfter.shield}`);
-      }
-      for (const t of res.tailHits) {
-        log(`[TAIL FOCUS #${t.extraIndex}] ${t.side} Ship#${t.strikerId}${t.counter ? ' <span class="tag-counter">(1.4x相剋)</span>' : ""} 集火尾船 Ship#${t.tailId} 造成 ${t.rawDmg} 傷 → 尾船剩耐久 ${t.tailAfter.durability}/盾 ${t.tailAfter.shield}`);
-      }
-      if (res.tailStopped) log(`<span class="tag-counter">[TAIL-STOP]</span> 尾船耐久歸零，後續集火立即中止（不往前波及）。`);
-      log(`<span class="${res.attackerWon ? "tag-ok" : "tag-danger"}">[SETTLED]</span> ${res.attackerWon ? `攻方勝利！退還保證金並即時掠奪非 FUEL 貨艙 ${(res.lootBps / 100).toFixed(2)}%（FUEL 0%）` : "守方勝利！全額獲得保證金，掠奪 0%"}`);
+    const updateScanCost = () => {
+      const base = document.getElementById("rangeMode").value === "1" ? 50 : 10;
+      const mult = Math.min(16, 2 ** Math.min(scanN - 1, 4));
+      document.getElementById("scanCount").textContent = String(scanN);
+      document.getElementById("scanCost").textContent = `${base * mult} FUEL`;
     };
+    document.getElementById("rangeMode").onchange = updateScanCost;
+    document.getElementById("btnScan").onclick = () => { scanN++; updateScanCost(); };
 
-    render();
+    renderAll();
   </script>
 </body>
 </html>

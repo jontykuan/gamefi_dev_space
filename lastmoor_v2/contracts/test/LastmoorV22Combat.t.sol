@@ -8,6 +8,7 @@ import {ShipRegistry} from "../src/ShipRegistry.sol";
 import {FleetRegistry} from "../src/FleetRegistry.sol";
 import {NavigationEngine} from "../src/NavigationEngine.sol";
 import {PlanetManager} from "../src/PlanetManager.sol";
+import {FuelEconomy} from "../src/FuelEconomy.sol";
 import {CombatRadar} from "../src/CombatRadar.sol";
 import {CombatEngine} from "../src/CombatEngine.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
@@ -25,6 +26,7 @@ contract LastmoorV22CombatTest is Test {
     FleetRegistry fleets;
     NavigationEngine nav;
     PlanetManager planets;
+    FuelEconomy fuelEconomy;
     CombatRadar radar;
     CombatEngine combat;
     MockAlwaysTrueVerifier verifier;
@@ -51,6 +53,7 @@ contract LastmoorV22CombatTest is Test {
         fleets = new FleetRegistry(address(world));
         nav = new NavigationEngine(address(world));
         planets = new PlanetManager(address(world));
+        fuelEconomy = new FuelEconomy(address(world));
         radar = new CombatRadar(address(world));
         combat = new CombatEngine(address(world));
         verifier = new MockAlwaysTrueVerifier();
@@ -61,6 +64,7 @@ contract LastmoorV22CombatTest is Test {
         world.setModule(LastmoorKeys.FLEET_REGISTRY, address(fleets));
         world.setModule(LastmoorKeys.NAVIGATION_ENGINE, address(nav));
         world.setModule(LastmoorKeys.PLANET_MANAGER, address(planets));
+        world.setModule(LastmoorKeys.FUEL_ECONOMY, address(fuelEconomy));
         world.setModule(LastmoorKeys.COMBAT_RADAR, address(radar));
         world.setModule(LastmoorKeys.COMBAT_ENGINE, address(combat));
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(verifier));
@@ -573,5 +577,101 @@ contract LastmoorV22CombatTest is Test {
         assertFalse(ships.isShipLocked(attIds[0]));
         assertFalse(ships.isShipLocked(attIds[34]));
         assertFalse(ships.isShipLocked(defIds[24]));
+    }
+
+    // ─── Test 9: Direct Target Challenge + Pre-Lock Escape Window vs Post-Lock Irreversible Capture ───
+    function test_DirectChallengeTarget_PreLockEscapeAndPostLockCapture() public {
+        // Discover a planet at Bob's deep-space coord so Bob can attempt docking to escape
+        vm.prank(address(nav));
+        uint256 pid = planets.discoverPlanet(bob, keccak256("bob_deep"), S_DEEP);
+
+        // Alice initiates direct targeted challenge against Bob's address + coordinate
+        vm.prank(alice);
+        uint256 cid1 = radar.challengeTarget(aliceFleet, bob, [uint32(100), uint32(100), uint32(100)]);
+        assertGt(cid1, 0);
+
+        // During PRE_LOCK_WINDOW (< 2 min), spatial lock is NOT active yet -> Bob can dock to escape!
+        assertFalse(radar.hasActiveSpatialLock(bobFleet));
+        vm.prank(bob);
+        planets.dock(bobFleet, pid, 1);
+
+        // Escape invalidates the challenge & clears CombatEngine
+        radar.escapeChallenge(cid1);
+        assertFalse(combat.isChallengeActive(cid1));
+        assertEq(radar.activeChallengeForTarget(bobFleet), 0);
+
+        // Bob undocks back to deep space; after cooldown Alice challenges again
+        vm.prank(bob);
+        planets.undock(bobFleet);
+        vm.warp(block.timestamp + 6 minutes);
+        vm.prank(alice);
+        uint256 cid2 = radar.challengeTarget(aliceFleet, bob, [uint32(100), uint32(100), uint32(100)]);
+
+        // Bob fails to leave before PRE_LOCK_WINDOW ends -> caught in spatial lock!
+        vm.warp(block.timestamp + 2 minutes);
+        assertTrue(radar.hasActiveSpatialLock(bobFleet));
+
+        // Docking is now blocked (cannot escape after lockAt)
+        vm.prank(bob);
+        vm.expectRevert(PlanetManager.FleetSpatiallyLocked.selector);
+        planets.dock(bobFleet, pid, 1);
+
+        // escapeChallenge reverts because Bob did not escape
+        vm.expectRevert(CombatRadar.TargetDidNotEscape.selector);
+        radar.escapeChallenge(cid2);
+    }
+
+    // ─── Test 10: Shipyard Location Mint Gate + Emergency/Shipyard Repair + Disabled Tow Beacon ───
+    function test_ShipyardMintGate_RepairFlows_AndShipDisabledTowBeacon() public {
+        vm.startPrank(address(nav));
+        vault.mintResource(bob, LastmoorKeys.ID_HEX_STEEL, 5_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_SILICON_IRON, 5_000e18);
+        vault.mintResource(bob, LastmoorKeys.ID_TOW_BEACON, 2);
+        uint256 pid = planets.discoverPlanet(bob, keccak256("bob_deep"), S_DEEP);
+        vm.stopPrank();
+
+        // Planet has no shipyard yet -> buildShipAtShipyard reverts
+        vm.prank(bob);
+        vm.expectRevert(ShipRegistry.FleetNotAtShipyard.selector);
+        ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
+
+        // Prerequisite #1: FuelExtractor Lv 1 before upgrading shipyard
+        vm.prank(bob);
+        fuelEconomy.upgradeFuelExtractor(pid);
+        vm.prank(bob);
+        planets.upgradeBuilding(pid, LastmoorKeys.LINE_SHIPYARD);
+
+        // Alice is NOT at pid's coordHash -> cannot build at Bob's planet
+        vm.prank(alice);
+        vm.expectRevert(ShipRegistry.FleetNotAtShipyard.selector);
+        ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
+
+        // Bob IS at pid's coordHash -> mints Assault ship successfully
+        vm.prank(bob);
+        uint256 newShip = ships.buildShipAtShipyard(pid, LastmoorKeys.SHIP_ASSAULT);
+        assertEq(ships.ownerOf(newShip), bob);
+        assertEq(ships.getShip(newShip).shipType, LastmoorKeys.SHIP_ASSAULT);
+
+        // Damage newShip to 10% (100/1000, shield 0) -> DISABLED
+        vm.prank(address(combat));
+        ships.applyShipCombatResult(newShip, 100, 0);
+        assertTrue(ships.hasDisabledActiveShip(bob));
+
+        // Tow Beacon works when ship is disabled (even if legacy fleet.status == ACTIVE)
+        vm.prank(bob);
+        radar.activateTowBeacon(bobFleet, 0);
+
+        // Emergency deep-space repair lifts durability to 21% (210/1000), clears disabled lock, shield stays 0
+        vm.prank(bob);
+        ships.emergencyRepairShip(newShip);
+        assertEq(ships.getShip(newShip).durability, 210);
+        assertEq(ships.getShip(newShip).shield, 0);
+        assertFalse(ships.hasDisabledActiveShip(bob));
+
+        // Shipyard repair restores full durability (1000) AND full shield (200)
+        vm.prank(bob);
+        ships.shipyardRepairShip(newShip, pid);
+        assertEq(ships.getShip(newShip).durability, 1000);
+        assertEq(ships.getShip(newShip).shield, 200);
     }
 }

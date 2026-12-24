@@ -1,190 +1,204 @@
-// Lastmoor v2.2 Combat UI Core Module (Browser + Node ESM)
-// Mirrors CombatEngine.sol & ShipRegistry.sol rules deterministically.
+/**
+ * Lastmoor v2.2 — Combat Formation Commit-Reveal & Deterministic Battle Simulator
+ * Hardened per Goldfish M1: BigInt-exact math + empty/zero durability guards matching CombatEngine.sol.
+ */
 
-export const SHIP_SPECS = Object.freeze({
-  0: { id: 0, name: "Pioneer", cn: "開拓者", maxDur: 500, maxShd: 100, atk: 20, cap: 400, depositFuel: 50n * 10n ** 18n, soulbound: true },
-  101: { id: 101, name: "Assault", cn: "101 突擊艦", maxDur: 1000, maxShd: 200, atk: 180, cap: 600, depositFuel: 200n * 10n ** 18n, soulbound: false },
-  201: { id: 201, name: "Shield", cn: "201 護盾艦", maxDur: 1400, maxShd: 500, atk: 120, cap: 1600, depositFuel: 200n * 10n ** 18n, soulbound: false },
-  301: { id: 301, name: "Disruptor", cn: "301 干擾艦", maxDur: 1100, maxShd: 300, atk: 150, cap: 800, depositFuel: 200n * 10n ** 18n, soulbound: false },
-});
+export const SHIP_SPECS = {
+  0: { name: "Pioneer (開拓者)", maxDur: 500n, maxShd: 100n, atk: 20n, cargo: 400n, depositFuel: 50n, soulbound: true },
+  101: { name: "101 Assault (突擊)", maxDur: 1000n, maxShd: 200n, atk: 180n, cargo: 600n, depositFuel: 200n, soulbound: false },
+  201: { name: "201 Shield (護盾)", maxDur: 1400n, maxShd: 500n, atk: 120n, cargo: 1600n, depositFuel: 200n, soulbound: false },
+  301: { name: "301 Disruptor (干擾)", maxDur: 1100n, maxShd: 300n, atk: 150n, cargo: 800n, depositFuel: 200n, soulbound: false },
+};
 
-export const COUNTER_BPS = 14000;
-export const MAX_LOOT_BPS = 5000;
+export const COUNTER_BPS = 14000n;
+export const MAX_LOOT_BPS = 5000n;
 
-export function isDisabled(dur, maxDur) {
-  return maxDur > 0 && dur * 100 <= maxDur * 20;
-}
-
-/** Counter triangle: 101 > 201 > 301 > 101 (1.4x); all warships > 0 Pioneer (1.4x). */
-export function isCounter(atkType, defType) {
+export function isCounter(attType, defType) {
+  const a = Number(attType);
+  const d = Number(defType);
   return (
-    (atkType === 101 && defType === 201) ||
-    (atkType === 201 && defType === 301) ||
-    (atkType === 301 && defType === 101) ||
-    (atkType !== 0 && defType === 0)
+    (a === 101 && d === 201) ||
+    (a === 201 && d === 301) ||
+    (a === 301 && d === 101) ||
+    (a !== 0 && d === 0)
   );
 }
 
-export function effectiveAtk(atkType, defType, baseAtk) {
-  return isCounter(atkType, defType) ? Math.floor((baseAtk * COUNTER_BPS) / 10000) : baseAtk;
+export function isDisabledShip(durability, maxDurability) {
+  return BigInt(durability) * 100n <= BigInt(maxDurability) * 20n;
 }
 
-/** Raw-damage 2:1 shield pool: 1 shield absorbs 2 raw damage (floor); excess hits durability. */
-export function applyDamage(dur, shd, rawDmg) {
-  if (rawDmg === 0) return { dur, shd };
-  const maxAbsorb = shd * 2;
-  if (rawDmg <= maxAbsorb) {
-    return { dur, shd: shd - Math.floor(rawDmg / 2) };
+export function computeRawAttack(attType, baseAtk, defType, attDur, attMaxDur) {
+  if (isDisabledShip(attDur, attMaxDur)) return 0n;
+  const atk = BigInt(baseAtk);
+  return isCounter(attType, defType) ? (atk * COUNTER_BPS) / 10000n : atk;
+}
+
+export function applyRawDamage(durability, shield, rawDmg) {
+  const dur = BigInt(durability);
+  const shd = BigInt(shield);
+  const dmg = BigInt(rawDmg);
+  if (dmg === 0n || dur === 0n) {
+    return { newDur: dur, newShd: shd, shieldUsed: 0n, durDmg: 0n };
   }
-  const overflow = rawDmg - maxAbsorb;
-  return { dur: overflow >= dur ? 0 : dur - overflow, shd: 0 };
+  const maxAbsorb = shd * 2n;
+  if (dmg <= maxAbsorb) {
+    const used = dmg / 2n; // Floor division matching Solidity
+    return { newDur: dur, newShd: shd - used, shieldUsed: used, durDmg: 0n };
+  }
+  const overflow = dmg - maxAbsorb;
+  const newDur = overflow >= dur ? 0n : dur - overflow;
+  return { newDur, newShd: 0n, shieldUsed: shd, durDmg: dur - newDur };
 }
 
-export function calcDepositFuel(shipList) {
-  return shipList.reduce((acc, s) => acc + (SHIP_SPECS[s.shipType]?.depositFuel ?? 0n), 0n);
+export function computeDepositFuel(ships) {
+  return ships.reduce((acc, s) => acc + (SHIP_SPECS[Number(s.shipType)]?.depositFuel ?? 200n), 0n);
 }
 
-/**
- * Given a player's chosen orderedShipIds (battle order), returns:
- * - sortedShipIds: strictly ascending BigInt/Number array for on-chain staking (hides order)
- * - permIndices: uint16[] such that sortedShipIds[permIndices[i]] === orderedShipIds[i]
- */
 export function buildFormationCommit(orderedShipIds, saltHex) {
   if (!Array.isArray(orderedShipIds) || orderedShipIds.length === 0) {
     throw new Error("EMPTY_FORMATION");
   }
-  const nums = orderedShipIds.map((id) => BigInt(id));
-  const seen = new Set(nums.map((x) => x.toString()));
-  if (seen.size !== nums.length) {
-    throw new Error("DUPLICATE_SHIP_ID");
-  }
+  const nums = orderedShipIds.map((x) => BigInt(x));
   const sorted = [...nums].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const idxMap = new Map(sorted.map((id, idx) => [id.toString(), idx]));
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === sorted[i - 1]) throw new Error("DUPLICATE_SHIP_ID");
+  }
+  const idxMap = new Map(sorted.map((id, i) => [id.toString(), i]));
   const permIndices = nums.map((id) => idxMap.get(id.toString()));
   return {
-    orderedShipIds: nums,
-    sortedShipIds: sorted,
+    sortedShipIds: sorted.map((x) => x.toString()),
+    orderedShipIds: nums.map((x) => x.toString()),
     permIndices,
     saltHex,
   };
 }
 
-/**
- * Exact deterministic client-side mirror of CombatEngine.sol settlement.
- * Returns step-by-step pairwise log, tail focus-fire log, final ship states, winner & lootBps.
- */
 export function simulateBattlePreview(attInput, defInput) {
-  const att = attInput.map((s) => ({ ...s }));
-  const def = defInput.map((s) => ({ ...s }));
+  if (!Array.isArray(attInput) || attInput.length === 0 || !Array.isArray(defInput) || defInput.length === 0) {
+    throw new Error("EMPTY_BATTLE_SIDE");
+  }
+  const att = attInput.map((s) => ({
+    ...s,
+    durability: BigInt(s.durability),
+    maxDurability: BigInt(s.maxDurability),
+    shield: BigInt(s.shield),
+    attack: BigInt(s.attack),
+  }));
+  const def = defInput.map((s) => ({
+    ...s,
+    durability: BigInt(s.durability),
+    maxDurability: BigInt(s.maxDurability),
+    shield: BigInt(s.shield),
+    attack: BigInt(s.attack),
+  }));
+
+  const attMax = att.reduce((a, s) => a + s.maxDurability, 0n);
+  const defMax = def.reduce((a, s) => a + s.maxDurability, 0n);
+  if (attMax === 0n || defMax === 0n) throw new Error("ZERO_MAX_DURABILITY");
+
   const pairCount = Math.min(att.length, def.length);
-  const pairs = [];
+  const pairLogs = [];
+  const tailLogs = [];
 
   for (let i = 0; i < pairCount; i++) {
-    const a = att[i];
-    const d = def[i];
-    const aRaw = isDisabled(a.durability, a.maxDurability) ? 0 : effectiveAtk(a.shipType, d.shipType, a.attack);
-    const dRaw = isDisabled(d.durability, d.maxDurability) ? 0 : effectiveAtk(d.shipType, a.shipType, d.attack);
-    const aAfter = applyDamage(a.durability, a.shield, dRaw);
-    const dAfter = applyDamage(d.durability, d.shield, aRaw);
-    a.durability = aAfter.dur;
-    a.shield = aAfter.shd;
-    d.durability = dAfter.dur;
-    d.shield = dAfter.shd;
-    pairs.push({
-      index: i,
-      attShipId: a.shipId,
-      defShipId: d.shipId,
-      attCounter: isCounter(a.shipType, d.shipType),
-      defCounter: isCounter(d.shipType, a.shipType),
-      attRawDmg: aRaw,
-      defRawDmg: dRaw,
-      attAfter: { durability: a.durability, shield: a.shield },
-      defAfter: { durability: d.durability, shield: d.shield },
+    const sa = att[i];
+    const sd = def[i];
+    const dmgA = computeRawAttack(sa.shipType, sa.attack, sd.shipType, sa.durability, sa.maxDurability);
+    const dmgD = computeRawAttack(sd.shipType, sd.attack, sa.shipType, sd.durability, sd.maxDurability);
+
+    const resD = applyRawDamage(sd.durability, sd.shield, dmgA);
+    const resA = applyRawDamage(sa.durability, sa.shield, dmgD);
+
+    sa.durability = resA.newDur;
+    sa.shield = resA.newShd;
+    sd.durability = resD.newDur;
+    sd.shield = resD.newShd;
+
+    pairLogs.push({
+      pairIndex: i,
+      attShipId: sa.shipId,
+      defShipId: sd.shipId,
+      attCounter: isCounter(sa.shipType, sd.shipType),
+      defCounter: isCounter(sd.shipType, sa.shipType),
+      dmgA: Number(dmgA),
+      dmgD: Number(dmgD),
+      attAfter: { dur: Number(sa.durability), shd: Number(sa.shield) },
+      defAfter: { dur: Number(sd.durability), shd: Number(sd.shield) },
     });
   }
 
-  const tailHits = [];
-  let tailStopped = false;
-  if (att.length !== def.length) {
-    const attLarger = att.length > def.length;
-    const larger = attLarger ? att : def;
-    const smaller = attLarger ? def : att;
-    const tail = smaller[pairCount - 1];
+  const attLarger = att.length > def.length;
+  const larger = attLarger ? att : def;
+  const smaller = attLarger ? def : att;
+  const tail = smaller[pairCount - 1];
 
-    for (let e = 0; e < larger.length - pairCount; e++) {
-      if (tail.durability === 0) {
-        tailStopped = true;
-        break;
-      }
-      const striker = larger[pairCount + e];
-      const raw = isDisabled(striker.durability, striker.maxDurability)
-        ? 0
-        : effectiveAtk(striker.shipType, tail.shipType, striker.attack);
-      const after = applyDamage(tail.durability, tail.shield, raw);
-      tail.durability = after.dur;
-      tail.shield = after.shd;
-      tailHits.push({
-        extraIndex: e,
-        side: attLarger ? "attacker" : "defender",
-        strikerId: striker.shipId,
-        tailId: tail.shipId,
-        counter: isCounter(striker.shipType, tail.shipType),
-        rawDmg: raw,
-        tailAfter: { durability: tail.durability, shield: tail.shield },
-      });
+  for (let i = pairCount; i < larger.length; i++) {
+    if (tail.durability === 0n) {
+      tailLogs.push({ strikerId: larger[i].shipId, tailId: tail.shipId, skipped: true, reason: "TAIL_STOP_AT_ZERO" });
+      break;
     }
+    const st = larger[i];
+    const dmg = computeRawAttack(st.shipType, st.attack, tail.shipType, st.durability, st.maxDurability);
+    const res = applyRawDamage(tail.durability, tail.shield, dmg);
+    tail.durability = res.newDur;
+    tail.shield = res.newShd;
+    tailLogs.push({
+      strikerId: st.shipId,
+      tailId: tail.shipId,
+      side: attLarger ? "ATTACKER" : "DEFENDER",
+      counter: isCounter(st.shipType, tail.shipType),
+      dmg: Number(dmg),
+      tailAfter: { dur: Number(tail.durability), shd: Number(tail.shield) },
+    });
   }
 
-  const attMax = BigInt(att.reduce((acc, s) => acc + s.maxDurability, 0));
-  const defMax = BigInt(def.reduce((acc, s) => acc + s.maxDurability, 0));
-  const attRem = BigInt(att.reduce((acc, s) => acc + s.durability, 0));
-  const defRem = BigInt(def.reduce((acc, s) => acc + s.durability, 0));
-
+  const attRem = att.reduce((a, s) => a + s.durability, 0n);
+  const defRem = def.reduce((a, s) => a + s.durability, 0n);
   const attackerWon = attRem * defMax > defRem * attMax;
   let lootBps = 0;
   if (attackerWon) {
-    const attRatio = Number((attRem * 10000n) / attMax);
-    const defRatio = Number((defRem * 10000n) / defMax);
-    const diff = Math.max(0, attRatio - defRatio);
-    lootBps = Math.min(MAX_LOOT_BPS, diff);
+    const attRatioBps = (attRem * 10000n) / attMax;
+    const defRatioBps = (defRem * 10000n) / defMax;
+    const diff = attRatioBps > defRatioBps ? attRatioBps - defRatioBps : 0n;
+    lootBps = Number(diff > MAX_LOOT_BPS ? MAX_LOOT_BPS : diff);
   }
 
   return {
-    pairs,
-    tailHits,
-    tailStopped,
-    attFinal: att,
-    defFinal: def,
-    attMax,
-    defMax,
-    attRem,
-    defRem,
+    pairLogs,
+    tailLogs,
+    attRem: Number(attRem),
+    attMax: Number(attMax),
+    defRem: Number(defRem),
+    defMax: Number(defMax),
     attackerWon,
     lootBps,
+    depositFuel: Number(computeDepositFuel(att)),
   };
 }
 
 export class LocalSaltStore {
   constructor(storage = null) {
-    this._mem = new Map();
-    this._storage = storage;
+    this.storage = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    this.mem = new Map();
   }
-  _key(chainId, engineAddr, challengeId, sideOwner) {
-    return `lastmoor:v2.2:salt:${chainId}:${engineAddr.toLowerCase()}:${challengeId}:${sideOwner.toLowerCase()}`;
+  _key(chainId, combatEngine, challengeId, sideOwner) {
+    return `lastmoor:v2_2:salt:${chainId}:${combatEngine.toLowerCase()}:${challengeId}:${sideOwner.toLowerCase()}`;
   }
-  save(chainId, engineAddr, challengeId, sideOwner, bundle) {
-    const k = this._key(chainId, engineAddr, challengeId, sideOwner);
-    const serialized = JSON.stringify({
-      ...bundle,
-      orderedShipIds: bundle.orderedShipIds.map(String),
-      sortedShipIds: bundle.sortedShipIds.map(String),
-    });
-    this._mem.set(k, serialized);
-    if (this._storage) this._storage.setItem(k, serialized);
+  save(chainId, combatEngine, challengeId, sideOwner, bundle) {
+    const k = this._key(chainId, combatEngine, challengeId, sideOwner);
+    const val = JSON.stringify({ ...bundle, savedAt: Date.now() });
+    this.mem.set(k, val);
+    if (this.storage) this.storage.setItem(k, val);
   }
-  load(chainId, engineAddr, challengeId, sideOwner) {
-    const k = this._key(chainId, engineAddr, challengeId, sideOwner);
-    const raw = this._mem.get(k) ?? (this._storage ? this._storage.getItem(k) : null);
-    return raw ? JSON.parse(raw) : null;
+  load(chainId, combatEngine, challengeId, sideOwner) {
+    const k = this._key(chainId, combatEngine, challengeId, sideOwner);
+    const raw = this.mem.get(k) || (this.storage ? this.storage.getItem(k) : null);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
   }
 }

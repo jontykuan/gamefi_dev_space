@@ -59,3 +59,21 @@ All 7 core contracts strictly `< 16,384 B` runtime bytecode:
 - **Solidity (`forge 1.11.0`, Solc `0.8.39`, `evm_version = "osaka"`, `optimizer_runs = 200`, `via_ir = false`)**: All 10 core contracts strictly `< 16,384 B` runtime bytecode (`WorldCore` 1,708 B, `DrandQuicknetBeacon` 5,665 B, `ResourceVault` 9,036 B, `ShipRegistry` 9,953 B, `MarketExchange` 10,421 B, `NavigationEngine` 15,287 B, `CombatRadar` 15,322 B, `FleetRegistry` 15,722 B, `CombatEngine` 15,940 B, `PlanetManager` 16,219 B).
 - **Foundry (`forge test --summary`)**: **24 / 24 passed** (`LastmoorV22CombatTest` 10/10, `LastmoorV2AdversarialTest` 8/8, `LastmoorV2Phase1Test` 6/6; 0 failed, 0 skipped).
 - **Dual-Account Live Anvil E2E & Client Boundary (`node client_tauri/tests/combat-e2e.test.mjs`)**: **PASS** (full live `DeployLastmoorV2.s.sol` broadcast -> `scanSector` -> Alice & Bob `commitFormation` -> `revealFormation` -> 6 permissionless `settleCombatBatch` txs -> exact `lootBps=874` / 8.74% match, 100% deposit refund, 0% FUEL looted, O(1) unlock + 3/3 `boundary.test.mjs` suites passed).
+
+---
+
+## 5. Lastmoor v2.2 Frontend & Integration Engineering (F00–F08, 2026-12-24)
+- **Specs & Goldfish Audit**: `docs/lastmoor_v2_2_frontend_prd.md` (v1.1), `docs/WORK_ORDERS_FRONTEND_V2_2.md` (F00–F08), `docs/ADR-003-v2-2-frontend-goldfish.md` (11 BLOCKERs closed), `docs/BASE_SEPOLIA_BETA_CHECKLIST.md`.
+- **Implemented Modules**: `DeployLastmoorV2.s.sol` (real drand pubkey guard for non-local chains), `scripts/export-manifest.mjs`, `scripts/import-aetherai-assets.mjs`, `scripts/deploy-base-sepolia.sh` (pinned to deployer `0xe21BeC18bdD3451A2AeCA8F9585DC96CE9e5b44b`), hardened Tauri v2 Rust core (`src-tauri/src/lib.rs`, `Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`), `startup-verify.mjs` (12/12 modules + pause clock), `backup-gate.mjs` (scrypt KDF, Tow `salt=0` reset, crash-safe `pendingMove`, write-ahead combat salts), `event-sync.mjs` (10 contracts + adaptive chunking + reorg rollback), `game-clock.mjs`, `wallet-client.mjs`, `assetManifest.mjs`, and 7-Module 2.5D Command Console (`client_tauri/web/index.html`).
+- **Verified**: `frontend-integration.test.mjs` PASS + `combat-e2e.test.mjs` PASS + `boundary.test.mjs` 3/3 PASS + `forge test` 24/24 PASS + `nargo test` 14/14 PASS. (Note: `cargo`/`rustc` not installed in cloud VM; Rust Tauri build to be run on local operator PC).
+
+
+## 2026-12-24 (v2.2.1 — MUSE 測試回饋與 K 10:47 澄清修補)
+- **指定目標發起戰鬥 (`CombatRadar.challengeTarget`)**：支援直接對 `(targetAddr, targetCoord)` 發起挑戰（同星區或相鄰星區、沿用掃描冷卻與星區燃料遞增、防疊加）。
+- **空間鎖「鎖定前逃逸窗口」 (`CombatRadar.PRE_LOCK_WINDOW = 2 minutes`)**：挑戰建立後進入 2 分鐘 `gameTime` 逃逸窗，期間 `hasActiveSpatialLock` 為 `false`，守方離開座標或停泊後可無許可呼叫 `escapeChallenge(cid)` 使挑戰失效並退還保證金；窗口結束未離場即鎖進戰鬥狀態，後續移動/停泊遭阻斷。
+- **船廠鑄船座標與設施門禁 (`ShipRegistry.buildShipAtShipyard` + `PlanetManager.isFleetAtShipyard`)**：僅允許於艦隊所在座標（或已停泊）且 `LINE_SHIPYARD >= 1` 的星球鑄造戰艦（消耗 `500 HEX_STEEL`）。
+- **癱瘓船（≤20% 耐久）修復路徑與拖船信標相容**：
+  - `ShipRegistry.emergencyRepairShip(shipId)`：深空高耗應急修復（燒 `200 FUEL + 100 SILICON_IRON`），將癱瘓船拉回 21% 耐久、解除艦隊移動鎖（不自動回盾）。
+  - `ShipRegistry.shipyardRepairShip(shipId, planetId)`：於艦隊所在船廠星球全額恢復耐久與護盾。
+  - `CombatRadar.activateTowBeacon`：同步支援 `ShipRegistry.hasDisabledActiveShip` 癱瘓艦隊觸發一次性高耗傳送回家。
+- **驗證結果**：10 支核心合約於 `via_ir = false` 皆嚴格 `< 16,384 B`（`PlanetManager 16,229 B`、`CombatRadar 14,561 B`、`ShipRegistry 12,941 B`）；Foundry `26/26 PASS`、`frontend-integration.test.mjs` PASS、`combat-e2e.test.mjs` PASS。

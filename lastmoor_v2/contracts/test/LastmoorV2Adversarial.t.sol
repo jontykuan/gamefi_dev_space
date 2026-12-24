@@ -7,6 +7,7 @@ import {ResourceVault} from "../src/ResourceVault.sol";
 import {FleetRegistry} from "../src/FleetRegistry.sol";
 import {NavigationEngine} from "../src/NavigationEngine.sol";
 import {PlanetManager} from "../src/PlanetManager.sol";
+import {FuelEconomy} from "../src/FuelEconomy.sol";
 import {CombatRadar} from "../src/CombatRadar.sol";
 import {MarketExchange} from "../src/MarketExchange.sol";
 import {SpawnVerifier} from "../src/verifier/SpawnVerifier.sol";
@@ -22,14 +23,15 @@ contract MockAlwaysTrueVerifier is IVerifier {
 }
 
 /// @title LastmoorV2AdversarialTest
-/// @notice Regression & adversarial security test suite covering all 6 Phase 1 audit findings,
-///         EGM Goldfish spec amendments, and Option A anti-Sybil invariants.
+/// @notice Regression & adversarial security test suite covering all Phase 1 audit findings,
+///         EGM Goldfish spec amendments, Option A anti-Sybil invariants, and v2.3 rules.
 contract LastmoorV2AdversarialTest is Test {
     WorldCore world;
     ResourceVault vault;
     FleetRegistry fleets;
     NavigationEngine nav;
     PlanetManager planets;
+    FuelEconomy fuelEconomy;
     CombatRadar radar;
     MarketExchange market;
 
@@ -66,6 +68,7 @@ contract LastmoorV2AdversarialTest is Test {
         fleets = new FleetRegistry(address(world));
         nav = new NavigationEngine(address(world));
         planets = new PlanetManager(address(world));
+        fuelEconomy = new FuelEconomy(address(world));
         radar = new CombatRadar(address(world));
         market = new MarketExchange(address(world));
 
@@ -78,6 +81,7 @@ contract LastmoorV2AdversarialTest is Test {
         world.setModule(LastmoorKeys.FLEET_REGISTRY, address(fleets));
         world.setModule(LastmoorKeys.NAVIGATION_ENGINE, address(nav));
         world.setModule(LastmoorKeys.PLANET_MANAGER, address(planets));
+        world.setModule(LastmoorKeys.FUEL_ECONOMY, address(fuelEconomy));
         world.setModule(LastmoorKeys.COMBAT_RADAR, address(radar));
         world.setModule(LastmoorKeys.MARKET_EXCHANGE, address(market));
         world.setModule(LastmoorKeys.SPAWN_VERIFIER, address(spawnVerifier));
@@ -109,36 +113,28 @@ contract LastmoorV2AdversarialTest is Test {
         nav.selfFinalize(fid);
     }
 
-    // ─── Finding #1: Spawn Proof Cross-Account Replay & Duplicate CoordHash ───
     function test_Adversarial_SpawnProofCrossAccountReplayRejected() public {
-        // Bob tries to replay Alice's spawn proof BEFORE Alice uses it -> pubInputs[2] = bob != alice -> REVERT!
         vm.prank(bob);
-        // Real UltraHonk verifier reverts with SumcheckFailed() on cross-account replay
         vm.expectRevert();
         fleets.mintPioneer(spawnProof, H1);
 
-        // Alice succeeds with her own proof
         vm.prank(alice);
         fleets.mintPioneer(spawnProof, H1);
 
-        // Attacker tries to reuse H1 even after Alice minted -> DuplicateCoordHash
         vm.prank(attacker);
         vm.expectRevert(FleetRegistry.DuplicateCoordHash.selector);
         fleets.mintPioneer(spawnProof, H1);
     }
 
-    // ─── Finding #3: PendingMove Overwrite, Unbound Escrow, Transfer Invalidation & Stale Refund ───
     function test_Adversarial_EscrowRequiresIntentAndMaxEscrowEnforced() public {
         vm.prank(alice);
         uint256 fid = fleets.mintPioneer(spawnProof, H1);
         NavigationEngine.MoveExploreIntent memory emptyIntent;
 
-        // Sending ETH without signed intent reverts
         vm.prank(alice);
         vm.expectRevert(NavigationEngine.EscrowRequiresIntent.selector);
         nav.initiateMove{value: 0.01 ether}(fid, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], emptyIntent, "");
 
-        // Sending ETH exceeding intent.maxEscrowWei reverts
         NavigationEngine.MoveExploreIntent memory intent = NavigationEngine.MoveExploreIntent({
             account: alice,
             fleetId: fid,
@@ -181,17 +177,14 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(alice);
         nav.initiateMove{value: 0.02 ether}(fid, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], intent, sig);
 
-        // Overwrite attempt while pendingMove active MUST revert
         vm.prank(alice);
         vm.expectRevert(NavigationEngine.PendingMoveAlreadyActive.selector);
         nav.initiateMove(fid, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], intent, sig);
 
-        // Transfer while STATUS_MOVING MUST revert
         vm.prank(alice);
         vm.expectRevert(FleetRegistry.CannotTransferWhileMoving.selector);
         fleets.transferFrom(alice, bob, fid);
 
-        // Complete move -> now ACTIVE, Alice transfers NFT to Bob BEFORE finalizeExplore
         vm.warp(block.timestamp + 200);
         vm.prank(keeper);
         nav.completeMove(fid);
@@ -199,12 +192,10 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(alice);
         fleets.transferFrom(alice, bob, fid);
 
-        // Keeper finalizeExplore MUST revert with OwnershipChanged
         vm.prank(keeper);
         vm.expectRevert(NavigationEngine.OwnershipChanged.selector);
         nav.finalizeExplore(fid, hex"deadbeef");
 
-        // Alice reclaims 100% of stale ETH escrow
         uint256 balBefore = alice.balance;
         vm.prank(alice);
         nav.cancelStaleEscrow(fid);
@@ -212,7 +203,6 @@ contract LastmoorV2AdversarialTest is Test {
         assertEq(address(nav).balance, 0);
     }
 
-    // ─── Finding #4: State-Machine Invariants (Derelict Berth Eviction, Undock, Self-Repair Escape, Disabled P2P) ───
     function test_Adversarial_EmergencySelfRepairCannotEscapeActiveOrDockedOrP2P() public {
         uint256 fid = _spawnAliceAndMoveToS2();
 
@@ -220,6 +210,17 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(alice);
         vm.expectRevert(FleetRegistry.FleetNotDisabled.selector);
         fleets.emergencySelfRepair(fid);
+
+        // Cannot self-repair while P2P_LOCKED (at non-planet coordinate H2 before planet exists)
+        vm.prank(alice);
+        uint256 oid = market.createDeepSpaceOrder(
+            fid, [uint32(32781), uint32(32764), uint32(32778)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18
+        );
+        vm.prank(alice);
+        vm.expectRevert(FleetRegistry.FleetNotDisabled.selector);
+        fleets.emergencySelfRepair(fid);
+        vm.prank(alice);
+        market.cancelDeepSpaceOrder(oid);
 
         // Cannot self-repair while DOCKED
         vm.prank(address(nav));
@@ -236,15 +237,6 @@ contract LastmoorV2AdversarialTest is Test {
         planets.undock(fid);
         assertEq(fleets.getFleet(fid).status, LastmoorKeys.STATUS_ACTIVE);
         assertEq(planets.getPlanetMarketSnapshot(pid).activeBerths, 0);
-
-        // Cannot self-repair while P2P_LOCKED
-        vm.prank(address(planets));
-        vault.creditFleetCargo(fid, LastmoorKeys.ID_SILICON_IRON, 10e18);
-        vm.prank(alice);
-        market.createDeepSpaceOrder(fid, [uint32(32781), uint32(32764), uint32(32778)], LastmoorKeys.ID_SILICON_IRON, 10e18, LastmoorKeys.ID_FUEL, 5e18);
-        vm.prank(alice);
-        vm.expectRevert(FleetRegistry.FleetNotDisabled.selector);
-        fleets.emergencySelfRepair(fid);
     }
 
     function test_Adversarial_DerelictDockedFleetEvictedWithoutResurrection() public {
@@ -252,47 +244,54 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(address(nav));
         uint256 pid = planets.discoverPlanet(bob, H2, S2);
 
-        // Alice docks for 500 hours (> 14 days), then goes inactive for 14 days -> marked DERELICT
+        // Alice docks for 500 hours (> 14 days). While prepaid dock is unexpired, markDerelict MUST revert (v2.3)!
         vm.prank(alice);
         planets.dock(fid, pid, 500);
         assertEq(planets.getPlanetMarketSnapshot(pid).activeBerths, 1);
 
         vm.warp(block.timestamp + 14 days + 1);
+        vm.expectRevert(FleetRegistry.NotEligibleForDerelict.selector);
+        fleets.markDerelict(fid);
+
+        // After prepaid 500h expires, markDerelict succeeds and evict releases berth without resurrecting DERELICT!
+        vm.warp(block.timestamp + 500 hours);
         fleets.markDerelict(fid);
         assertEq(fleets.getFleet(fid).status, LastmoorKeys.STATUS_DERELICT);
 
-        // Permissionless evict releases the berth immediately (no berth bricking!) AND does NOT resurrect DERELICT!
         vm.prank(keeper);
         planets.evict(fid);
         assertEq(planets.getPlanetMarketSnapshot(pid).activeBerths, 0, "berth must be released");
         assertEq(fleets.getFleet(fid).status, LastmoorKeys.STATUS_DERELICT, "evict must never resurrect DERELICT");
     }
 
-    // ─── Finding #5: Radar Skips Docked, Anti-Stacking, Boundary Dedup, Spatial Lock & MinTier ───
     function test_Adversarial_RadarSkipsDocked_AntiStacking_SpatialLock_AndMinTier() public {
         uint256 aliceFleet = _spawnAliceAndMoveToS2();
         vm.prank(address(planets));
         uint256 bobFleet = fleets.mintTieredFleet(bob, H2, S2, 2);
 
-        // 1. minTier = 2 skips T1 Pioneer aliceFleet
         vm.prank(bob);
         uint256[] memory skipped = radar.scanSector(bobFleet, [uint32(32781), uint32(32764), uint32(32778)], 0, 2);
         assertEq(skipped.length, 0, "minTier=2 must skip T1 fleet");
 
-        // 2. Advance past 5m scan cooldown; scan with minTier=1 hits aliceFleet -> activates spatial lock
         vm.warp(block.timestamp + 6 minutes);
         vm.prank(bob);
         uint256[] memory cids = radar.scanSector(bobFleet, [uint32(32779), uint32(32762), uint32(32777)], 0, 1);
         assertEq(cids.length, 1);
+        assertFalse(radar.hasActiveSpatialLock(aliceFleet));
+        vm.warp(block.timestamp + 2 minutes);
         assertTrue(radar.hasActiveSpatialLock(aliceFleet));
 
-        // 3. Anti-stacking: 2nd scan after 6m cooldown (still inside 15m response window) finds 0
         vm.warp(block.timestamp + 6 minutes);
         vm.prank(bob);
         uint256[] memory stacked = radar.scanSector(bobFleet, [uint32(32781), uint32(32764), uint32(32778)], 0, 1);
         assertEq(stacked.length, 0, "anti-stacking must prevent 2nd active challenge on same target");
 
-        // 4. Spatial lock blocks dock, tow, and P2P order creation
+        // Spatial lock blocks P2P order creation (before planet discovery so non-planet coord check passes)
+        vm.prank(alice);
+        vm.expectRevert(MarketExchange.FleetSpatiallyLocked.selector);
+        market.createDeepSpaceOrder(aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], 1, 1, 2, 1);
+
+        // Spatial lock blocks dock and tow
         vm.prank(address(nav));
         uint256 pid = planets.discoverPlanet(bob, H2, S2);
         vm.prank(alice);
@@ -303,11 +302,6 @@ contract LastmoorV2AdversarialTest is Test {
         vm.expectRevert(CombatRadar.FleetNotDisabled.selector);
         radar.activateTowBeacon(aliceFleet, 0);
 
-        vm.prank(alice);
-        vm.expectRevert(MarketExchange.FleetSpatiallyLocked.selector);
-        market.createDeepSpaceOrder(aliceFleet, [uint32(32781), uint32(32764), uint32(32778)], 1, 1, 2, 1);
-
-        // 5. Resolve challenge via evade, then Alice docks -> radar MUST skip docked fleet
         vm.prank(alice);
         radar.respondRadarPing(cids[0], radarEvadeProof);
         assertFalse(radar.hasActiveSpatialLock(aliceFleet));
@@ -321,7 +315,6 @@ contract LastmoorV2AdversarialTest is Test {
     }
 
     function test_Adversarial_RadarBoundarySectorDedup() public {
-        // Place scanner and target in corner sector (0, 0, 0) where sx-1, sy-1, sz-1 clamp to 0
         uint64 cornerSector = 0;
         vm.startPrank(address(planets));
         uint256 scannerF = fleets.mintTieredFleet(bob, keccak256("scan"), cornerSector, 2);
@@ -331,13 +324,11 @@ contract LastmoorV2AdversarialTest is Test {
         vm.prank(bob);
         uint256[] memory cids = radar.scanSector(scannerF, [uint32(2), uint32(2), uint32(2)], 0, 1);
         assertEq(cids.length, 1, "clamped boundary sector must be scanned once with zero duplicates");
-        (, uint256 hitTarget,,,,,) = radar.challenges(cids[0]);
+        (, uint256 hitTarget,,,,,,) = radar.challenges(cids[0]);
         assertEq(hitTarget, targetF);
     }
 
-    // ─── Option A Anti-Sybil & Economy: 64-Cell Free Departure Cap (With Cargo!) + T1 Port Repair Lifetime Cap ───
     function test_AntiSybil_FreeDepartureAllowsCargo_CapsAt64Cells_AndT1RepairCap() public {
-        // Switch move verifier to mock for arbitrary distance testing
         MockAlwaysTrueVerifier mockV = new MockAlwaysTrueVerifier();
         world.pause();
         world.setModule(LastmoorKeys.MOVE_ABS_VERIFIER, address(mockV));
@@ -345,33 +336,31 @@ contract LastmoorV2AdversarialTest is Test {
 
         vm.prank(alice);
         uint256 fid = fleets.mintPioneer(spawnProof, H1);
-        // Load cargo on T1 Pioneer -> free departure MUST still work (never block cargo!)
         vm.prank(address(planets));
         vault.creditFleetCargo(fid, LastmoorKeys.ID_SILICON_IRON, 500e18);
 
         NavigationEngine.MoveExploreIntent memory emptyIntent;
         uint256 fuelBefore = vault.balanceOf(alice, LastmoorKeys.ID_FUEL);
 
-        // Move 65 cells (> 64 cap) from Silentport -> MUST NOT consume free departure, MUST burn 3-axis AMM fuel
         vm.prank(alice);
         nav.initiateMove(fid, hex"00", keccak256("far"), S2, [uint32(30), uint32(20), uint32(15)], emptyIntent, "");
         assertEq(fleets.getFleet(fid).freeDepartures, 3, ">64 cells must not use free departure ticket");
         assertLt(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), fuelBefore, ">64 cells must burn 3-axis fuel");
 
-        // T1 Lifetime Port Repair cap (5,000e18 = 5 solo hourly epochs of 1,000e18)
+        // T1 Lifetime Port Repair cap on FuelEconomy (5,000e18 = 5 solo hourly epochs of 1,000e18)
         for (uint256 e = 0; e < 6; ++e) {
             uint64 epoch = world.gameTime() / 3600;
             vm.prank(alice);
-            planets.joinPortRepair(fid);
+            fuelEconomy.joinPortRepair(fid);
             vm.warp(block.timestamp + 3600);
             vm.prank(alice);
-            uint256 r = planets.claimPortRepair(epoch);
+            uint256 r = fuelEconomy.claimPortRepair(epoch);
             if (e < 5) {
                 assertEq(r, 1_000e18);
             } else {
                 assertEq(r, 0, "6th epoch must yield 0 after hitting 5,000e18 T1 lifetime cap");
             }
         }
-        assertEq(planets.t1LifetimeRepairEarned(fid), planets.T1_LIFETIME_PORT_REPAIR_CAP());
+        assertEq(fuelEconomy.t1LifetimeRepairEarned(fid), fuelEconomy.T1_LIFETIME_PORT_REPAIR_CAP());
     }
 }

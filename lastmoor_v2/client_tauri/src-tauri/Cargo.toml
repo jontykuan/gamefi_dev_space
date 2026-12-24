@@ -1,7 +1,8 @@
 [package]
 name = "lastmoor-tauri"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
+description = "Lastmoor v2.2 Desktop Client — Hardened Async BB Sidecar, Encrypted Vault & SQLite Event Cache"
 
 [lib]
 name = "lastmoor_tauri_lib"
@@ -13,9 +14,17 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
+scrypt = "0.11"
 rand = "0.8"
+k256 = { version = "0.13", features = ["ecdsa", "keccak256"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
 hex = "0.4"
+tokio = { version = "1", features = ["process", "time", "sync", "fs"] }
+tempfile = "3"

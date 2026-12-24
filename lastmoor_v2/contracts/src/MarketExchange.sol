@@ -13,9 +13,8 @@ import {
 
 /// @title MarketExchange
 /// @notice Dual-track atomic trading via ResourceVault (zero trade-specific ZK circuits):
-///         1) Harmless Sector Market matching `sectorId` (or Manhattan <= 1 via COMM relay) with dynamic tax.
-///         2) High-risk Deep-Space Hovering P2P Stall disclosing plaintext `(x,y,z)` and locking maker to `P2P_LOCKED`
-///            without ever resurrecting DISABLED fleets on cancel or fill.
+///         1) Sector Market: BOTH maker and taker MUST be STATUS_DOCKED at a planet (same sector or COMM relay).
+///         2) Deep-Space P2P Stall: ONLY at non-planet coordinates with identical coordHash; no self-trade.
 contract MarketExchange is ERC1155Holder {
     struct SectorOrder {
         address maker;
@@ -45,7 +44,7 @@ contract MarketExchange is ERC1155Holder {
 
     uint16 public baseTradeTaxBps = 200;
     uint16 public maxTradeTaxBps = 1000;
-    mapping(uint64 => uint32) public hourlyTradeCount;
+    mapping(uint64 => mapping(uint64 => uint32)) public hourlyTradeCount; // sectorId => hourBucket => count
 
     uint256 public nextSectorOrderId = 1;
     uint256 public nextDeepSpaceOrderId = 1;
@@ -62,6 +61,9 @@ contract MarketExchange is ERC1155Holder {
     error FleetSpatiallyLocked();
     error DeepSpaceP2PForbiddenInMainSector();
     error CoordHashMismatch();
+    error SelfTradeForbidden();
+    error MustBeDockedAtPlanet();
+    error CannotP2POnPlanetCoord();
 
     event SectorOrderCreated(
         uint256 indexed orderId,
@@ -101,10 +103,11 @@ contract MarketExchange is ERC1155Holder {
         uint256 buyResourceId,
         uint256 buyAmount
     ) external whenNotPaused returns (uint256 orderId) {
-        if (sellAmount == 0 || buyAmount == 0) revert InvalidAmount();
+        if (sellAmount == 0 || buyAmount == 0 || sellResourceId == buyResourceId) revert InvalidAmount();
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory f = fleets.getFleet(makerFleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
+        if (f.status != LastmoorKeys.STATUS_DOCKED) revert MustBeDockedAtPlanet();
 
         address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
         if (vault != address(0)) {
@@ -137,6 +140,13 @@ contract MarketExchange is ERC1155Holder {
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory taker = fleets.getFleet(takerFleetId);
         if (taker.owner != msg.sender) revert NotFleetOwner();
+        if (o.maker == msg.sender) revert SelfTradeForbidden();
+        if (taker.status != LastmoorKeys.STATUS_DOCKED) revert MustBeDockedAtPlanet();
+
+        IFleetRegistry.Fleet memory makerFleet = fleets.getFleet(o.makerFleetId);
+        if (makerFleet.status != LastmoorKeys.STATUS_DOCKED || makerFleet.sectorId != o.sectorId) {
+            revert MustBeDockedAtPlanet();
+        }
 
         if (taker.sectorId != o.sectorId) {
             bool relayed = IPlanetManager(worldCore.modules(LastmoorKeys.PLANET_MANAGER))
@@ -145,8 +155,8 @@ contract MarketExchange is ERC1155Holder {
         }
 
         uint64 hourBucket = worldCore.gameTime() / 3600;
-        uint32 density = hourlyTradeCount[hourBucket];
-        hourlyTradeCount[hourBucket] = density + 1;
+        uint32 density = hourlyTradeCount[o.sectorId][hourBucket];
+        hourlyTradeCount[o.sectorId][hourBucket] = density + 1;
         appliedTaxBps = currentDynamicTaxBps(density);
 
         o.open = false;
@@ -186,11 +196,13 @@ contract MarketExchange is ERC1155Holder {
         uint256 buyResourceId,
         uint256 buyAmount
     ) external whenNotPaused returns (uint256 orderId) {
-        if (sellAmount == 0 || buyAmount == 0) revert InvalidAmount();
+        if (sellAmount == 0 || buyAmount == 0 || sellResourceId == buyResourceId) revert InvalidAmount();
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory f = fleets.getFleet(fleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();
         if (f.sectorId == LastmoorKeys.MAIN_SECTOR_ID) revert DeepSpaceP2PForbiddenInMainSector();
+        address pm = worldCore.modules(LastmoorKeys.PLANET_MANAGER);
+        if (pm != address(0) && IPlanetManager(pm).isPlanetCoord(f.coordHash)) revert CannotP2POnPlanetCoord();
         if (f.status != LastmoorKeys.STATUS_ACTIVE && f.status != LastmoorKeys.STATUS_DISABLED) {
             revert FleetCannotCreateP2P();
         }
@@ -250,7 +262,13 @@ contract MarketExchange is ERC1155Holder {
         IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
         IFleetRegistry.Fleet memory taker = fleets.getFleet(takerFleetId);
         if (taker.owner != msg.sender) revert NotFleetOwner();
+        if (o.maker == msg.sender) revert SelfTradeForbidden();
+        if (taker.status != LastmoorKeys.STATUS_ACTIVE && taker.status != LastmoorKeys.STATUS_DISABLED) {
+            revert CannotP2POnPlanetCoord();
+        }
         if (taker.coordHash != o.makerCoordHash) revert CoordHashMismatch();
+        address pm = worldCore.modules(LastmoorKeys.PLANET_MANAGER);
+        if (pm != address(0) && IPlanetManager(pm).isPlanetCoord(taker.coordHash)) revert CannotP2POnPlanetCoord();
 
         o.open = false;
         address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);

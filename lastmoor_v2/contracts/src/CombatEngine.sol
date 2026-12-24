@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {ERC1155Holder} from "@openzeppelin/contracts/token/ERC1155/utils/ERC1155Holder.sol";
 import {
     IWorldCore,
     IResourceVault,
@@ -9,14 +8,15 @@ import {
     IFleetRegistry,
     ICombatRadar,
     ICombatEngine,
+    IEquipmentAndStations,
     LastmoorKeys
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title CombatEngine
 /// @notice Layer-2 combat engine: dual batch-stake commit-reveal, configurable FUEL deposit,
 ///         permissionless timeout & resumable batched settlement (pairwise simultaneous + tail-stop focus fire,
-///         1.4x counter triangle, raw-damage 2:1 shield pool, <=20% disabled no-fire, immediate payout).
-contract CombatEngine is ERC1155Holder, ICombatEngine {
+///         1.4x counter triangle, equipment multiplicative bonuses, Ancient Gear drop hook).
+contract CombatEngine is ICombatEngine {
     uint8 public constant PHASE_NONE = 0;
     uint8 public constant PHASE_COMMIT = 1;
     uint8 public constant PHASE_REVEAL = 2;
@@ -50,19 +50,6 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         bool defCommitted;
         bool attRevealed;
         bool defRevealed;
-    }
-
-    struct PairSnap {
-        uint16 aType;
-        uint32 aMaxDur;
-        uint32 aDur;
-        uint32 aShd;
-        uint32 aAtk;
-        uint16 dType;
-        uint32 dMaxDur;
-        uint32 dDur;
-        uint32 dShd;
-        uint32 dAtk;
     }
 
     IWorldCore public immutable worldCore;
@@ -110,12 +97,21 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         if (!worldCore.isModule(msg.sender)) revert Unauthorized();
     }
 
+    function _mod(bytes32 key) internal view returns (address) {
+        return worldCore.modules(key);
+    }
+
+    function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) {
+        return 0xf23a6e61;
+    }
+
     constructor(address worldCore_) {
         worldCore = IWorldCore(worldCore_);
         shipDepositFuel[LastmoorKeys.SHIP_PIONEER] = 50e18;
         shipDepositFuel[LastmoorKeys.SHIP_ASSAULT] = 200e18;
         shipDepositFuel[LastmoorKeys.SHIP_SHIELD] = 200e18;
         shipDepositFuel[LastmoorKeys.SHIP_DISRUPTOR] = 200e18;
+        shipDepositFuel[LastmoorKeys.SHIP_VANGUARD] = 300e18;
     }
 
     function setShipDepositFuel(uint16 shipType, uint256 amount) external {
@@ -157,14 +153,7 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
     function cancelByEvade(uint256 challengeId) external onlyModule {
         Battle storage b = _battles[challengeId];
         if (b.phase != PHASE_COMMIT) revert InvalidPhase();
-        uint256 dep = b.depositFuel;
-        b.depositFuel = 0;
-        b.phase = PHASE_DONE;
-        if (dep > 0) {
-            IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
-                .transferResource(address(this), b.attacker, LastmoorKeys.ID_FUEL, dep);
-        }
-        IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT)).unlockLootSnapshot(challengeId);
+        _abortBattle(challengeId, b, false);
     }
 
     function computeCommitHash(
@@ -186,7 +175,7 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         if (gt > b.commitDeadline) revert WindowExpired();
 
         bool isAtt = _resolveCallerSide(b);
-        IShipRegistry ships = IShipRegistry(worldCore.modules(LastmoorKeys.SHIP_REGISTRY));
+        IShipRegistry ships = IShipRegistry(_mod(LastmoorKeys.SHIP_REGISTRY));
 
         if (isAtt) {
             if (b.attCommitted) revert AlreadySubmitted();
@@ -195,7 +184,7 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
             uint256 dep = _sumDeposit(ships, sortedShipIds);
             b.depositFuel = dep;
             if (dep > 0) {
-                IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
+                IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT))
                     .transferResource(b.attacker, address(this), LastmoorKeys.ID_FUEL, dep);
             }
             _attSorted[challengeId] = sortedShipIds;
@@ -255,22 +244,14 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
 
         if (b.phase == PHASE_COMMIT) {
             if (gt <= b.commitDeadline) revert WindowStillOpen();
-            if (b.attCommitted && !b.defCommitted) {
-                _finalizeChallenge(challengeId, true, MAX_LOOT_BPS);
-            } else {
-                // Attacker failed to commit -> cancel, refund if any, 0 loot
-                _finalizeChallenge(challengeId, false, 0);
-            }
+            bool attWon = b.attCommitted && !b.defCommitted;
+            _finalizeChallenge(challengeId, attWon, attWon ? MAX_LOOT_BPS : 0, true);
             return;
         }
         if (b.phase == PHASE_REVEAL) {
             if (gt <= b.revealDeadline) revert WindowStillOpen();
-            if (b.attRevealed && !b.defRevealed) {
-                _finalizeChallenge(challengeId, true, MAX_LOOT_BPS);
-            } else {
-                // Attacker failed to reveal OR both failed to reveal -> Attacker loses deposit, 0 loot
-                _finalizeChallenge(challengeId, false, 0);
-            }
+            bool attWon = b.attRevealed && !b.defRevealed;
+            _finalizeChallenge(challengeId, attWon, attWon ? MAX_LOOT_BPS : 0, true);
             return;
         }
         revert InvalidPhase();
@@ -282,31 +263,22 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         Battle storage b = _battles[challengeId];
         if (b.phase < PHASE_SETTLE_PAIRS || b.phase >= PHASE_DONE) revert InvalidPhase();
 
-        // Defensive check: if defender somehow docked before lock, abort cleanly
         IFleetRegistry.Fleet memory defFleet =
-            IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).getFleet(b.defenderFleetId);
+            IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY)).getFleet(b.defenderFleetId);
         if (defFleet.status == LastmoorKeys.STATUS_DOCKED) {
-            uint256 dep = b.depositFuel;
-            b.depositFuel = 0;
-            b.phase = PHASE_DONE;
-            if (dep > 0) {
-                IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
-                    .transferResource(address(this), b.attacker, LastmoorKeys.ID_FUEL, dep);
-            }
-            IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT)).unlockLootSnapshot(challengeId);
-            ICombatRadar(worldCore.modules(LastmoorKeys.COMBAT_RADAR))
-                .clearChallengeOnSettlement(challengeId, b.defenderFleetId);
+            _abortBattle(challengeId, b, true);
             return;
         }
 
-        IShipRegistry ships = IShipRegistry(worldCore.modules(LastmoorKeys.SHIP_REGISTRY));
+        IShipRegistry ships = IShipRegistry(_mod(LastmoorKeys.SHIP_REGISTRY));
+        address eq = _mod(LastmoorKeys.EQUIPMENT_AND_STATIONS);
         uint256 stepsLeft = maxSteps;
 
         if (b.phase == PHASE_SETTLE_PAIRS) {
-            stepsLeft = _runPairsBatch(challengeId, b, ships, stepsLeft);
+            stepsLeft = _runPairsBatch(challengeId, b, ships, eq, stepsLeft);
         }
         if (stepsLeft > 0 && b.phase == PHASE_SETTLE_TAIL) {
-            stepsLeft = _runTailBatch(challengeId, b, ships, stepsLeft);
+            stepsLeft = _runTailBatch(challengeId, b, ships, eq, stepsLeft);
         }
         if (stepsLeft > 0 && b.phase == PHASE_SUM_RATIOS) {
             _runSumAndFinalize(challengeId, b, ships, stepsLeft);
@@ -315,7 +287,40 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
 
     // ─── Internal Combat Math & Batched Execution Helpers ───
 
-    function _runPairsBatch(uint256 cid, Battle storage b, IShipRegistry ships, uint256 stepsLeft)
+    function _abortBattle(uint256 cid, Battle storage b, bool clearRadar) internal {
+        uint256 dep = b.depositFuel;
+        b.depositFuel = 0;
+        b.phase = PHASE_DONE;
+        IResourceVault vault = IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT));
+        _payoutFuel(vault, b.attacker, dep);
+        vault.unlockLootSnapshot(cid);
+        if (clearRadar) {
+            ICombatRadar(_mod(LastmoorKeys.COMBAT_RADAR)).clearChallengeOnSettlement(cid, b.defenderFleetId);
+        }
+    }
+
+    function _payoutFuel(IResourceVault vault, address to, uint256 amount) internal {
+        if (amount > 0) vault.transferResource(address(this), to, LastmoorKeys.ID_FUEL, amount);
+    }
+
+    function _computeStrike(
+        IShipRegistry.Ship memory striker,
+        IShipRegistry.Ship memory target,
+        uint256 strikerId,
+        uint256 targetId,
+        address eq
+    ) internal view returns (uint32) {
+        if (_isDisabled(striker.durability, striker.maxDurability)) return 0;
+        uint32 raw = _effectiveAtk(striker.shipType, target.shipType, striker.attack);
+        if (eq == address(0) || raw == 0) return raw;
+        (uint16 atkBps,) = IEquipmentAndStations(eq).getShipBonuses(strikerId);
+        (, uint16 defBps) = IEquipmentAndStations(eq).getShipBonuses(targetId);
+        uint256 v = (uint256(raw) * atkBps) / 10_000;
+        if (defBps > 10_000) v = (v * 10_000) / defBps;
+        return uint32(v);
+    }
+
+    function _runPairsBatch(uint256 cid, Battle storage b, IShipRegistry ships, address eq, uint256 stepsLeft)
         internal
         returns (uint256)
     {
@@ -325,7 +330,7 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
 
         while (stepsLeft > 0 && b.cursor < pairCount) {
             uint32 idx = b.cursor;
-            _resolveSinglePair(cid, idx, att[idx], def[idx], ships);
+            _resolveSinglePair(cid, idx, att[idx], def[idx], ships, eq);
             b.cursor = idx + 1;
             stepsLeft -= 1;
         }
@@ -336,35 +341,29 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         return stepsLeft;
     }
 
-    function _resolveSinglePair(uint256 cid, uint32 idx, uint256 aId, uint256 dId, IShipRegistry ships) internal {
+    function _resolveSinglePair(
+        uint256 cid,
+        uint32 idx,
+        uint256 aId,
+        uint256 dId,
+        IShipRegistry ships,
+        address eq
+    ) internal {
         IShipRegistry.Ship memory sa = ships.getShip(aId);
         IShipRegistry.Ship memory sd = ships.getShip(dId);
-        PairSnap memory p = PairSnap({
-            aType: sa.shipType,
-            aMaxDur: sa.maxDurability,
-            aDur: sa.durability,
-            aShd: sa.shield,
-            aAtk: sa.attack,
-            dType: sd.shipType,
-            dMaxDur: sd.maxDurability,
-            dDur: sd.durability,
-            dShd: sd.shield,
-            dAtk: sd.attack
-        });
 
-        // Simultaneous: compute both strikes from pre-pair state (disabled <=20% deals 0 damage)
-        uint32 aRaw = _isDisabled(p.aDur, p.aMaxDur) ? 0 : _effectiveAtk(p.aType, p.dType, p.aAtk);
-        uint32 dRaw = _isDisabled(p.dDur, p.dMaxDur) ? 0 : _effectiveAtk(p.dType, p.aType, p.dAtk);
+        uint32 aRaw = _computeStrike(sa, sd, aId, dId, eq);
+        uint32 dRaw = _computeStrike(sd, sa, dId, aId, eq);
 
-        (uint32 newADur, uint32 newAShd) = _applyDamage(p.aDur, p.aShd, dRaw);
-        (uint32 newDDur, uint32 newDShd) = _applyDamage(p.dDur, p.dShd, aRaw);
+        (uint32 newADur, uint32 newAShd) = _applyDamage(sa.durability, sa.shield, dRaw);
+        (uint32 newDDur, uint32 newDShd) = _applyDamage(sd.durability, sd.shield, aRaw);
 
         ships.applyShipCombatResult(aId, newADur, newAShd);
         ships.applyShipCombatResult(dId, newDDur, newDShd);
         emit PairResolved(cid, idx, aId, dId, newADur, newDDur);
     }
 
-    function _runTailBatch(uint256 cid, Battle storage b, IShipRegistry ships, uint256 stepsLeft)
+    function _runTailBatch(uint256 cid, Battle storage b, IShipRegistry ships, address eq, uint256 stepsLeft)
         internal
         returns (uint256)
     {
@@ -377,7 +376,7 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         uint256 tailId = smaller[pairCount - 1];
 
         while (stepsLeft > 0 && b.cursor < extraCount) {
-            if (!_resolveTailHit(cid, b.cursor, larger[pairCount + b.cursor], tailId, ships)) {
+            if (!_resolveTailHit(cid, b.cursor, larger[pairCount + b.cursor], tailId, ships, eq)) {
                 b.cursor = uint32(extraCount);
                 break;
             }
@@ -392,17 +391,18 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         return stepsLeft;
     }
 
-
-    function _resolveTailHit(uint256 cid, uint32 eIdx, uint256 strikerId, uint256 tailId, IShipRegistry ships)
-        internal
-        returns (bool applied)
-    {
+    function _resolveTailHit(
+        uint256 cid,
+        uint32 eIdx,
+        uint256 strikerId,
+        uint256 tailId,
+        IShipRegistry ships,
+        address eq
+    ) internal returns (bool applied) {
         IShipRegistry.Ship memory tail = ships.getShip(tailId);
         if (tail.durability == 0) return false;
         IShipRegistry.Ship memory st = ships.getShip(strikerId);
-        uint32 raw = _isDisabled(st.durability, st.maxDurability)
-            ? 0
-            : _effectiveAtk(st.shipType, tail.shipType, st.attack);
+        uint32 raw = _computeStrike(st, tail, strikerId, tailId, eq);
         (uint32 newDur, uint32 newShd) = _applyDamage(tail.durability, tail.shield, raw);
         ships.applyShipCombatResult(tailId, newDur, newShd);
         emit TailHitResolved(cid, eIdx, strikerId, tailId, newDur);
@@ -426,7 +426,6 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         }
 
         if (b.cursor >= total) {
-            // Exact cross-multiplication: attacker wins iff attRem / attMax > defRem / defMax
             bool attWon = b.attRemDur * b.defMaxDur > b.defRemDur * b.attMaxDur;
             uint16 lootBps = 0;
             if (attWon) {
@@ -435,37 +434,50 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
                 uint256 diff = attRatio > defRatio ? attRatio - defRatio : 0;
                 lootBps = diff > MAX_LOOT_BPS ? MAX_LOOT_BPS : uint16(diff);
             }
-            _finalizeChallenge(cid, attWon, lootBps);
+            _finalizeChallenge(cid, attWon, lootBps, false);
         }
     }
 
-    function _finalizeChallenge(uint256 cid, bool attackerWon, uint16 lootBps) internal {
+    function _finalizeChallenge(uint256 cid, bool attackerWon, uint16 lootBps, bool isTimeout) internal {
         Battle storage b = _battles[cid];
         uint256 dep = b.depositFuel;
         b.depositFuel = 0;
         b.phase = PHASE_DONE;
 
-        IResourceVault vault = IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT));
+        IResourceVault vault = IResourceVault(_mod(LastmoorKeys.RESOURCE_VAULT));
         uint256 looted = 0;
         if (attackerWon) {
-            if (dep > 0) vault.transferResource(address(this), b.attacker, LastmoorKeys.ID_FUEL, dep);
+            _payoutFuel(vault, b.attacker, dep);
             looted = vault.settleLootSnapshot(cid, b.attackerFleetId, lootBps);
         } else {
-            if (dep > 0) vault.transferResource(address(this), b.defender, LastmoorKeys.ID_FUEL, dep);
+            _payoutFuel(vault, b.defender, dep);
             vault.unlockLootSnapshot(cid);
         }
 
-        ICombatRadar(worldCore.modules(LastmoorKeys.COMBAT_RADAR))
-            .clearChallengeOnSettlement(cid, b.defenderFleetId);
+        address eq = _mod(LastmoorKeys.EQUIPMENT_AND_STATIONS);
+        if (eq != address(0) && (lootBps > 0 || !isTimeout)) {
+            uint256[] storage loserShips = attackerWon
+                ? (_defOrder[cid].length > 0 ? _defOrder[cid] : _defSorted[cid])
+                : (_attOrder[cid].length > 0 ? _attOrder[cid] : _attSorted[cid]);
+            if (loserShips.length > 0) {
+                IEquipmentAndStations(eq).onBattleSettled(
+                    cid,
+                    attackerWon ? b.attacker : b.defender,
+                    attackerWon ? b.defender : b.attacker,
+                    loserShips,
+                    isTimeout
+                );
+            }
+        }
+
+        ICombatRadar(_mod(LastmoorKeys.COMBAT_RADAR)).clearChallengeOnSettlement(cid, b.defenderFleetId);
         emit BattleSettled(cid, attackerWon, lootBps, dep, looted);
     }
 
     function _resolveCallerSide(Battle storage b) internal view returns (bool isAttacker) {
         if (msg.sender == b.attacker) return true;
         if (msg.sender == b.defender) return false;
-        // Scoped radarDelegate: authorized for defensive commit/reveal
-        IFleetRegistry.Fleet memory df =
-            IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).getFleet(b.defenderFleetId);
+        IFleetRegistry.Fleet memory df = IFleetRegistry(_mod(LastmoorKeys.FLEET_REGISTRY)).getFleet(b.defenderFleetId);
         if (msg.sender == df.radarDelegate && df.radarDelegate != address(0)) return false;
         revert Unauthorized();
     }
@@ -500,7 +512,6 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         return maxDur > 0 && uint256(dur) * 100 <= uint256(maxDur) * 20;
     }
 
-    /// @notice Counter triangle: 101 > 201 > 301 > 101 (1.4x); all warships > 0 Pioneer (1.4x).
     function _effectiveAtk(uint16 atkType, uint16 defType, uint32 baseAtk) internal pure returns (uint32) {
         bool counter = (atkType == LastmoorKeys.SHIP_ASSAULT && defType == LastmoorKeys.SHIP_SHIELD)
             || (atkType == LastmoorKeys.SHIP_SHIELD && defType == LastmoorKeys.SHIP_DISRUPTOR)
@@ -509,7 +520,6 @@ contract CombatEngine is ERC1155Holder, ICombatEngine {
         return counter ? uint32((uint256(baseAtk) * COUNTER_BPS) / 10_000) : baseAtk;
     }
 
-    /// @notice Raw-damage 2:1 shield pool: 1 shield absorbs 2 raw damage (floor); excess raw hits durability.
     function _applyDamage(uint32 dur, uint32 shd, uint32 rawDmg) internal pure returns (uint32 newDur, uint32 newShd) {
         if (rawDmg == 0) return (dur, shd);
         uint256 maxShieldAbsorb = uint256(shd) * 2;

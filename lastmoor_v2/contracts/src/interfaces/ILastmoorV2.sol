@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 /// @title LastmoorV2Types & Module Interfaces
-/// @notice Shared constants, enums, structs, and cross-module interfaces for Lastmoor v2.2 (SSOT).
+/// @notice Shared constants, enums, structs, and cross-module interfaces for Lastmoor v2.3 (SSOT).
 library LastmoorKeys {
     bytes32 internal constant FLEET_REGISTRY = keccak256("FLEET_REGISTRY");
     bytes32 internal constant SHIP_REGISTRY = keccak256("SHIP_REGISTRY");
@@ -12,23 +12,32 @@ library LastmoorKeys {
     bytes32 internal constant COMBAT_ENGINE = keccak256("COMBAT_ENGINE");
     bytes32 internal constant MARKET_EXCHANGE = keccak256("MARKET_EXCHANGE");
     bytes32 internal constant RESOURCE_VAULT = keccak256("RESOURCE_VAULT");
+    bytes32 internal constant FUEL_ECONOMY = keccak256("FUEL_ECONOMY");
     bytes32 internal constant DRAND_BEACON = keccak256("DRAND_BEACON");
     bytes32 internal constant SPAWN_VERIFIER = keccak256("SPAWN_VERIFIER");
     bytes32 internal constant MOVE_ABS_VERIFIER = keccak256("MOVE_ABS_VERIFIER");
     bytes32 internal constant RADAR_EVADE_VERIFIER = keccak256("RADAR_EVADE_VERIFIER");
+    bytes32 internal constant MINING_STAKE_MANAGER = keccak256("MINING_STAKE_MANAGER");
+    bytes32 internal constant ITEM_CONSUMABLES = keccak256("ITEM_CONSUMABLES");
+    bytes32 internal constant EQUIPMENT_AND_STATIONS = keccak256("EQUIPMENT_AND_STATIONS");
+    bytes32 internal constant ASSET_MARKETPLACE = keccak256("ASSET_MARKETPLACE");
 
-    // Resource IDs
+    // Resource & Item IDs (ERC-1155)
     uint256 internal constant ID_FUEL = 0;
     uint256 internal constant ID_SILICON_IRON = 1;
     uint256 internal constant ID_RESONANCE_CRYSTAL = 2;
     uint256 internal constant ID_HEX_STEEL = 3;
     uint256 internal constant ID_TOW_BEACON = 10;
+    uint256 internal constant ID_REPAIR_KIT = 20;
+    uint256 internal constant ID_SHIELD_CELL = 21;
+    uint256 internal constant ID_BLUEPRINT_VANGUARD = 30;
 
-    // Ship Types (v2.2)
+    // Ship Types (v2.2+ / v2.3)
     uint16 internal constant SHIP_PIONEER = 0;
     uint16 internal constant SHIP_ASSAULT = 101;
     uint16 internal constant SHIP_SHIELD = 201;
     uint16 internal constant SHIP_DISRUPTOR = 301;
+    uint16 internal constant SHIP_VANGUARD = 401;
 
     // 16-bit coordinate space [0, 65535], center offset = 32768, sector axis [0, 8191]
     uint32 internal constant COORD_OFFSET = 32_768;
@@ -120,6 +129,8 @@ interface IShipRegistry {
         returns (uint256 totalMaxDur);
     function applyShipCombatResult(uint256 shipId, uint32 newDurability, uint32 newShield) external;
     function repairShip(uint256 shipId, uint32 newDurability, uint32 newShield) external;
+    function stakeShipForMining(address owner, uint256 shipId, uint64 planetId) external;
+    function unstakeShipFromMining(address owner, uint256 shipId) external;
 }
 
 interface IFleetRegistry {
@@ -147,6 +158,7 @@ interface IFleetRegistry {
     function setFleetStatus(uint256 fleetId, uint8 newStatus) external;
     function touchActivity(uint256 fleetId) external;
     function applyCombatDamage(uint256 fleetId, uint16 damageBps) external returns (uint16 remainingBps);
+    function repairFleet(uint256 fleetId, uint16 newDurabilityBps) external;
     function resetCoordAfterTow(uint256 fleetId, bytes32 zeroSaltCoordHash, uint64 targetSectorId) external;
     function popNextValidDerelict() external returns (uint256 fleetId, uint8 tier, uint256 purgedCount);
 }
@@ -155,11 +167,26 @@ interface IPlanetManager {
     function hasAdjacentCommRelay(uint64 sectorA, uint64 sectorB) external view returns (bool);
     function getPublicPlanetCoord(uint256 planetId) external view returns (bytes32 zeroSaltCoordHash, uint64 sectorId, bool isPublic);
     function discoverPlanet(address finder, bytes32 coordHash, uint64 sectorId) external returns (uint256 planetId);
+    function isFleetAtShipyard(uint256 fleetId, uint256 planetId, bytes32 fleetCoordHash) external view returns (bool);
+    function isPlanetCoord(bytes32 coordHash) external view returns (bool);
+    function getDockSession(uint256 fleetId) external view returns (uint256 planetId, uint64 paidUntil, bool docked);
+    function ownerOf(uint256 planetId) external view returns (address);
+    function getPlanetVein(uint256 planetId) external view returns (uint256);
+    function consumeVein(uint256 planetId, uint256 maxAmount) external returns (uint256 taken);
+    function getPlanetBuildingLevel(uint256 planetId, uint8 line) external view returns (uint8);
+}
+
+interface IFuelEconomy {
+    function registerPlanet(uint256 planetId, bytes32 coordHash) external;
+    function fuelExtractorLevel(uint256 planetId) external view returns (uint8);
+    function planetResourceType(uint256 planetId) external view returns (uint256);
+    function settleFuelHarvestForFleet(uint256 fleetId) external returns (uint256 netFuel, uint256 taxPaid);
 }
 
 interface ICombatRadar {
     function hasActiveSpatialLock(uint256 fleetId) external view returns (bool);
     function clearChallengeOnSettlement(uint256 challengeId, uint256 targetFleetId) external;
+    function clearTowOnTransfer(uint256 fleetId) external;
 }
 
 interface ICombatEngine {
@@ -173,4 +200,17 @@ interface ICombatEngine {
         uint64 commitDeadline
     ) external;
     function cancelByEvade(uint256 challengeId) external;
+}
+
+interface IEquipmentAndStations {
+    function getShipBonuses(uint256 shipId) external view returns (uint16 atkBps, uint16 defBps);
+    function onBattleSettled(
+        uint256 challengeId,
+        address winner,
+        address loser,
+        uint256[] calldata loserShipIds,
+        bool isTimeout
+    ) external;
+    function shipEquippedAncientGear(uint256 shipId) external view returns (uint256);
+    function equippedToShip(uint256 gearId) external view returns (uint256);
 }

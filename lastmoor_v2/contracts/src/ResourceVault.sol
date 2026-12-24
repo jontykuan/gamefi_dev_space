@@ -2,10 +2,10 @@
 pragma solidity ^0.8.28;
 
 import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
-import {IWorldCore, LastmoorKeys} from "./interfaces/ILastmoorV2.sol";
+import {IWorldCore, IFleetRegistry, ICombatRadar, LastmoorKeys} from "./interfaces/ILastmoorV2.sol";
 
 /// @title ResourceVault
-/// @notice Unified v2.2 ERC-1155 asset ledger, fleet cargo hold, buy-and-burn 3-axis virtual AMM pools,
+/// @notice Unified v2.3 ERC-1155 asset ledger, fleet cargo hold <-> wallet bridge, buy-and-burn 3-axis virtual AMM pools,
 ///         and non-FUEL combat loot snapshot locking (strictly excludes ID_FUEL from raid loot).
 contract ResourceVault is ERC1155 {
     uint256 public constant ID_FUEL = 0;
@@ -35,6 +35,9 @@ contract ResourceVault is ERC1155 {
     error InsufficientBalance();
     error InsufficientCargo();
     error InvalidLootBps();
+    error NotFleetOwner();
+    error FleetCannotTransferCargo();
+    error DirectTransferForbidden();
 
     event AxesBoughtAndBurned(address indexed payer, uint32[3] absDelta, uint256 totalFuelBurned);
     event FleetCargoLooted(
@@ -42,6 +45,8 @@ contract ResourceVault is ERC1155 {
     );
     event LootSnapshotLocked(uint256 indexed challengeId, uint256 indexed victimFleetId);
     event LootSnapshotSettled(uint256 indexed challengeId, uint256 indexed attackerFleetId, uint16 lootBps, uint256 totalLooted);
+    event CargoUnloaded(uint256 indexed fleetId, address indexed owner, uint256 id, uint256 amount);
+    event CargoLoaded(uint256 indexed fleetId, address indexed owner, uint256 id, uint256 amount);
 
     modifier onlyModule() {
         _checkModule();
@@ -198,6 +203,49 @@ contract ResourceVault is ERC1155 {
             totalLooted += take;
             emit FleetCargoLooted(victimFleetId, attackerFleetId, rid, take);
         }
+    }
+
+    /// @notice Bridges fleet cargo hold -> wallet ERC-1155 balance (docked or Silentport, excludes combat-locked loot).
+    function unloadCargoToWallet(uint256 fleetId, uint256 id, uint256 amount) external {
+        if (worldCore.paused()) revert GamePaused();
+        if (amount == 0) return;
+        _requireDockedOrSafeAndUnlocked(fleetId);
+        uint256 bal = fleetCargo[fleetId][id];
+        uint256 locked = lockedFleetCargo[fleetId][id];
+        if (bal < locked || bal - locked < amount) revert InsufficientCargo();
+        fleetCargo[fleetId][id] = bal - amount;
+        _mint(msg.sender, id, amount, "");
+        emit CargoUnloaded(fleetId, msg.sender, id, amount);
+    }
+
+    /// @notice Bridges wallet ERC-1155 balance -> fleet cargo hold (docked or Silentport, not spatially locked).
+    function loadCargoFromWallet(uint256 fleetId, uint256 id, uint256 amount) external {
+        if (worldCore.paused()) revert GamePaused();
+        if (amount == 0) return;
+        _requireDockedOrSafeAndUnlocked(fleetId);
+        _burnResource(msg.sender, id, amount);
+        fleetCargo[fleetId][id] += amount;
+        emit CargoLoaded(fleetId, msg.sender, id, amount);
+    }
+
+    function _requireDockedOrSafeAndUnlocked(uint256 fleetId) internal view {
+        IFleetRegistry.Fleet memory f = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).getFleet(fleetId);
+        if (f.owner != msg.sender) revert NotFleetOwner();
+        bool atSafePort = (
+            f.sectorId == LastmoorKeys.MAIN_SECTOR_ID
+                && (f.status == LastmoorKeys.STATUS_ACTIVE || f.status == LastmoorKeys.STATUS_DISABLED)
+        );
+        if (f.status != LastmoorKeys.STATUS_DOCKED && !atSafePort) revert FleetCannotTransferCargo();
+        address radar = worldCore.modules(LastmoorKeys.COMBAT_RADAR);
+        if (radar != address(0) && ICombatRadar(radar).hasActiveSpatialLock(fleetId)) revert FleetCannotTransferCargo();
+    }
+
+    /// @notice Blocks direct player-to-player ERC-1155 transfers to prevent tax/coordinate bypass; modules only.
+    function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal override {
+        if (from != address(0) && to != address(0) && !worldCore.isModule(msg.sender)) {
+            revert DirectTransferForbidden();
+        }
+        super._update(from, to, ids, values);
     }
 
     function _burnResource(address from, uint256 id, uint256 amount) internal {

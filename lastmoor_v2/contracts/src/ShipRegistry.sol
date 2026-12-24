@@ -4,15 +4,17 @@ pragma solidity ^0.8.28;
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {
     IWorldCore,
+    IResourceVault,
     IShipRegistry,
     IFleetRegistry,
+    IPlanetManager,
     ICombatEngine,
     ICombatRadar,
     LastmoorKeys
 } from "./interfaces/ILastmoorV2.sol";
 
 /// @title ShipRegistry
-/// @notice Independent ERC-721 Ship NFTs (0=Pioneer Soulbound, 101=Assault, 201=Shield, 301=Disruptor),
+/// @notice Independent ERC-721 Ship NFTs (0=Pioneer Soulbound, 101=Assault, 201=Shield, 301=Disruptor, 401=Vanguard),
 ///         O(1) disabledActiveShipCount tracking, lazy O(1) combat unlock, and transfer/staking guards.
 contract ShipRegistry is ERC721, IShipRegistry {
     IWorldCore public immutable worldCore;
@@ -31,6 +33,14 @@ contract ShipRegistry is ERC721, IShipRegistry {
     error FleetLocked();
     error UnsortedOrDuplicateShipIds();
     error EmptyBatch();
+    error FleetNotAtShipyard();
+    error ShipNotDisabled();
+    error ShipAlreadyFull();
+
+    uint256 public constant SHIP_BUILD_COST_HEX = 500e18;
+    uint256 public constant EMERGENCY_REPAIR_FUEL = 200e18;
+    uint256 public constant EMERGENCY_REPAIR_SILICON = 100e18;
+    uint256 public constant SHIPYARD_REPAIR_SILICON_PER_PT = 1e17;
 
     event ShipMinted(uint256 indexed shipId, address indexed owner, uint16 shipType);
     event ShipCombatUpdated(uint256 indexed shipId, uint32 durability, uint32 shield);
@@ -55,11 +65,30 @@ contract ShipRegistry is ERC721, IShipRegistry {
         if (!worldCore.isModule(msg.sender)) revert UnauthorizedModule();
     }
 
+    function _baseURI() internal pure override returns (string memory) {
+        return "https://lastmoor.gg/meta/ships/";
+    }
+
     constructor(address worldCore_) ERC721("Lastmoor Ship", "LMSHP") {
         worldCore = IWorldCore(worldCore_);
     }
 
     function mintShip(address to, uint16 shipType) external onlyModule returns (uint256 shipId) {
+        return _mintShipInternal(to, shipType);
+    }
+
+    /// @notice Player-callable warship minting: requires caller's fleet to be at a planet with Shipyard >= 1.
+    function buildShipAtShipyard(uint256 planetId, uint16 shipType) external whenNotPaused returns (uint256 shipId) {
+        if (shipType == LastmoorKeys.SHIP_PIONEER || shipType == LastmoorKeys.SHIP_VANGUARD) revert InvalidShipType();
+        _requireFleetAtShipyard(msg.sender, planetId);
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_HEX_STEEL, SHIP_BUILD_COST_HEX);
+        }
+        return _mintShipInternal(msg.sender, shipType);
+    }
+
+    function _mintShipInternal(address to, uint16 shipType) internal returns (uint256 shipId) {
         (uint32 maxDur, uint32 maxShd, uint32 atk, uint32 cap) = _baseStats(shipType);
         shipId = nextShipId++;
         _ships[shipId] = Ship({
@@ -75,6 +104,16 @@ contract ShipRegistry is ERC721, IShipRegistry {
         });
         _mint(to, shipId);
         emit ShipMinted(shipId, to, shipType);
+    }
+
+    function _requireFleetAtShipyard(address player, uint256 planetId) internal view {
+        address fleetMod = worldCore.modules(LastmoorKeys.FLEET_REGISTRY);
+        address planetMod = worldCore.modules(LastmoorKeys.PLANET_MANAGER);
+        if (fleetMod == address(0) || planetMod == address(0)) revert FleetNotAtShipyard();
+        uint256 fid = IFleetRegistry(fleetMod).ownerFleetId(player);
+        if (fid == 0) revert FleetNotAtShipyard();
+        bytes32 ch = IFleetRegistry(fleetMod).getFleet(fid).coordHash;
+        if (!IPlanetManager(planetMod).isFleetAtShipyard(fid, planetId, ch)) revert FleetNotAtShipyard();
     }
 
     function ownerOf(uint256 tokenId) public view override(ERC721, IShipRegistry) returns (address) {
@@ -142,6 +181,42 @@ contract ShipRegistry is ERC721, IShipRegistry {
     }
 
     function repairShip(uint256 shipId, uint32 newDurability, uint32 newShield) external onlyModule {
+        _applyRepair(shipId, newDurability, newShield);
+    }
+
+    /// @notice Expensive deep-space emergency repair: lifts a disabled ship (<=20%) to 21% durability (no shield regen).
+    function emergencyRepairShip(uint256 shipId) external whenNotPaused {
+        if (_ownerOf(shipId) != msg.sender) revert ShipNotOwned();
+        Ship storage s = _ships[shipId];
+        if (s.stakedPlanetId != 0 || isShipLocked(shipId)) revert ShipLocked();
+        if (!_isDisabledMem(s.durability, s.maxDurability)) revert ShipNotDisabled();
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_FUEL, EMERGENCY_REPAIR_FUEL);
+            IResourceVault(vault).burnResource(msg.sender, LastmoorKeys.ID_SILICON_IRON, EMERGENCY_REPAIR_SILICON);
+        }
+        uint32 targetDur = uint32((uint256(s.maxDurability) * 21 + 99) / 100);
+        _applyRepair(shipId, targetDur, s.shield);
+    }
+
+    /// @notice Full durability + shield restoration at a planet with a Shipyard where caller's fleet is located/docked.
+    function shipyardRepairShip(uint256 shipId, uint256 planetId) external whenNotPaused {
+        if (_ownerOf(shipId) != msg.sender) revert ShipNotOwned();
+        Ship storage s = _ships[shipId];
+        if (s.stakedPlanetId != 0 || isShipLocked(shipId)) revert ShipLocked();
+        _requireFleetAtShipyard(msg.sender, planetId);
+        uint256 missing = uint256(s.maxDurability - s.durability) + uint256(s.maxShield - s.shield);
+        if (missing == 0) revert ShipAlreadyFull();
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).burnResource(
+                msg.sender, LastmoorKeys.ID_SILICON_IRON, missing * SHIPYARD_REPAIR_SILICON_PER_PT
+            );
+        }
+        _applyRepair(shipId, s.maxDurability, s.maxShield);
+    }
+
+    function _applyRepair(uint256 shipId, uint32 newDurability, uint32 newShield) internal {
         Ship storage s = _ships[shipId];
         bool wasDisabled = _isDisabledMem(s.durability, s.maxDurability);
         s.durability = newDurability > s.maxDurability ? s.maxDurability : newDurability;
@@ -184,7 +259,6 @@ contract ShipRegistry is ERC721, IShipRegistry {
             if (s.stakedPlanetId != 0 || isShipLocked(tokenId)) revert ShipLocked();
             if (_isDisabledMem(s.durability, s.maxDurability)) revert ShipDisabled();
 
-            // Block ship transfers while sender's fleet is MOVING, P2P_LOCKED, or spatially locked in radar/combat
             address fleetMod = worldCore.modules(LastmoorKeys.FLEET_REGISTRY);
             if (fleetMod != address(0)) {
                 uint256 fid = IFleetRegistry(fleetMod).ownerFleetId(cur);
@@ -216,6 +290,7 @@ contract ShipRegistry is ERC721, IShipRegistry {
         if (shipType == LastmoorKeys.SHIP_ASSAULT) return (1000, 200, 180, 600);
         if (shipType == LastmoorKeys.SHIP_SHIELD) return (1400, 500, 120, 1600);
         if (shipType == LastmoorKeys.SHIP_DISRUPTOR) return (1100, 300, 150, 800);
+        if (shipType == LastmoorKeys.SHIP_VANGUARD) return (1800, 600, 240, 1200);
         revert InvalidShipType();
     }
 }

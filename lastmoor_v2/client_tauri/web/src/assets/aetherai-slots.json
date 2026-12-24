@@ -1,0 +1,18 @@
+{
+  "theme": "aetherai",
+  "present": {},
+  "missing": [
+    "ship_0",
+    "ship_101",
+    "ship_201",
+    "ship_301",
+    "res_0",
+    "res_1",
+    "res_2",
+    "res_3",
+    "res_10",
+    "planet_public",
+    "planet_private",
+    "planet_silentport"
+  ]
+}
