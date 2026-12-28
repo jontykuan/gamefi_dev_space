@@ -1,99 +1,106 @@
 /**
- * Lastmoor v2.3.13 — WASM ZK Prover Web Worker (bb.js 6.1.0 + noir_js 1.0.0)
- * Verified end-to-end against MoveAbsVerifier.sol via Foundry (verifierTarget: "evm").
- * Currently wired to NavigationEngine.initiateMove (move_abs); worker also supports spawn & radar_evade JSONs.
+ * Lastmoor v2.4.0 — Universal Groth16 WASM ZK Web Worker (snarkjs 0.7.5 + BN254 Poseidon2)
+ * Replaces UltraHonk (3.4M gas / 7.6 KB) with Groth16 (~222K–250K gas / 256 bytes, ~14x cheaper).
+ * Works identically on Windows Tauri WebView2, macOS/Linux Tauri, and standard browsers.
  */
+import * as snarkjs from "snarkjs";
 
-const circuitCache = new Map();
-const backendCache = new Map();
-let bbApiPromise = null;
+const CIRCUIT_ARTIFACTS = {
+  spawn: {
+    wasm: "/circuits_groth16/spawn.wasm",
+    zkey: "/circuits_groth16/spawn_final.zkey",
+    vk: "/circuits_groth16/spawn_vk.json",
+  },
+  move_abs: {
+    wasm: "/circuits_groth16/move_abs.wasm",
+    zkey: "/circuits_groth16/move_abs_final.zkey",
+    vk: "/circuits_groth16/move_abs_vk.json",
+  },
+  radar_evade: {
+    wasm: "/circuits_groth16/radar_evade.wasm",
+    zkey: "/circuits_groth16/radar_evade_final.zkey",
+    vk: "/circuits_groth16/radar_evade_vk.json",
+  },
+};
 
-async function getBarretenbergApi() {
-  if (!bbApiPromise) {
-    bbApiPromise = (async () => {
-      const { Barretenberg } = await import("@aztec-foundation/bb.js");
-      const threads =
-        typeof SharedArrayBuffer !== "undefined" && self.crossOriginIsolated
-          ? Math.min(4, navigator.hardwareConcurrency || 2)
-          : 1;
-      return Barretenberg.new({ threads });
-    })();
-  }
-  return bbApiPromise;
+const vkCache = new Map();
+
+function pad32(decOrHex) {
+  return BigInt(decOrHex).toString(16).padStart(64, "0");
 }
 
-async function loadCircuitJson(circuitName, baseUrl) {
-  if (circuitCache.has(circuitName)) return circuitCache.get(circuitName);
-  const candidates = [
-    `${baseUrl}/circuits/${circuitName}.json`,
-    `/circuits/${circuitName}.json`,
-    `./circuits/${circuitName}.json`,
-  ];
-  let lastErr = null;
-  for (const url of candidates) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) {
-        const json = await res.json();
-        if (!json?.bytecode || !json?.abi) {
-          throw new Error(`INVALID_CIRCUIT_ARTIFACT:${circuitName}`);
-        }
-        circuitCache.set(circuitName, json);
-        return json;
-      }
-    } catch (e) {
-      lastErr = e;
+function encodeGroth16Proof256(proof) {
+  // Solidity bn128 pairing expects Fq2 ordering: [pi_b[0][1], pi_b[0][0]], [pi_b[1][1], pi_b[1][0]]
+  return (
+    "0x" +
+    pad32(proof.pi_a[0]) +
+    pad32(proof.pi_a[1]) +
+    pad32(proof.pi_b[0][1]) +
+    pad32(proof.pi_b[0][0]) +
+    pad32(proof.pi_b[1][1]) +
+    pad32(proof.pi_b[1][0]) +
+    pad32(proof.pi_c[0]) +
+    pad32(proof.pi_c[1])
+  );
+}
+
+function normalizeInputsForSnarkjs(inputs) {
+  const out = {};
+  for (const [k, v] of Object.entries(inputs || {})) {
+    if (typeof v === "string" && /^0x[0-9a-fA-F]+$/.test(v.trim())) {
+      out[k] = BigInt(v.trim()).toString(10);
+    } else {
+      out[k] = String(v);
     }
-  }
-  throw new Error(`CIRCUIT_JSON_NOT_FOUND:${circuitName}:${lastErr?.message || "404"}`);
-}
-
-function bytesToHex(u8) {
-  let out = "0x";
-  for (let i = 0; i < u8.length; i++) {
-    out += u8[i].toString(16).padStart(2, "0");
   }
   return out;
 }
 
-self.onmessage = async (ev) => {
-  const { id, circuitName, inputs, baseUrl = "" } = ev.data || {};
+async function loadVk(circuitName, vkUrl) {
+  if (vkCache.has(circuitName)) return vkCache.get(circuitName);
+  const res = await fetch(vkUrl);
+  if (!res.ok) throw new Error(`CIRCUIT_VK_FETCH_FAILED:${circuitName}:HTTP_${res.status}`);
+  const vk = await res.json();
+  vkCache.set(circuitName, vk);
+  return vk;
+}
+
+async function handleProve({ circuitName, inputs }) {
+  const art = CIRCUIT_ARTIFACTS[circuitName];
+  if (!art) throw new Error(`UNKNOWN_ZK_CIRCUIT:${circuitName}`);
+
+  const t0 = Date.now();
+  const normInputs = normalizeInputsForSnarkjs(inputs);
+  const [{ proof, publicSignals }, vk] = await Promise.all([
+    snarkjs.groth16.fullProve(normInputs, art.wasm, art.zkey),
+    loadVk(circuitName, art.vk),
+  ]);
+
+  // Fail-closed local self-verification before returning proof to caller
+  const ok = await snarkjs.groth16.verify(vk, publicSignals, proof);
+  if (!ok) {
+    throw new Error(`GROTH16_SELF_VERIFY_FAILED:${circuitName}`);
+  }
+
+  const proofHex = encodeGroth16Proof256(proof);
+  if (proofHex.length !== 2 + 512) {
+    throw new Error(`INVALID_GROTH16_PROOF_BYTES:${(proofHex.length - 2) / 2}`);
+  }
+
+  return {
+    proofHex,
+    publicInputs: publicSignals.map((s) => "0x" + pad32(s)),
+    elapsedMs: Date.now() - t0,
+    proofBytes: 256,
+  };
+}
+
+self.onmessage = async (event) => {
+  const { id, type, payload } = event.data || {};
+  if (type !== "PROVE") return;
   try {
-    if (!circuitName || !inputs) {
-      throw new Error("ZK_WORKER_INVALID_REQUEST: missing circuitName or inputs");
-    }
-    const [circuit, { Noir }, { UltraHonkBackend }, api] = await Promise.all([
-      loadCircuitJson(circuitName, baseUrl),
-      import("@noir-lang/noir_js"),
-      import("@aztec-foundation/bb.js"),
-      getBarretenbergApi(),
-    ]);
-
-    const noir = new Noir(circuit);
-    const { witness } = await noir.execute(inputs);
-
-    let backend = backendCache.get(circuitName);
-    if (!backend) {
-      backend = new UltraHonkBackend(circuit.bytecode, api);
-      backendCache.set(circuitName, backend);
-    }
-
-    // Verified against deployed BaseZKHonkVerifier (MoveAbsVerifier.sol): verifierTarget: "evm"
-    const proofData = await backend.generateProof(witness, { verifierTarget: "evm" });
-    const localOk = await backend.verifyProof(proofData, { verifierTarget: "evm" });
-    if (!localOk) {
-      throw new Error(`ZK_LOCAL_SELF_VERIFY_FAILED:${circuitName}`);
-    }
-
-    const proofHex = bytesToHex(proofData.proof);
-    self.postMessage({
-      id,
-      ok: true,
-      proofHex,
-      publicInputs: proofData.publicInputs || [],
-      circuitName,
-      backend: "bbjs_6.1.0_ultrahonk_evm",
-    });
+    const result = await handleProve(payload);
+    self.postMessage({ id, ok: true, result });
   } catch (err) {
     self.postMessage({
       id,
