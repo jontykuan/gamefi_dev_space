@@ -43,6 +43,24 @@ import {
   sendCommitFormation,
   sendRevealFormation,
   sendSettleCombatBatch,
+  sendResolveTimeout,
+  fetchRadarChallengeParams,
+  sendMintPioneer,
+  sendRespondRadarPing,
+  sendStartMining,
+  sendStartRefining,
+  sendCompleteTow,
+  sendCraftTowBeacon,
+  sendClaimPortRepair,
+  sendFillSectorOrder,
+  sendFillDeepSpaceOrder,
+  sendListAsset,
+  sendCancelListing,
+  sendWithdrawEth,
+  ethCall,
+  encodeOwnerFleetId,
+  decodeWordUint,
+  ONE_E18,
   FailClosedTxLock,
   createInitialDraftStore,
   assertValidAddress,
@@ -54,9 +72,18 @@ import {
   tauriVaultSaveCombatSalt,
 } from "./src/tauri-bridge.mjs";
 import {
+  buildSpawnCircuitInputs,
   buildMoveAbsCircuitInputs,
+  buildRadarEvadeCircuitInputs,
   proveCircuitWasm,
 } from "./src/zk-prover.mjs";
+import {
+  hasEncryptedFleetSecret,
+  saveFleetSecretEncrypted,
+  loadFleetSecretEncrypted,
+  exportFleetSecretBackup,
+  importFleetSecretBackup,
+} from "./src/fleet-secret-store.mjs";
 import {
   DEFAULT_BASE_SEPOLIA_RPC,
   getSavedWcProjectId,
@@ -126,6 +153,7 @@ const state = {
 
   // Live Chain vs Offline Demo
   connectionMode: "OFFLINE_DEMO",
+  readOnly: false,
   rpcUrl: "http://127.0.0.1:8545",
   provider: null,
   manifest: null,
@@ -151,6 +179,11 @@ const state = {
   coordExposed: false,
   exposureReason: "",
   coordHash: "0x" + initialSalt.slice(2, 10) + "…" + initialSalt.slice(-6),
+  rawCoordHash: null,
+  secretVerified: false,
+  vaultPassphrase: null,
+  moveNonce: 0,
+  pendingEthWei: 0n,
   dockedPlanetId: null,
   freeDeparturesLeft: 3,
   derelict: false,
@@ -225,7 +258,8 @@ const state = {
   txLogs: [],
 };
 
-const isLive = () => state.connectionMode === "LIVE_CHAIN" && Boolean(state.provider && state.manifest);
+const isLive = () => (state.connectionMode === "LIVE_CHAIN" || state.connectionMode === "LIVE_READONLY") && Boolean(state.provider && state.manifest);
+const isReadOnly = () => state.connectionMode === "LIVE_READONLY" || Boolean(state.readOnly);
 const modAddr = (key) => state.manifest?.modules?.[key] || state.manifest?.[key.toLowerCase()];
 
 // ─── CHAIN STATE MAPPING (SEPARATES LIVE CONFIRM VS DEMO) ────────────────────
@@ -267,6 +301,11 @@ function logTx(msg) {
  * so a transient RPC read failure NEVER marks a confirmed tx as FAILED or lures user into double-sending!
  */
 async function runGuardedAction(actionName, { proveFn = null, liveFn, demoFn }) {
+  if (isReadOnly()) {
+    logTx(`[READONLY] ${actionName} 已阻斷：目前為 RPC 唯讀模式，請改用 EIP-1193 錢包或 WalletConnect 掃碼連線以簽署送出交易。`);
+    renderAll();
+    return null;
+  }
   let txResult = null;
   try {
     txResult = await txLock.run({
@@ -368,21 +407,33 @@ function detachProviderListeners() {
 function invalidateLiveSession(reason) {
   detachProviderListeners();
   state.connectionMode = "OFFLINE_DEMO";
+  state.readOnly = false;
   state.provider = null;
   state.manifest = null;
   state.poseidon2LiveVerified = false;
-  // H2: Clear stale live-chain UI state so old chain data never lingers on screen
+  // H2 & WO-B4: Clear ALL stale live-chain & demo UI state so old chain data never lingers on screen
   state.fleetId = 0;
+  state.flagshipId = 0;
   state.ships = [];
   state.orders = [];
   state.secondaryListings = [];
   state.scannedTargets = [];
   state.planets = [];
+  state.sites = [];
+  state.pinned = [];
   state.enemyRoster = [];
+  state.resources = { 0: 0, 1: 0, 2: 0, 3: 0, 10: 0 };
+  state.t3Resources = {};
+  state.items = {};
+  state.pendingEthWei = 0n;
+  state.rawCoordHash = null;
+  state.secretVerified = false;
+  state.coordSynced = false;
   state.dockedPlanetId = null;
   state.sovereignPlanetId = null;
   state.incomingChallenge = null;
   state.hasPendingMove = false;
+  state.alliance = { name: "未加入聯盟", tag: "NONE", emblemId: 0, members: 0, proposals: [] };
   logTx(reason);
   renderAll();
 }
@@ -412,26 +463,93 @@ async function refreshLiveChainState() {
     state.hasPendingMove = live.hasPendingMove;
     state.chainHasDisabledShip = live.hasDisabledActiveShip;
     if (live.axisRates) state.axisRates = live.axisRates;
-    state.resources = { ...state.resources, ...live.resources };
+    // WO-B4: Strict overwrite — ZERO Demo resource/item/site/alliance leakage in LIVE_CHAIN!
+    state.resources = { ...live.resources };
+    state.t3Resources = {};
+    state.items = {};
+    state.sites = [];
+    state.pinned = [];
+    state.pendingEthWei = live.pendingEthWei ?? 0n;
+    state.alliance = { name: "未加入聯盟", tag: "NONE", emblemId: 0, members: 0, proposals: [] };
 
-    if (live.fleetInfo) {
+    if (live.fleetId > 0 && live.fleetInfo) {
       state.freeDeparturesLeft = live.fleetInfo.freeDepartures;
       state.moveNonce = live.fleetInfo.moveNonce ?? 0;
+      state.rawCoordHash = live.fleetInfo.coordHash;
       state.coordHash = `${live.fleetInfo.coordHash.slice(0, 10)}…${live.fleetInfo.coordHash.slice(-6)}`;
       state.delegateAddr = live.fleetInfo.radarDelegate;
       state.radarDelegateActive = !/^0x0{40}$/i.test(live.fleetInfo.radarDelegate);
 
-      // Sync sector center from real on-chain sectorId so demo [32768,32768,32768] does not leak when fleet is elsewhere
-      const sid = BigInt(live.fleetInfo.sectorId ?? 0n);
-      if (sid > 0n && coordToSector(state.coord) !== sid) {
-        const sx = Number((sid >> 32n) & 0xffffn);
-        const sy = Number((sid >> 16n) & 0xffffn);
-        const sz = Number(sid & 0xffffn);
-        state.coord = [sx * 8 + 4, sy * 8 + 4, sz * 8 + 4];
-        state.coordSynced = false;
-      } else {
-        state.coordSynced = true;
+      // WO-B1 & WO-B4: Auto-restore durable (coord, salt) and cryptographically verify against on-chain coordHash
+      const hasher = modAddr("POSEIDON2_HASHER");
+      const expectedHash = live.fleetInfo.coordHash.toLowerCase();
+      let restoredOk = false;
+      const hasEnc = hasEncryptedFleetSecret({ chainId: live.chainId, account: state.account, fleetId: live.fleetId });
+      if (hasEnc && state.vaultPassphrase && hasher) {
+        const savedSecret = await loadFleetSecretEncrypted({
+          chainId: live.chainId,
+          account: state.account,
+          fleetId: live.fleetId,
+          passphrase: state.vaultPassphrase,
+        }).catch(() => null);
+        if (savedSecret) {
+          const checkHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: savedSecret.coord, salt: savedSecret.salt }).catch(() => null);
+          if (checkHash && checkHash.toLowerCase() === expectedHash) {
+            state.coord = [...savedSecret.coord];
+            state.salt = savedSecret.salt;
+            usedSalts.add(savedSecret.salt);
+            state.coordSynced = true;
+            state.secretVerified = true;
+            restoredOk = true;
+          }
+        }
       }
+      if (!restoredOk && hasher) {
+        const memHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: state.coord, salt: state.salt }).catch(() => null);
+        if (memHash && memHash.toLowerCase() === expectedHash) {
+          if (state.vaultPassphrase) {
+            await saveFleetSecretEncrypted({
+              chainId: live.chainId,
+              account: state.account,
+              fleetId: live.fleetId,
+              coord: state.coord,
+              salt: state.salt,
+              coordHash: expectedHash,
+              passphrase: state.vaultPassphrase,
+            }).catch(() => {});
+          }
+          state.coordSynced = true;
+          state.secretVerified = true;
+          restoredOk = true;
+        }
+      }
+      if (!restoredOk) {
+        state.secretVerified = false;
+        const sid = BigInt(live.fleetInfo.sectorId ?? 0n);
+        if (sid > 0n && coordToSector(state.coord) !== sid) {
+          const sx = Number((sid >> 32n) & 0xffffn);
+          const sy = Number((sid >> 16n) & 0xffffn);
+          const sz = Number(sid & 0xffffn);
+          state.coord = [sx * 8 + 4, sy * 8 + 4, sz * 8 + 4];
+        }
+        state.coordSynced = false;
+        if (hasEnc && !state.vaultPassphrase) {
+          logTx("[VAULT-LOCKED] 偵測到 AES-256-GCM 加密艦隊密鑰，請至 [6] 系統 → 金鑰委託 輸入密碼解鎖。");
+        } else {
+          logTx("[SECRET-MISSING] 本地找不到與鏈上 coordHash 相符的座標/Salt 密鑰，請至 [6] 系統 → 金鑰委託 匯入加密備份檔。");
+        }
+      }
+    } else {
+      // Unspawned live wallet: clean zero state
+      state.flagshipId = 0;
+      state.freeDeparturesLeft = 0;
+      state.moveNonce = 0;
+      state.rawCoordHash = null;
+      state.coordHash = "未鑄造（需先執行先驅艦出生）";
+      state.coordSynced = false;
+      state.secretVerified = false;
+      state.delegateAddr = "0x0000000000000000000000000000000000000000";
+      state.radarDelegateActive = false;
     }
 
     // Overwrite DEMO fixtures with real on-chain arrays (never keep stale demo ships/planets/enemyRoster!)
@@ -498,26 +616,29 @@ async function refreshLiveChainState() {
 async function connectProvider(provider, label) {
   detachProviderListeners();
   state.poseidon2LiveVerified = false;
+  state.readOnly = false;
   try {
     const chainHex = await provider.request({ method: "eth_chainId", params: [] });
     const chainId = Number(BigInt(chainHex));
     const manifest = await loadDeploymentManifest(chainId);
     let accounts = await provider.request({ method: "eth_accounts" }).catch(() => []);
-    if (!accounts?.[0] && !provider.isDirectRpc) {
+    let acct = accounts?.[0] || null;
+    if (!acct && !provider.isDirectRpc) {
+      // EIP-1193 fallback (required for Phantom and locked injected wallets)
       accounts = await provider.request({ method: "eth_requestAccounts" }).catch(() => []);
+      acct = accounts?.[0] || null;
     }
-    let acct = accounts?.[0];
-    if (!acct && provider.isDirectRpc) {
-      const ro = (localStorage.getItem("readonlyAccount") || "").trim();
-      if (/^0x[0-9a-fA-F]{40}$/.test(ro)) { acct = ro; state.readOnly = true; }
+    const readOnlyMode = !acct && Boolean(provider.isDirectRpc);
+    if (!acct && !readOnlyMode) {
+      throw new Error("NO_SIGNER_ACCOUNT_AVAILABLE");
     }
-    if (!acct) throw new Error("NO_SIGNER_ACCOUNT_AVAILABLE（唯讀模式請先填帳號地址）");
 
     state.provider = provider;
     state.manifest = manifest;
-    state.account = acct;
+    state.account = acct || "0x0000000000000000000000000000000000000000";
     state.chainId = chainId;
-    state.connectionMode = "LIVE_CHAIN";
+    state.readOnly = readOnlyMode;
+    state.connectionMode = readOnlyMode ? "LIVE_READONLY" : "LIVE_CHAIN";
 
     // H2: Bind EIP-1193 chainChanged & accountsChanged listeners to immediately unload stale manifest on switch
     if (typeof provider.on === "function") {
@@ -557,11 +678,16 @@ async function connectProvider(provider, label) {
     }
 
     await refreshLiveChainState();
-    logTx(`已連線 ${label} · Chain #${state.chainId} · 帳號 ${acct.slice(0, 8)}… · Fleet #${state.fleetId} · 實鏈艦隻 ${state.ships.length} 艘 · Poseidon2=${state.poseidon2LiveVerified ? "OK" : "BLOCKED"}`);
+    if (readOnlyMode) {
+      logTx(`已連線 ${label}（RPC 唯讀模式）· Chain #${state.chainId} · 僅檢視鏈上狀態（送出交易請連線錢包）· Poseidon2=${state.poseidon2LiveVerified ? "OK" : "BLOCKED"}`);
+    } else {
+      logTx(`已連線 ${label} · Chain #${state.chainId} · 帳號 ${acct.slice(0, 8)}… · Fleet #${state.fleetId} · 實鏈艦隻 ${state.ships.length} 艘 · Poseidon2=${state.poseidon2LiveVerified ? "OK" : "BLOCKED"}`);
+    }
     renderAll();
   } catch (err) {
     detachProviderListeners();
     state.connectionMode = "OFFLINE_DEMO";
+    state.readOnly = false;
     state.provider = null;
     state.manifest = null;
     state.poseidon2LiveVerified = false;
@@ -608,14 +734,48 @@ function markCoordExposed(reason) {
   state.coordExposed = true;
   state.exposureReason = reason;
 }
-function rotateSaltAfterMove(newCoord, preGeneratedSalt = null) {
+function ensureVaultPassphrase(promptText = "請輸入艦隊密鑰金庫密碼（AES-256-GCM，至少 4 字元）：") {
+  if (state.vaultPassphrase && state.vaultPassphrase.length >= 4) return state.vaultPassphrase;
+  const entered = (typeof window !== "undefined" && typeof window.prompt === "function")
+    ? (window.prompt(promptText, "") || "")
+    : "";
+  if (entered.length < 4) {
+    throw new Error("VAULT_PASSPHRASE_REQUIRED: 至少需輸入 4 字元密碼以加密儲存艦隊座標/Salt");
+  }
+  state.vaultPassphrase = entered;
+  return entered;
+}
+
+async function rotateSaltAfterMove(newCoord, preGeneratedSalt = null, verifiedCoordHash = null) {
   const nextSalt = preGeneratedSalt || generateBrowserFreshSalt(usedSalts);
   usedSalts.add(nextSalt);
   state.coord = [...newCoord];
   state.salt = nextSalt;
   state.coordExposed = false;
   state.exposureReason = "";
-  state.coordHash = "0x" + nextSalt.slice(2, 10) + "…" + nextSalt.slice(-6);
+  state.rawCoordHash = verifiedCoordHash || state.rawCoordHash;
+  state.coordHash = verifiedCoordHash
+    ? `${verifiedCoordHash.slice(0, 10)}…${verifiedCoordHash.slice(-6)}`
+    : "0x" + nextSalt.slice(2, 10) + "…" + nextSalt.slice(-6);
+  if (isLive() && state.fleetId > 0) {
+    try {
+      const pass = ensureVaultPassphrase("請輸入金庫密碼以 AES-256-GCM 加密保存新座標與 Salt：");
+      await saveFleetSecretEncrypted({
+        chainId: state.chainId,
+        account: state.account,
+        fleetId: state.fleetId,
+        coord: newCoord,
+        salt: nextSalt,
+        coordHash: verifiedCoordHash || "",
+        passphrase: pass,
+      });
+      state.secretVerified = true;
+      state.coordSynced = true;
+    } catch (encErr) {
+      state.secretVerified = false;
+      logTx(`[VAULT-WARN] 新座標加密存檔失敗（${encErr.message}），請立即至 [6] 系統 → 金鑰委託 解鎖並備份！`);
+    }
+  }
   const docked = state.planets.find((p) => p.coord[0] === newCoord[0] && p.coord[1] === newCoord[1] && p.coord[2] === newCoord[2]);
   state.dockedPlanetId = docked ? docked.id : null;
 }
@@ -1076,7 +1236,20 @@ function renderFleetRoster(body) {
       </div>`;
   }).join("") || '<div class="notice-box warn">此帳號目前尚未持有任何鏈上艦隻。</div>';
 
+  const spawnPanel = state.fleetId === 0 ? `
+    <div class="sec-box">
+      <div class="sec-head"><span>新玩家啟航：先驅艦出生（ZK spawn 證明）</span><span class="mono">FleetRegistry.mintPioneer</span></div>
+      <div class="notice-box emerald">此錢包尚未鑄造艦隊。請選擇主星區出生座標（X/Y/Z 皆須在 32768–32775），系統將在瀏覽器產生 spawn ZK 證明並鑄造先驅艦。</div>
+      <div class="coord-inputs">
+        <div class="coord-field"><span>出生 X</span><input type="number" id="spawnX" min="32768" max="32775" value="32768" /></div>
+        <div class="coord-field"><span>出生 Y</span><input type="number" id="spawnY" min="32768" max="32775" value="32768" /></div>
+        <div class="coord-field"><span>出生 Z</span><input type="number" id="spawnZ" min="32768" max="32775" value="32768" /></div>
+      </div>
+      <button class="primary" id="btnMintPioneer" style="width:100%;">鑄造先驅艦並啟航 (mintPioneer)</button>
+    </div>` : "";
+
   body.innerHTML = `
+    ${spawnPanel}
     <div class="sec-box">
       <div class="sec-head"><span>現役艦隊編組（${state.ships.length} 艘）</span><span class="mono">FLEET #${state.fleetId}</span></div>
       <div class="item-list">${rows}</div>
@@ -1092,6 +1265,76 @@ function renderFleetRoster(body) {
 
   body.querySelectorAll("[data-set-flagship]").forEach((btn) => {
     btn.addEventListener("click", () => { state.flagshipId = Number(btn.getAttribute("data-set-flagship")); renderAll(); });
+  });
+
+  $("btnMintPioneer")?.addEventListener("click", () => {
+    const spawnCoord = assertValidCoord([
+      Number($("spawnX")?.value ?? 32768),
+      Number($("spawnY")?.value ?? 32768),
+      Number($("spawnZ")?.value ?? 32768),
+    ], "spawnCoord");
+    runGuardedAction("FleetRegistry.mintPioneer", {
+      proveFn: async () => {
+        const spawnSalt = generateBrowserFreshSalt(usedSalts);
+        const hasher = modAddr("POSEIDON2_HASHER");
+        const coordHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: spawnCoord, salt: spawnSalt });
+        const inputs = buildSpawnCircuitInputs({
+          coord: spawnCoord,
+          salt: spawnSalt,
+          coordHash,
+          player: state.account,
+          chainId: state.chainId,
+        });
+        logTx("[ZK-WASM] 正在 Web Worker 產生 spawn UltraHonk (evm) 證明…");
+        const proofOut = await proveCircuitWasm({ circuitName: "spawn", inputs, timeoutMs: 120_000 });
+        return { proofHex: proofOut.proofHex, spawnSalt, coordHash };
+      },
+      liveFn: async (proofCtx) => {
+        const fleetReg = modAddr("FLEET_REGISTRY");
+        const res = await sendMintPioneer({
+          provider: state.provider,
+          from: state.account,
+          fleetRegistry: fleetReg,
+          poseidon2Hasher: modAddr("POSEIDON2_HASHER"),
+          proof: proofCtx.proofHex,
+          coord: spawnCoord,
+          salt: proofCtx.spawnSalt,
+          coordHash: proofCtx.coordHash,
+        });
+        // Persist (coord, salt) durably immediately after on-chain confirmation!
+        const fidRaw = await ethCall(state.provider, fleetReg, encodeOwnerFleetId(state.account)).catch(() => "0x0");
+        const newFleetId = Number(decodeWordUint(fidRaw, 0));
+        if (newFleetId > 0) {
+          state.fleetId = newFleetId;
+          state.coord = [...spawnCoord];
+          state.salt = proofCtx.spawnSalt;
+          state.rawCoordHash = proofCtx.coordHash;
+          state.coordSynced = true;
+          try {
+            const pass = ensureVaultPassphrase("先驅艦已出生！請設定金庫密碼以 AES-256-GCM 加密保存座標與 Salt：");
+            await saveFleetSecretEncrypted({
+              chainId: state.chainId,
+              account: state.account,
+              fleetId: newFleetId,
+              coord: spawnCoord,
+              salt: proofCtx.spawnSalt,
+              coordHash: proofCtx.coordHash,
+              passphrase: pass,
+            });
+            state.secretVerified = true;
+          } catch (encErr) {
+            state.secretVerified = false;
+            logTx(`[VAULT-WARN] 加密保存失敗（${encErr.message}），請立即至 [6] 系統 → 金鑰委託 設定密碼並匯出備份！`);
+          }
+        }
+        return res;
+      },
+      demoFn: async () => {
+        state.fleetId = 1;
+        rotateSaltAfterMove(spawnCoord);
+        logTx(`已於 (${spawnCoord.join(",")}) 鑄造先驅艦並啟航`);
+      },
+    });
   });
 }
 
@@ -1139,6 +1382,17 @@ function renderFleetRepair(body) {
         <label>目標星球ID</label>
         <input type="number" id="towTargetPlanetId" min="0" value="${drafts.shipyardDraft.towTargetPlanetId}" />
         <button class="amber" id="btnActivateTow">啟動拖曳</button>
+        <button class="emerald" id="btnCompleteTow">完成拖曳</button>
+      </div>
+      <div class="form-row">
+        <label>鑄造信標星球</label>
+        <input type="number" id="craftBeaconPlanetId" min="0" value="${state.dockedPlanetId ?? 0}" />
+        <button id="btnCraftTowBeacon">鑄造拖曳信標 (craftTowBeacon)</button>
+      </div>
+      <div class="form-row">
+        <label>維修池期數</label>
+        <input type="number" id="claimRepairEpoch" min="0" value="0" />
+        <button id="btnClaimPortRepair">領取維修補貼 (claimPortRepair)</button>
       </div>
       <div style="display:flex;gap:6px;">
         <button class="primary" id="btnJoinPortRepair" style="flex:1;">加入港口維修池 (joinPortRepair)</button>
@@ -1207,6 +1461,29 @@ function renderFleetRepair(body) {
         state.ships.forEach((s) => { s.durability = s.maxDurability; s.shield = s.maxShield; });
         logTx("已加入寂靜港公共維修池並完成修復");
       },
+    });
+  });
+
+  $("btnCompleteTow")?.addEventListener("click", () => {
+    runGuardedAction("CombatRadar.completeTow", {
+      liveFn: () => sendCompleteTow({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId }),
+      demoFn: async () => { logTx(`艦隊 #${state.fleetId} 已完成拖曳返港 (completeTow)`); },
+    });
+  });
+
+  $("btnCraftTowBeacon")?.addEventListener("click", () => {
+    const pid = Math.max(0, Number($("craftBeaconPlanetId")?.value || 0));
+    runGuardedAction("FuelEconomy.craftTowBeacon", {
+      liveFn: () => sendCraftTowBeacon({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), planetId: pid }),
+      demoFn: async () => { state.resources[10] = (state.resources[10] || 0) + 1; logTx(`已於星球 #${pid} 鑄造拖曳信標`); },
+    });
+  });
+
+  $("btnClaimPortRepair")?.addEventListener("click", () => {
+    const epoch = Math.max(0, Number($("claimRepairEpoch")?.value || 0));
+    runGuardedAction("FuelEconomy.claimPortRepair", {
+      liveFn: () => sendClaimPortRepair({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), epoch }),
+      demoFn: async () => { logTx(`已領取港口維修池第 #${epoch} 期補貼`); },
     });
   });
 
@@ -1332,7 +1609,7 @@ function renderFleetNav(body) {
           nextSalt: proofCtx.nextSalt,
           absDelta,
         });
-        rotateSaltAfterMove(dest, proofCtx.nextSalt);
+        await rotateSaltAfterMove(dest, proofCtx.nextSalt, res.newCoordHash);
         return res;
       },
       demoFn: async () => {
@@ -1465,7 +1742,7 @@ function renderCargoMarket(body) {
                   <div class="item-title">#${o.id} 售 ${o.sell} → 換 ${o.ask}</div>
                   <div class="item-sub">掛單者 ${o.maker} · ${o.tax}</div>
                 </div>
-                <button class="danger" data-cancel-order="${o.id}" data-mode="SECTOR">撤單</button>
+                <div style="display:flex;gap:4px;"><button class="emerald" data-fill-order="${o.id}" data-mode="SECTOR">吃單</button><button class="danger" data-cancel-order="${o.id}" data-mode="SECTOR">撤單</button></div>
               </div>`
           ).join("") || '<div class="item-sub">目前無星區掛單</div>'}
         </div>
@@ -1506,7 +1783,7 @@ function renderCargoMarket(body) {
                   <div class="item-title">#${o.id} 售 ${o.sell} → 換 ${o.ask}</div>
                   <div class="item-sub">掛單者 ${o.maker} · ${o.tax}</div>
                 </div>
-                <button class="danger" data-cancel-order="${o.id}" data-mode="DEEPSPACE">撤單</button>
+                <div style="display:flex;gap:4px;"><button class="emerald" data-fill-order="${o.id}" data-mode="DEEPSPACE">吃單</button><button class="danger" data-cancel-order="${o.id}" data-mode="DEEPSPACE">撤單</button></div>
               </div>`
           ).join("") || '<div class="item-sub">目前無深空掛單</div>'}
         </div>
@@ -1538,10 +1815,35 @@ function renderCargoMarket(body) {
                   <div class="item-title">#${l.listingId} ${l.title}</div>
                   <div class="item-sub">賣家 ${l.seller} · 售價 ${l.priceLabel} ${l.payMode === 0 ? "(附 ETH msg.value)" : ""}</div>
                 </div>
-                <button class="primary" data-buy-asset="${l.listingId}">購買</button>
+                <div style="display:flex;gap:4px;">
+                  <button class="primary" data-buy-asset="${l.listingId}">購買</button>
+                  <button class="danger" data-cancel-listing="${l.listingId}">撤單</button>
+                </div>
               </div>`
           ).join("") || '<div class="item-sub">目前無活躍二級資產掛單</div>'}
         </div>
+      </div>
+      <div class="sec-box">
+        <div class="sec-head"><span>上架艦船 NFT (listAsset)</span><span class="mono">ShipRegistry ERC-721</span></div>
+        <div class="form-row">
+          <label>艦船 Token ID</label>
+          <input type="number" id="listShipTokenId" min="1" value="${state.ships[0]?.shipId || 1}" style="max-width:90px;" />
+          <label>計價</label>
+          <select id="listShipPayMode">
+            <option value="0">ETH (Wei×1e18)</option>
+            <option value="1">FUEL</option>
+            <option value="2">海克斯鋼</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>售價 (單位)</label>
+          <input type="number" id="listShipPrice" step="0.01" min="0.0001" value="0.05" />
+          <button class="primary" id="btnListAsset">上架掛賣</button>
+        </div>
+      </div>
+      <div class="sec-box">
+        <div class="sec-head"><span>賣方 ETH 收益提領</span><span class="mono">${(Number(state.pendingEthWei || 0n) / 1e18).toFixed(4)} ETH</span></div>
+        <button class="emerald" id="btnWithdrawEth" style="width:100%;">提領待領 ETH 收益 (withdrawEth)</button>
       </div>`;
   }
 
@@ -1570,6 +1872,58 @@ function renderCargoMarket(body) {
           logTx(`已於二級市集成交資產掛單 #${lid}`);
         },
       });
+    });
+  });
+
+  body.querySelectorAll("[data-fill-order]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const oid = Number(btn.getAttribute("data-fill-order"));
+      const mode = btn.getAttribute("data-mode");
+      const isDs = mode === "DEEPSPACE";
+      runGuardedAction(isDs ? "MarketExchange.fillDeepSpaceOrder" : "MarketExchange.fillSectorOrder", {
+        liveFn: () => isDs
+          ? sendFillDeepSpaceOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), orderId: oid, takerFleetId: state.fleetId })
+          : sendFillSectorOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), orderId: oid, takerFleetId: state.fleetId }),
+        demoFn: async () => {
+          state.orders = state.orders.filter((x) => x.id !== oid);
+          logTx(`已吃單成交 ${mode} 掛單 #${oid}`);
+        },
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-cancel-listing]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lid = Number(btn.getAttribute("data-cancel-listing"));
+      runGuardedAction("AssetMarketplace.cancelListing", {
+        liveFn: () => sendCancelListing({ provider: state.provider, from: state.account, assetMarketplace: modAddr("ASSET_MARKETPLACE"), listingId: lid }),
+        demoFn: async () => {
+          state.secondaryListings = state.secondaryListings.filter((x) => x.listingId !== lid);
+          logTx(`已撤銷二級資產掛單 #${lid}`);
+        },
+      });
+    });
+  });
+
+  $("btnListAsset")?.addEventListener("click", () => {
+    const tokenId = assertPositiveInt($("listShipTokenId")?.value, "tokenId");
+    const payMode = Number($("listShipPayMode")?.value ?? 0);
+    const priceFloat = Number($("listShipPrice")?.value || 0);
+    if (!Number.isFinite(priceFloat) || priceFloat <= 0) { logTx("[FAIL] 售價須大於 0"); return; }
+    const priceWei = BigInt(Math.round(priceFloat * 1e6)) * (10n ** 12n);
+    runGuardedAction("AssetMarketplace.listAsset", {
+      liveFn: () => sendListAsset({ provider: state.provider, from: state.account, assetMarketplace: modAddr("ASSET_MARKETPLACE"), nft: modAddr("SHIP_REGISTRY"), tokenId, priceWei, payMode }),
+      demoFn: async () => {
+        state.secondaryListings.unshift({ listingId: 100 + state.secondaryListings.length, kind: "ship", shipType: 101, title: `艦船 NFT #${tokenId}`, seller: state.account.slice(0, 6) + "…" + state.account.slice(-4), priceLabel: `${priceFloat}`, payMode });
+        logTx(`已上架艦船 NFT #${tokenId}`);
+      },
+    });
+  });
+
+  $("btnWithdrawEth")?.addEventListener("click", () => {
+    runGuardedAction("AssetMarketplace.withdrawEth", {
+      liveFn: () => sendWithdrawEth({ provider: state.provider, from: state.account, assetMarketplace: modAddr("ASSET_MARKETPLACE") }),
+      demoFn: async () => { state.pendingEthWei = 0n; logTx("已提領二級市場 ETH 收益"); },
     });
   });
 
@@ -1713,13 +2067,38 @@ function renderSectorOps(body) {
   } else if (sub === "mine") {
     body.innerHTML = `
       <div class="sec-box">
-        <div class="sec-head"><span>${docked.name} · 採礦結算</span><span class="mono">PlanetManager.settleMining(fleetId)</span></div>
+        <div class="sec-head"><span>${docked.name} · 採礦與精煉作業</span><span class="mono">PlanetManager</span></div>
         <div class="kv-grid">
           <div class="kv"><span class="k">執行艦隊</span><span class="v">Fleet #${state.fleetId}</span></div>
           <div class="kv"><span class="k">停泊星球</span><span class="v">#${docked.id}</span></div>
         </div>
-        <button class="emerald" id="btnHarvestMine">結算艦隊採礦產出 (settleMining)</button>
+        <div style="display:flex;gap:6px;margin-bottom:8px;">
+          <button class="primary" id="btnStartMining" style="flex:1;">開始採礦 (startMining)</button>
+          <button class="emerald" id="btnHarvestMine" style="flex:1;">結算採礦 (settleMining)</button>
+        </div>
+        <div class="form-row">
+          <label>精煉配方</label>
+          <select id="refineRecipeId">
+            <option value="0">Recipe #0 · 基礎精煉</option>
+            <option value="1">Recipe #1 · 海克斯鋼冶煉</option>
+            <option value="2">Recipe #2 · FUEL 合成</option>
+          </select>
+          <button class="amber" id="btnStartRefining">開始精煉 (startRefining)</button>
+        </div>
       </div>`;
+    $("btnStartMining")?.addEventListener("click", () => {
+      runGuardedAction("PlanetManager.startMining", {
+        liveFn: () => sendStartMining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId, planetId: docked.id }),
+        demoFn: async () => { logTx(`Fleet #${state.fleetId} 已於星球 #${docked.id} 開始採礦`); },
+      });
+    });
+    $("btnStartRefining")?.addEventListener("click", () => {
+      const recipeId = Number($("refineRecipeId")?.value || 0);
+      runGuardedAction("PlanetManager.startRefining", {
+        liveFn: () => sendStartRefining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId, planetId: docked.id, recipeId }),
+        demoFn: async () => { logTx(`Fleet #${state.fleetId} 已於星球 #${docked.id} 啟動精煉配方 #${recipeId}`); },
+      });
+    });
     $("btnHarvestMine")?.addEventListener("click", () => {
       runGuardedAction("PlanetManager.settleMining", {
         // FIXED: passes fleetId (NOT planetId!)
@@ -1835,6 +2214,15 @@ function renderDetectRadar(body) {
         <div class="coord-field"><span>目標 Z</span><input type="number" id="dirTz" min="0" max="65535" value="${tc[2]}" /></div>
       </div>
       <button class="amber" id="btnDirectChallenge">指定座標發起挑戰（需確認公開）</button>
+    </div>
+
+    <div class="sec-box">
+      <div class="sec-head"><span>防禦：雷達 Ping 零知識閃避 (radar_evade)</span><span class="mono">respondRadarPing</span></div>
+      <div class="form-row">
+        <label>挑戰 ID</label>
+        <input type="number" id="evadeChallengeId" min="1" value="${drafts.combatDraft.activeChallengeId || 1}" />
+        <button class="emerald" id="btnRespondRadarPing">提交 ZK 閃避證明</button>
+      </div>
     </div>`;
 
   $("radRangeMode")?.addEventListener("change", (e) => { drafts.radarDraft.rangeMode = Number(e.target.value); });
@@ -1892,6 +2280,42 @@ function renderDetectRadar(body) {
       });
     });
   });
+
+  $("btnRespondRadarPing")?.addEventListener("click", () => {
+    const cid = assertPositiveInt($("evadeChallengeId")?.value, "challengeId");
+    runGuardedAction("CombatRadar.respondRadarPing", {
+      proveFn: async () => {
+        const params = await fetchRadarChallengeParams({
+          provider: state.provider,
+          combatRadar: modAddr("COMBAT_RADAR"),
+          challengeId: cid,
+        });
+        const coordHash = state.rawCoordHash || params.targetCoordHashSnapshot;
+        const inputs = buildRadarEvadeCircuitInputs({
+          coordHash,
+          scanCenter: params.scanCenter,
+          radiusSq: params.radiusSq,
+          challengeId: cid,
+          coord: state.coord,
+          salt: state.salt,
+        });
+        logTx(`[ZK-WASM] 正在 Web Worker 產生 radar_evade UltraHonk (evm) 證明（Challenge #${cid}）…`);
+        const proofOut = await proveCircuitWasm({ circuitName: "radar_evade", inputs, timeoutMs: 120_000 });
+        return { proofHex: proofOut.proofHex, challengeId: cid };
+      },
+      liveFn: async (proofCtx) => sendRespondRadarPing({
+        provider: state.provider,
+        from: state.account,
+        combatRadar: modAddr("COMBAT_RADAR"),
+        challengeId: proofCtx.challengeId,
+        proof: proofCtx.proofHex,
+      }),
+      demoFn: async () => {
+        state.incomingChallenge = null;
+        logTx(`已提交挑戰 #${cid} 之雷達零知識閃避證明`);
+      },
+    });
+  });
 }
 
 function renderAllianceEmblem(body) {
@@ -1944,6 +2368,19 @@ function renderSysKeys(body) {
         <button class="primary" id="btnSetDelegate" style="flex:1;">寫入鏈上委託 (setRadarDelegate)</button>
         <button id="btnClearDelegate">撤銷委託</button>
       </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>艦隊座標/Salt 加密金庫 (AES-256-GCM)</span><span class="mono" style="color:${state.secretVerified ? "var(--accent-emerald)" : "var(--accent-amber)"};">${state.secretVerified ? "已解鎖且與鏈上吻合" : state.vaultPassphrase ? "已解鎖/待驗證" : "已鎖定"}</span></div>
+      <div class="form-row">
+        <label>金庫密碼</label>
+        <input type="password" id="vaultPassphraseInput" placeholder="至少 4 字元（僅存記憶體）" value="" />
+        <button class="primary" id="btnUnlockVault">解鎖/加密存檔</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:6px;">
+        <button class="emerald" id="btnExportFleetSecret" style="flex:1;">匯出加密備份 JSON</button>
+        <button class="amber" id="btnImportFleetSecret" style="flex:1;">解密匯入並驗證</button>
+      </div>
+      <textarea id="fleetSecretJsonBox" rows="3" placeholder="僅接受 AES-256-GCM v2 加密備份 JSON（絕不輸出明文座標/Salt）…" style="width:100%;font-family:monospace;font-size:11px;background:rgba(0,0,0,0.35);color:var(--text-primary);border:1px solid var(--border);border-radius:4px;padding:6px;"></textarea>
     </div>`;
   $("btnSetDelegate")?.addEventListener("click", () => {
     const addr = assertValidAddress($("delegateAddrInput").value, "delegateAddr");
@@ -1959,20 +2396,76 @@ function renderSysKeys(body) {
       demoFn: async () => { state.radarDelegateActive = false; logTx("已撤銷 radarDelegate 委託"); },
     });
   });
+
+  $("btnUnlockVault")?.addEventListener("click", async () => {
+    try {
+      const pass = ($("vaultPassphraseInput")?.value || "").trim();
+      if (pass.length < 4) throw new Error("金庫密碼至少需 4 字元");
+      state.vaultPassphrase = pass;
+      if (state.fleetId > 0 && hasEncryptedFleetSecret({ chainId: state.chainId, account: state.account, fleetId: state.fleetId })) {
+        const rec = await loadFleetSecretEncrypted({ chainId: state.chainId, account: state.account, fleetId: state.fleetId, passphrase: pass });
+        state.coord = [...rec.coord];
+        state.salt = rec.salt;
+        usedSalts.add(rec.salt);
+        logTx(`[VAULT-UNLOCK] 已以 AES-256-GCM 解密載入 Fleet #${rec.fleetId} 密鑰。`);
+      } else if (state.fleetId > 0) {
+        await saveFleetSecretEncrypted({ chainId: state.chainId, account: state.account, fleetId: state.fleetId, coord: state.coord, salt: state.salt, coordHash: state.rawCoordHash || "", passphrase: pass });
+        logTx(`[VAULT-SAVE] 已以 AES-256-GCM 加密保存 Fleet #${state.fleetId} 密鑰。`);
+      }
+      if (isLive()) await refreshLiveChainState();
+      renderAll();
+    } catch (e) {
+      state.vaultPassphrase = null;
+      logTx(`[VAULT-FAIL] ${e.message}`);
+      renderAll();
+    }
+  });
+
+  $("btnExportFleetSecret")?.addEventListener("click", async () => {
+    try {
+      const pass = ($("vaultPassphraseInput")?.value || "").trim() || state.vaultPassphrase || ensureVaultPassphrase();
+      state.vaultPassphrase = pass;
+      if (state.fleetId > 0 && !hasEncryptedFleetSecret({ chainId: state.chainId, account: state.account, fleetId: state.fleetId })) {
+        await saveFleetSecretEncrypted({ chainId: state.chainId, account: state.account, fleetId: state.fleetId, coord: state.coord, salt: state.salt, coordHash: state.rawCoordHash || "", passphrase: pass });
+      }
+      const json = exportFleetSecretBackup({ chainId: state.chainId, account: state.account, fleetId: state.fleetId });
+      const box = $("fleetSecretJsonBox");
+      if (box) box.value = json;
+      logTx("[SECRET-EXPORT] 已匯出 AES-256-GCM 加密備份 JSON（不含明文座標/Salt）。");
+    } catch (e) {
+      logTx(`[SECRET-EXPORT-FAIL] ${e.message}`);
+    }
+  });
+
+  $("btnImportFleetSecret")?.addEventListener("click", async () => {
+    try {
+      const raw = ($("fleetSecretJsonBox")?.value || "").trim();
+      const pass = ($("vaultPassphraseInput")?.value || "").trim() || state.vaultPassphrase || ensureVaultPassphrase("請輸入此備份檔之 AES-256-GCM 解密密碼：");
+      const rec = await importFleetSecretBackup(raw, pass);
+      state.vaultPassphrase = pass;
+      state.coord = [...rec.coord];
+      state.salt = rec.salt;
+      usedSalts.add(rec.salt);
+      logTx(`[SECRET-IMPORT] 已解密匯入 Fleet #${rec.fleetId}，正在與鏈上校驗…`);
+      if (isLive()) await refreshLiveChainState();
+      renderAll();
+    } catch (e) {
+      logTx(`[SECRET-IMPORT-FAIL] ${e.message}`);
+    }
+  });
 }
 
 function renderSysDiag(body) {
   body.innerHTML = `
     <div class="sec-box">
-      <div class="sec-head"><span>實鏈連線與啟動自檢</span><span class="mono">${isLive() ? "LIVE_CHAIN" : "OFFLINE_DEMO"}</span></div>
+      <div class="sec-head"><span>實鏈連線與啟動自檢</span><span class="mono">${state.connectionMode}</span></div>
       <div class="kv-grid">
         <div class="kv"><span class="k">ABI 校驗</span><span class="v" style="color:${state.abiOk ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${state.abiOk ? `OK (${state.abiCount})` : "FAIL"}</span></div>
         <div class="kv"><span class="k">Poseidon2 H1</span><span class="v" style="color:${state.poseidon2LiveVerified ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${isLive() ? (state.poseidon2LiveVerified ? "VERIFIED" : "BLOCKED") : "待連線"}</span></div>
-        <div class="kv"><span class="k">帳號</span><span class="v">${state.account.slice(0, 8)}…${state.account.slice(-4)}</span></div>
+        <div class="kv"><span class="k">帳號</span><span class="v">${isReadOnly() ? "RPC 唯讀 (無簽署帳號)" : `${state.account.slice(0, 8)}…${state.account.slice(-4)}`}</span></div>
         <div class="kv"><span class="k">Chain ID</span><span class="v">#${state.chainId}</span></div>
       </div>
       <div class="form-row"><label>RPC URL</label><input type="text" id="diagRpcUrl" value="${state.rpcUrl}" /></div>
-      <div class="form-row"><label>唯讀帳號</label><input type="text" id="diagReadonlyAccount" placeholder="0x…（RPC 唯讀模式用）" value="${localStorage.getItem("readonlyAccount") || ""}" /></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="primary" id="btnConnectRpc">連線 RPC</button>
         <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
@@ -2002,8 +2495,6 @@ function renderSysDiag(body) {
 
   $("btnConnectRpc")?.addEventListener("click", () => {
     state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
-    const ro = $("diagReadonlyAccount")?.value.trim();
-    if (ro) localStorage.setItem("readonlyAccount", ro);
     connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
   });
   $("btnConnectWallet")?.addEventListener("click", () => {
@@ -2165,7 +2656,8 @@ function renderBattleView() {
       <button class="primary" id="btnCommitBattle">1. 提交排陣 Commit</button>
       <button class="amber" id="btnRevealBattle" ${!hasCommit ? "disabled" : ""}>2. 揭示排陣 Reveal</button>
       <button class="emerald" id="btnSettleBattle">3. 鏈上結算 Settle</button>
-      <button class="danger" id="btnSimulateBattle">格放戰況推演</button>
+      <button class="amber" id="btnResolveTimeout">4. 逾時判定 Timeout</button>
+      <button class="danger" id="btnSimulateBattle" style="grid-column:span 2;">格放戰況推演</button>
     </div>
 
     <div class="sec-box">
@@ -2240,6 +2732,14 @@ function renderBattleView() {
     runGuardedAction("CombatEngine.settleCombatBatch", {
       liveFn: () => sendSettleCombatBatch({ provider: state.provider, from: state.account, combatEngine: modAddr("COMBAT_ENGINE"), challengeId: cid, maxSteps: 16 }),
       demoFn: async () => { await playDiagonalBattleSequence(); state.incomingChallenge = null; $("battlePhaseLabel").textContent = "階段：DONE"; logTx(`挑戰 #${cid} 結算完成`); },
+    });
+  });
+
+  $("btnResolveTimeout")?.addEventListener("click", () => {
+    const cid = assertPositiveInt(drafts.combatDraft.activeChallengeId, "challengeId");
+    runGuardedAction("CombatEngine.resolveTimeout", {
+      liveFn: () => sendResolveTimeout({ provider: state.provider, from: state.account, combatEngine: modAddr("COMBAT_ENGINE"), challengeId: cid }),
+      demoFn: async () => { state.incomingChallenge = null; $("battlePhaseLabel").textContent = "階段：TIMEOUT_RESOLVED"; logTx(`挑戰 #${cid} 已完成逾時判勝結算`); },
     });
   });
 

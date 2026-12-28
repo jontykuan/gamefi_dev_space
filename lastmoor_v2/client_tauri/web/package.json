@@ -1,29 +1,19 @@
 {
-  "name": "lastmoor-v2-3-web",
-  "version": "2.3.13",
+  "name": "lastmoor-tauri-web",
+  "version": "2.4.1",
   "private": true,
   "type": "module",
   "scripts": {
-    "prebuild": "node ../scripts/prepare-tauri-build.mjs",
-    "dev": "vite",
+    "prepare:tauri": "node ../scripts/prepare-tauri-build.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "vite build",
-    "preview": "vite preview",
-    "export-manifest": "node ../../scripts/export-manifest.mjs",
-    "import-aetherai": "node ../../scripts/import-aetherai-assets.mjs"
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
-    "@aztec-foundation/bb.js": "6.1.0",
-    "@noir-lang/noir_js": "1.0.0",
     "@walletconnect/ethereum-provider": "^2.17.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "viem": "^2.21.0"
+    "snarkjs": "^0.7.5"
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "^5.7.2",
     "vite": "^6.0.0"
   }
 }

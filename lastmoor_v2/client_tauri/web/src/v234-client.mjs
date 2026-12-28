@@ -30,6 +30,7 @@ export const SELECTORS = {
   ownerFleetId: "0xf3cdc680",
   getFleet: "0xf9740c75",
   setRadarDelegate: "0xeb95fecb",
+  mintPioneer: "0x5aaa43ee",
 
   balanceOf: "0x00fdd58e",
   axisDemand: "0x910f3e8f",
@@ -54,6 +55,7 @@ export const SELECTORS = {
   claimPortRepair: "0xe2819629",
   upgradeFuelExtractor: "0x7f03530c",
   settlePlanetFuel: "0x66f6aebc",
+  craftTowBeacon: "0xe5fd4671",
 
   initiateMove: "0x3bbb00a7",
   keeperTipWei: "0xbc4dac15",
@@ -72,6 +74,8 @@ export const SELECTORS = {
   escapeChallenge: "0x016f268a",
   activateTowBeacon: "0x90ff6094",
   completeTow: "0xa96afeee",
+  respondRadarPing: "0xaebf85f3",
+  challenges: "0x8f1d3776",
 
   commitFormation: "0xdcb71bd8",
   revealFormation: "0x1dca57ec",
@@ -95,6 +99,8 @@ export const SELECTORS = {
   dock: "0xb0a24aff",
   undock: "0x831a161c",
   upgradeBuilding: "0x43ce0b32",
+  startMining: "0xc062c90b",
+  startRefining: "0x02f4b359",
   settleMining: "0x408173ea",
   setPlanetTaxes: "0x4ff8b327",
   depositPlanetFuel: "0x9f0e211c",
@@ -103,7 +109,10 @@ export const SELECTORS = {
   nextListingId: "0xaaccf1ec",
   listings: "0xde74e57b",
   buyAsset: "0x110d35b8",
+  listAsset: "0x57fd051e",
   cancelListing: "0x305a67a8",
+  withdrawEth: "0xa0ef91df",
+  pendingEth: "0xbeae30f5",
 };
 
 export const ALL_18_MODULES = [
@@ -135,7 +144,9 @@ export const PAUSE_EXEMPT_ACTIONS = new Set([
 ]);
 
 export const POSEIDON2_GATED_ACTIONS = new Set([
+  "FleetRegistry.mintPioneer",
   "NavigationEngine.initiateMove",
+  "CombatRadar.respondRadarPing",
   "CombatRadar.challengeTarget",
   "MarketExchange.createDeepSpaceOrder",
 ]);
@@ -434,6 +445,26 @@ export function encodeCreateDeepSpaceOrder(fleetId, coord, saltHex, sellResId, s
   );
 }
 
+export function encodeMintPioneer(proof, coordHash) {
+  const proofEnc = encodeDynamicBytes(proof);
+  return SELECTORS.mintPioneer + padUint(64) + padBytes32(coordHash) + proofEnc;
+}
+
+export function encodeRespondRadarPing(challengeId, proof) {
+  const proofEnc = encodeDynamicBytes(proof);
+  return SELECTORS.respondRadarPing + padUint(challengeId) + padUint(64) + proofEnc;
+}
+
+export function encodeListAsset(nft, tokenId, priceWei, payMode) {
+  return (
+    SELECTORS.listAsset +
+    padAddr(nft) +
+    padUint(tokenId) +
+    padUint(priceWei) +
+    padUint(payMode)
+  );
+}
+
 // ─── UNIFIED JSON-RPC PROVIDER ADAPTER ───────────────────────────────────────
 export function createJsonRpcProvider(rpcUrl) {
   let reqId = 1;
@@ -463,7 +494,7 @@ export async function ethCall(provider, to, data) {
   return provider.request({ method: "eth_call", params: [{ to, data }, "latest"] });
 }
 
-export async function sendTxAndWaitReceipt({ provider, from, to, data, value = undefined, gas = undefined, pollMs = 150, timeoutMs = 20_000 }) {
+export async function sendTxAndWaitReceipt({ provider, from, to, data, value = undefined, gas = undefined, gasCap = 5_000_000, pollMs = 150, timeoutMs = 20_000 }) {
   const baseTx = value ? { from, to, data, value } : { from, to, data };
   let resolvedGas = gas;
   if (!resolvedGas) {
@@ -471,8 +502,8 @@ export async function sendTxAndWaitReceipt({ provider, from, to, data, value = u
       const estHex = await provider.request({ method: "eth_estimateGas", params: [baseTx] });
       const est = Number(BigInt(estHex));
       const padded = Math.max(21_000, Math.ceil(est * 1.25));
-      if (padded > 5_000_000) {
-        throw new Error(`GAS_ESTIMATE_EXCEEDS_CAP:${padded}>5000000`);
+      if (padded > gasCap) {
+        throw new Error(`GAS_ESTIMATE_EXCEEDS_CAP:${padded}>${gasCap}`);
       }
       resolvedGas = "0x" + padded.toString(16);
     } catch (estErr) {
@@ -688,6 +719,13 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     });
   }
 
+  // Hydrate withdrawable ETH proceeds from AssetMarketplace.pendingEth(account)
+  let pendingEthWei = 0n;
+  if (assetMkt) {
+    const pEthRaw = await ethCall(provider, assetMkt, encodeSingleAddr(SELECTORS.pendingEth, account)).catch(() => "0x0");
+    pendingEthWei = decodeWordUint(pEthRaw, 0);
+  }
+
   // Hydrate real active AssetMarketplace listings (bounded scan of last 20)
   const secondaryListings = [];
   if (assetMkt) {
@@ -746,6 +784,7 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     ships,
     orders,
     secondaryListings,
+    pendingEthWei,
     lastScan,
     lastScanAt,
     activeChallengeId,
@@ -1056,6 +1095,148 @@ export async function sendResolveTimeout({ provider, from, combatEngine, challen
   combatEngine = assertValidAddress(combatEngine, "combatEngine");
   challengeId = assertPositiveInt(challengeId, "challengeId");
   return sendTxAndWaitReceipt({ provider, from, to: combatEngine, data: encodeSingleUint(SELECTORS.resolveTimeout, challengeId) });
+}
+
+// ─── v2.3.14 BATCH 1–3 FULL PLAYER-JOURNEY READERS & WRITERS ─────────────────
+export async function fetchRadarChallengeParams({ provider, combatRadar, challengeId }) {
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  challengeId = assertPositiveInt(challengeId, "challengeId");
+  const raw = await ethCall(provider, combatRadar, encodeSingleUint(SELECTORS.challenges, challengeId));
+  if (!raw || raw.length < 2 + 8 * 64) {
+    throw new Error(`CHALLENGE_NOT_FOUND:#${challengeId}`);
+  }
+  // Note: Solidity auto-getter omits static array uint32[3] scanCenter -> 8 words returned
+  const scannerFleetId = Number(decodeWordUint(raw, 0));
+  const targetFleetId = Number(decodeWordUint(raw, 1));
+  const targetCoordHashSnapshot = decodeWordBytes32(raw, 2);
+  const radiusSq = Number(decodeWordUint(raw, 3));
+  const lockAt = Number(decodeWordUint(raw, 4));
+  const deadline = Number(decodeWordUint(raw, 5));
+  const resolved = decodeWordUint(raw, 6) !== 0n;
+  const evaded = decodeWordUint(raw, 7) !== 0n;
+  if (scannerFleetId <= 0) {
+    throw new Error(`CHALLENGE_NOT_FOUND:#${challengeId}`);
+  }
+  const scanRaw = await ethCall(provider, combatRadar, encodeSingleUint(SELECTORS.getLastScan, scannerFleetId));
+  const scanCenter = [
+    Number(decodeWordUint(scanRaw, 0)),
+    Number(decodeWordUint(scanRaw, 1)),
+    Number(decodeWordUint(scanRaw, 2)),
+  ];
+  return {
+    challengeId,
+    scannerFleetId,
+    targetFleetId,
+    targetCoordHashSnapshot,
+    scanCenter,
+    radiusSq,
+    lockAt,
+    deadline,
+    resolved,
+    evaded,
+  };
+}
+
+export async function sendMintPioneer({ provider, from, fleetRegistry, poseidon2Hasher, proof, coord, salt, coordHash = null }) {
+  from = assertValidAddress(from, "from");
+  fleetRegistry = assertValidAddress(fleetRegistry, "fleetRegistry");
+  let resolvedHash = coordHash;
+  if (!resolvedHash) {
+    poseidon2Hasher = assertValidAddress(poseidon2Hasher, "poseidon2Hasher");
+    coord = assertValidCoord(coord, "coord");
+    salt = assertValidSalt(salt, "salt");
+    resolvedHash = await hashCoordOnChain({ provider, poseidon2Hasher, coord, salt });
+  }
+  const data = encodeMintPioneer(proof, resolvedHash);
+  const res = await sendTxAndWaitReceipt({ provider, from, to: fleetRegistry, data });
+  return { ...res, coordHash: resolvedHash };
+}
+
+export async function sendRespondRadarPing({ provider, from, combatRadar, challengeId, proof }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  challengeId = assertPositiveInt(challengeId, "challengeId");
+  const data = encodeRespondRadarPing(challengeId, proof);
+  return sendTxAndWaitReceipt({ provider, from, to: combatRadar, data });
+}
+
+export async function sendStartMining({ provider, from, planetManager, fleetId, planetId }) {
+  from = assertValidAddress(from, "from");
+  planetManager = assertValidAddress(planetManager, "planetManager");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  planetId = assertNonNegativeInt(planetId, "planetId");
+  return sendTxAndWaitReceipt({ provider, from, to: planetManager, data: encodeTwoUints(SELECTORS.startMining, fleetId, planetId) });
+}
+
+export async function sendStartRefining({ provider, from, planetManager, fleetId, planetId, recipeId }) {
+  from = assertValidAddress(from, "from");
+  planetManager = assertValidAddress(planetManager, "planetManager");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  planetId = assertNonNegativeInt(planetId, "planetId");
+  recipeId = assertNonNegativeInt(recipeId, "recipeId", 32);
+  return sendTxAndWaitReceipt({ provider, from, to: planetManager, data: encodeThreeUints(SELECTORS.startRefining, fleetId, planetId, recipeId) });
+}
+
+export async function sendCompleteTow({ provider, from, combatRadar, fleetId }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  fleetId = assertPositiveInt(fleetId, "fleetId");
+  return sendTxAndWaitReceipt({ provider, from, to: combatRadar, data: encodeSingleUint(SELECTORS.completeTow, fleetId) });
+}
+
+export async function sendCraftTowBeacon({ provider, from, fuelEconomy, planetId }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  planetId = assertNonNegativeInt(planetId, "planetId");
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.craftTowBeacon, planetId) });
+}
+
+export async function sendClaimPortRepair({ provider, from, fuelEconomy, epoch }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  epoch = assertNonNegativeInt(epoch, "epoch");
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.claimPortRepair, epoch) });
+}
+
+export async function sendFillSectorOrder({ provider, from, marketExchange, orderId, takerFleetId }) {
+  from = assertValidAddress(from, "from");
+  marketExchange = assertValidAddress(marketExchange, "marketExchange");
+  orderId = assertPositiveInt(orderId, "orderId");
+  takerFleetId = assertPositiveInt(takerFleetId, "takerFleetId");
+  return sendTxAndWaitReceipt({ provider, from, to: marketExchange, data: encodeTwoUints(SELECTORS.fillSectorOrder, orderId, takerFleetId) });
+}
+
+export async function sendFillDeepSpaceOrder({ provider, from, marketExchange, orderId, takerFleetId }) {
+  from = assertValidAddress(from, "from");
+  marketExchange = assertValidAddress(marketExchange, "marketExchange");
+  orderId = assertPositiveInt(orderId, "orderId");
+  takerFleetId = assertPositiveInt(takerFleetId, "takerFleetId");
+  return sendTxAndWaitReceipt({ provider, from, to: marketExchange, data: encodeTwoUints(SELECTORS.fillDeepSpaceOrder, orderId, takerFleetId) });
+}
+
+export async function sendListAsset({ provider, from, assetMarketplace, nft, tokenId, priceWei, payMode }) {
+  from = assertValidAddress(from, "from");
+  assetMarketplace = assertValidAddress(assetMarketplace, "assetMarketplace");
+  nft = assertValidAddress(nft, "nft");
+  tokenId = assertPositiveInt(tokenId, "tokenId");
+  const priceBig = BigInt(priceWei);
+  if (priceBig <= 0n) throw new Error(`INVALID_PRICE_WEI:${priceWei}`);
+  payMode = assertNonNegativeInt(payMode, "payMode", 2);
+  const data = encodeListAsset(nft, tokenId, priceBig, payMode);
+  return sendTxAndWaitReceipt({ provider, from, to: assetMarketplace, data });
+}
+
+export async function sendCancelListing({ provider, from, assetMarketplace, listingId }) {
+  from = assertValidAddress(from, "from");
+  assetMarketplace = assertValidAddress(assetMarketplace, "assetMarketplace");
+  listingId = assertPositiveInt(listingId, "listingId");
+  return sendTxAndWaitReceipt({ provider, from, to: assetMarketplace, data: encodeSingleUint(SELECTORS.cancelListing, listingId) });
+}
+
+export async function sendWithdrawEth({ provider, from, assetMarketplace }) {
+  from = assertValidAddress(from, "from");
+  assetMarketplace = assertValidAddress(assetMarketplace, "assetMarketplace");
+  return sendTxAndWaitReceipt({ provider, from, to: assetMarketplace, data: SELECTORS.withdrawEth });
 }
 
 // ─── NAMED ABI VERIFICATION & SALT UTILS ─────────────────────────────────────

@@ -1,6 +1,7 @@
 /**
- * Lastmoor v2.3.12 — WASM ZK Prover Client (move_abs wired; spawn/radar_evade worker-ready)
- * Provides fail-closed circuit input builders + worker lifecycle with strict timeout.
+ * Lastmoor v2.3.14 — Full 3-Circuit WASM ZK Prover Client (bb.js 6.1.0 + noir_js 1.0.0)
+ * Supports all 3 Lastmoor circuits: spawn, move_abs, radar_evade.
+ * Provides exact ABI input builders + fail-closed worker lifecycle with strict timeout.
  */
 
 let workerInstance = null;
@@ -48,6 +49,35 @@ export function resetZkWorker() {
 }
 
 /**
+ * Builds exact 8-parameter ABI input map for circuits/spawn/target/spawn.json.
+ * Enforces Silentport 8^3 sector bounds: x,y,z in [32768, 32775], salt != 0.
+ */
+export const MAIN_SECTOR_ID = (4096n << 32n) | (4096n << 16n) | 4096n;
+
+export function buildSpawnCircuitInputs({ coordHash, mainSectorId = MAIN_SECTOR_ID, player, chainId, coord, salt }) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(coordHash || ""))) throw new Error("INVALID_SPAWN_COORD_HASH");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(player || ""))) throw new Error("INVALID_SPAWN_PLAYER");
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(salt || "")) || BigInt(salt) === 0n) throw new Error("INVALID_SPAWN_SALT");
+  if (!Array.isArray(coord) || coord.length !== 3) throw new Error("INVALID_SPAWN_COORD");
+  for (const c of coord) {
+    const n = Number(c);
+    if (!Number.isInteger(n) || n < 32768 || n > 32775) {
+      throw new Error(`SPAWN_COORD_OUTSIDE_SILENTPORT:${coord.join(",")}:must be in [32768,32775]`);
+    }
+  }
+  return {
+    coord_hash: coordHash,
+    main_sector_id: String(BigInt(mainSectorId)),
+    player: "0x" + BigInt(player).toString(16).padStart(64, "0"),
+    chain_id: String(BigInt(chainId)),
+    x: Number(coord[0]),
+    y: Number(coord[1]),
+    z: Number(coord[2]),
+    salt,
+  };
+}
+
+/**
  * Builds exact 16-parameter ABI input map for circuits/move_abs/target/move_abs.json.
  */
 export function buildMoveAbsCircuitInputs({
@@ -91,7 +121,40 @@ export function buildMoveAbsCircuitInputs({
 }
 
 /**
- * Generates a verified UltraHonk (keccak) proof in a background Web Worker.
+ * Builds exact 10-parameter ABI input map for circuits/radar_evade/target/radar_evade.json.
+ * Pre-checks strict Euclidean distance > radiusSq before invoking WASM prover!
+ */
+export function buildRadarEvadeCircuitInputs({ coordHash, scanCenter, radiusSq, challengeId, coord, salt }) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(coordHash || ""))) throw new Error("INVALID_EVADE_COORD_HASH");
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(salt || ""))) throw new Error("INVALID_EVADE_SALT");
+  if (!Array.isArray(scanCenter) || scanCenter.length !== 3) throw new Error("INVALID_SCAN_CENTER");
+  if (!Array.isArray(coord) || coord.length !== 3) throw new Error("INVALID_FLEET_COORD");
+  const cid = BigInt(challengeId);
+  if (cid <= 0n) throw new Error("INVALID_CHALLENGE_ID");
+  const rSq = BigInt(radiusSq);
+  const dx = BigInt(Math.abs(Number(coord[0]) - Number(scanCenter[0])));
+  const dy = BigInt(Math.abs(Number(coord[1]) - Number(scanCenter[1])));
+  const dz = BigInt(Math.abs(Number(coord[2]) - Number(scanCenter[2])));
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq <= rSq) {
+    throw new Error(`FLEET_INSIDE_SCAN_RADIUS:distSq=${distSq}<=radiusSq=${rSq}:無法規避，請改用逃脫或備戰`);
+  }
+  return {
+    coord_hash: coordHash,
+    cx: Number(scanCenter[0]),
+    cy: Number(scanCenter[1]),
+    cz: Number(scanCenter[2]),
+    radius_sq: String(rSq),
+    challenge_id: String(cid),
+    x: Number(coord[0]),
+    y: Number(coord[1]),
+    z: Number(coord[2]),
+    salt,
+  };
+}
+
+/**
+ * Generates a verified UltraHonk (evm) proof in a background Web Worker.
  * Fail-closed: terminates hung worker on timeout so UI never deadlocks.
  */
 export async function proveCircuitWasm({ circuitName, inputs, timeoutMs = 120_000 }) {
