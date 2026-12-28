@@ -1934,6 +1934,7 @@ function renderSysDiag(body) {
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="primary" id="btnConnectRpc">連線 RPC</button>
         <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
+        <button id="btnConnectWC">WalletConnect 掃碼</button>
         <button id="btnRefreshLive" ${!isLive() ? "disabled" : ""}>手動同步鏈上狀態</button>
       </div>
     </div>
@@ -1959,6 +1960,16 @@ function renderSysDiag(body) {
   $("btnConnectRpc")?.addEventListener("click", () => {
     state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
     connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
+  });
+  $("btnConnectWC")?.addEventListener("click", async () => {
+    try {
+      let projectId = localStorage.getItem("wcProjectId") || "";
+      if (!projectId) { projectId = prompt("輸入 Reown (WalletConnect) Project ID"); if (!projectId) return; localStorage.setItem("wcProjectId", projectId.trim()); }
+      const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
+      const wc = await EthereumProvider.init({ projectId: projectId.trim(), chains: [84532], showQrModal: true, rpcMap: { 84532: state.rpcUrl } });
+      await wc.enable();
+      connectProvider(wc, "WalletConnect");
+    } catch (e) { logTx(`[WC-FAIL] ${e.message}`); renderWorkCard(); }
   });
   $("btnConnectWallet")?.addEventListener("click", () => {
     if (!window.ethereum) { logTx("偵測不到 window.ethereum 錢包外掛"); renderWorkCard(); return; }
