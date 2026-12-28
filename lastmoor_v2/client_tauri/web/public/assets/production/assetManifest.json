@@ -278,17 +278,17 @@
       "height": 256,
       "mode": "RGBA"
     },
-    "vfx/aux/vfx_radar_ping.png": {
+    "vfx/auxiliary/vfx_radar_ping.png": {
       "width": 1024,
       "height": 256,
       "mode": "RGBA"
     },
-    "vfx/aux/vfx_tail_focus.png": {
+    "vfx/auxiliary/vfx_tail_focus.png": {
       "width": 1024,
       "height": 256,
       "mode": "RGBA"
     },
-    "vfx/aux/vfx_warp_jump.png": {
+    "vfx/auxiliary/vfx_warp_jump.png": {
       "width": 1024,
       "height": 256,
       "mode": "RGBA"

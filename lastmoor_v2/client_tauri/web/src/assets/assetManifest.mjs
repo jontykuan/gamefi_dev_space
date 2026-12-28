@@ -98,9 +98,9 @@ export const PROD_ASSETS = {
     hit_shield: "vfx/combat/vfx_hit_shield_hex.png",
     hit_hull: "vfx/combat/vfx_hit_hull_breach.png",
     low_hp: "vfx/combat/vfx_low_hp_fault.png",
-    radar_ping: "vfx/aux/vfx_radar_ping.png",
-    tail_focus: "vfx/aux/vfx_tail_focus.png",
-    warp_jump: "vfx/aux/vfx_warp_jump.png",
+    radar_ping: "vfx/auxiliary/vfx_radar_ping.png",
+    tail_focus: "vfx/auxiliary/vfx_tail_focus.png",
+    warp_jump: "vfx/auxiliary/vfx_warp_jump.png",
   },
   ui: {
     counter_compass: "ui/ui_counter_compass.png",
