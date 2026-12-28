@@ -502,9 +502,13 @@ async function connectProvider(provider, label) {
     const chainHex = await provider.request({ method: "eth_chainId", params: [] });
     const chainId = Number(BigInt(chainHex));
     const manifest = await loadDeploymentManifest(chainId);
-    const accounts = await provider.request({ method: "eth_accounts" });
-    const acct = accounts?.[0];
-    if (!acct) throw new Error("NO_SIGNER_ACCOUNT_AVAILABLE");
+    const accounts = await provider.request({ method: "eth_accounts" }).catch(() => []);
+    let acct = accounts?.[0];
+    if (!acct && provider.isDirectRpc) {
+      const ro = (localStorage.getItem("readonlyAccount") || "").trim();
+      if (/^0x[0-9a-fA-F]{40}$/.test(ro)) { acct = ro; state.readOnly = true; }
+    }
+    if (!acct) throw new Error("NO_SIGNER_ACCOUNT_AVAILABLE（唯讀模式請先填帳號地址）");
 
     state.provider = provider;
     state.manifest = manifest;
@@ -1965,6 +1969,7 @@ function renderSysDiag(body) {
         <div class="kv"><span class="k">Chain ID</span><span class="v">#${state.chainId}</span></div>
       </div>
       <div class="form-row"><label>RPC URL</label><input type="text" id="diagRpcUrl" value="${state.rpcUrl}" /></div>
+      <div class="form-row"><label>唯讀帳號</label><input type="text" id="diagReadonlyAccount" placeholder="0x…（RPC 唯讀模式用）" value="${localStorage.getItem("readonlyAccount") || ""}" /></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="primary" id="btnConnectRpc">連線 RPC</button>
         <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
@@ -1994,6 +1999,8 @@ function renderSysDiag(body) {
 
   $("btnConnectRpc")?.addEventListener("click", () => {
     state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
+    const ro = $("diagReadonlyAccount")?.value.trim();
+    if (ro) localStorage.setItem("readonlyAccount", ro);
     connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
   });
   $("btnConnectWallet")?.addEventListener("click", () => {
