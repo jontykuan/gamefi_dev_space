@@ -502,7 +502,10 @@ async function connectProvider(provider, label) {
     const chainHex = await provider.request({ method: "eth_chainId", params: [] });
     const chainId = Number(BigInt(chainHex));
     const manifest = await loadDeploymentManifest(chainId);
-    const accounts = await provider.request({ method: "eth_accounts" }).catch(() => []);
+    let accounts = await provider.request({ method: "eth_accounts" }).catch(() => []);
+    if (!accounts?.[0] && !provider.isDirectRpc) {
+      accounts = await provider.request({ method: "eth_requestAccounts" }).catch(() => []);
+    }
     let acct = accounts?.[0];
     if (!acct && provider.isDirectRpc) {
       const ro = (localStorage.getItem("readonlyAccount") || "").trim();
