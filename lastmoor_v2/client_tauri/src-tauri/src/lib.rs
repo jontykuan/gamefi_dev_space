@@ -397,12 +397,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
-            vault_unlock,
-            vault_save_coord,
-            vault_reset_after_tow,
-            vault_save_combat_salt,
-            vault_get_delegate_address,
-            zk_prove_circuit
+            crate::vault_unlock,
+            crate::vault_save_coord,
+            crate::vault_reset_after_tow,
+            crate::vault_save_combat_salt,
+            crate::vault_get_delegate_address,
+            crate::zk_prove_circuit
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lastmoor v2.2 Tauri application");
