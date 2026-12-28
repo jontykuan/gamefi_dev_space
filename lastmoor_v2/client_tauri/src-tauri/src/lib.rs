@@ -1,5 +1,6 @@
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use k256::ecdsa::SigningKey;
+use sha3::{Digest, Keccak256};
 use rand::RngCore;
 use rusqlite::{params, Connection};
 use scrypt::{scrypt, Params as ScryptParams};
@@ -273,6 +274,13 @@ pub async fn vault_save_combat_salt(
     Ok(true)
 }
 
+fn derive_eth_address(signing_key: &SigningKey) -> String {
+    let pub_uncompressed = signing_key.verifying_key().to_encoded_point(false);
+    let pub_tail = &pub_uncompressed.as_bytes()[1..]; // 64-byte uncompressed secp256k1 pubkey (X || Y)
+    let digest = Keccak256::digest(pub_tail);
+    format!("0x{}", hex::encode(&digest[12..]))
+}
+
 #[tauri::command]
 pub async fn vault_get_delegate_address(
     app: AppHandle,
@@ -281,24 +289,29 @@ pub async fn vault_get_delegate_address(
 ) -> Result<String, String> {
     let key = get_unlocked_key(&state)?;
     let conn = init_vault_db(&app)?;
-    if let Ok(addr) = conn.query_row(
-        "SELECT delegate_address FROM radar_delegates WHERE scope_key = ?1",
+    if let Ok((stored_addr, nonce_hex, enc_priv_hex)) = conn.query_row(
+        "SELECT delegate_address, nonce_hex, encrypted_privkey_hex FROM radar_delegates WHERE scope_key = ?1",
         params![scope_key],
-        |r| r.get::<_, String>(0),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
     ) {
-        return Ok(addr);
+        // v2.3.9 Migration Guard: verify persisted address matches true Keccak-256(pubkey).
+        // If created by pre-v2.3.9 buggy derivation, purge and regenerate cleanly.
+        if let Ok(priv_bytes) = decrypt_bytes(&key, &nonce_hex, &enc_priv_hex) {
+            if let Ok(sk) = SigningKey::from_slice(&priv_bytes) {
+                let expected = derive_eth_address(&sk);
+                if stored_addr.eq_ignore_ascii_case(&expected) {
+                    return Ok(expected);
+                }
+            }
+        }
+        let _ = conn.execute("DELETE FROM radar_delegates WHERE scope_key = ?1", params![scope_key]);
     }
     let signing_key = SigningKey::random(&mut rand::thread_rng());
     let priv_bytes = signing_key.to_bytes();
-    let pub_uncompressed = signing_key.verifying_key().to_encoded_point(false);
-    let mut hasher = k256::sha2::Sha256::default();
-    let _ = &mut hasher;
-    // Note: Production EIP-55 derivation uses Keccak-256 of 64-byte uncompressed pubkey tail
-    let pub_tail = &pub_uncompressed.as_bytes()[1..];
-    let addr = format!("0x{}", hex::encode(&pub_tail[pub_tail.len() - 20..]));
+    let addr = derive_eth_address(&signing_key);
     let (nonce_hex, ct_hex) = encrypt_bytes(&key, priv_bytes.as_slice())?;
     conn.execute(
-        "INSERT INTO radar_delegates (scope_key, delegate_address, nonce_hex, encrypted_privkey_hex) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR REPLACE INTO radar_delegates (scope_key, delegate_address, nonce_hex, encrypted_privkey_hex) VALUES (?1, ?2, ?3, ?4)",
         params![scope_key, addr, nonce_hex, ct_hex],
     )
     .map_err(|e| format!("SQLITE_DELEGATE_ERR: {}", e))?;

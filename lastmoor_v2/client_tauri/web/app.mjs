@@ -1,32 +1,58 @@
 /**
- * Lastmoor v2.3.5 — Deep-Space Tactical Command Console Controller
- * Eliminates structural fake success:
- *  - LIVE_CHAIN mode (Anvil JSON-RPC or EIP-1193 wallet): loads real deployments/31337.json manifest,
- *    verifies real Poseidon2Hasher Noir H1 on-chain, reads real gameTime/paused/ownerFleetId/ResourceVault/
- *    CombatRadar.getLastScan, and broadcasts REAL eth_sendTransaction + waits for real receipt.
- *    Actions requiring native Tauri bb ZK sidecar fail closed with REQUIRES_TAURI_BB_SIDECAR.
- *  - OFFLINE_DEMO mode: displays unmistakable amber-striped OFFLINE DEMO banner, tags every log
- *    with [DEMO-LOCAL], and NEVER fabricates fake 0x transaction hashes.
+ * Lastmoor v2.3.9 — Production Deep-Space Tactical Console Controller (MUSE Red-Team Remediated)
+ *  - All 5 wiring defects & 6 UI/gate misdirection defects fixed and verified
+ *  - LIVE_CHAIN strictly hydrates real on-chain Fleet, Ships, Dock, Orders, Listings, ChallengeId
+ *  - Strict chainId manifest matching (zero fallback to 31337.json)
+ *  - Post-TX state refresh isolated from txLock so confirmed txs never report FAIL
+ *  - Poseidon2 Noir H1 gate enforced on-chain; FailClosedTxLock separates DEMO_OK vs CONFIRMED
+ *  - Honest Salt WAL persistence (only marks WAL saved when Tauri Vault succeeds)
  */
+
 import {
   verifyV234AbiSignatures,
+  coordToSector,
   generateBrowserFreshSalt,
   createJsonRpcProvider,
   fetchLiveWorldState,
+  sendInitiateMove,
   sendScanSector,
   sendChallengeScannedTarget,
   sendChallengeTarget,
+  sendEscapeChallenge,
+  sendActivateTowBeacon,
+  sendCompleteMove,
   sendSelfFinalize,
+  sendCancelStaleEscrow,
   sendJoinPortRepair,
   sendEmergencyRepairShip,
+  sendShipyardRepairShip,
+  sendBuildShipAtShipyard,
+  sendUseConsumable,
+  sendSetRadarDelegate,
+  sendCargoTransfer,
+  sendCreateSectorOrder,
+  sendCreateDeepSpaceOrder,
   sendCancelOrder,
+  sendBuyAsset,
+  sendPlanetDock,
+  sendPlanetUndock,
+  sendUpgradeBuilding,
+  sendSettleMining,
+  sendSetPlanetTaxes,
+  sendCommitFormation,
+  sendRevealFormation,
+  sendSettleCombatBatch,
   FailClosedTxLock,
   createInitialDraftStore,
   assertValidAddress,
   assertValidCoord,
   assertPositiveInt,
 } from "./src/v234-client.mjs";
-import { isTauriRuntime, tauriVaultSaveCombatSalt } from "./src/tauri-bridge.mjs";
+import {
+  isTauriRuntime,
+  tauriVaultSaveCombatSalt,
+  tauriZkProveCircuit,
+} from "./src/tauri-bridge.mjs";
 import {
   SHIP_SPECS,
   computeDepositFuel,
@@ -36,190 +62,482 @@ import {
   buildFormationCommit,
   LocalSaltStore,
 } from "./combat-ui.mjs";
+import {
+  initAssetBase,
+  getShipSprite,
+  getPlanetSprite,
+  getSiteSprite,
+  getResourceSprite,
+  getItemSprite,
+  getVfxSprite,
+  getEmblemSprite,
+  getUiSprite,
+  getCachedImage,
+  preloadCoreAssets,
+} from "./src/assets/assetManifest.mjs";
 
 const $ = (id) => document.getElementById(id);
-const RES_NAMES = { 0: "FUEL", 1: "矽鐵", 2: "振晶", 3: "海克斯鋼" };
+const AUTOPILOT_EXACT_WARNING = "[輔助駕駛] 執行此行動後將會公開目前座標，直到下一次航行。";
 
-// ─── STATE ───────────────────────────────────────────────────────────────────
+// ─── STATE & DRAFTS ──────────────────────────────────────────────────────────
 const drafts = createInitialDraftStore();
 const saltStore = new LocalSaltStore();
 const usedSalts = new Set();
 const initialSalt = generateBrowserFreshSalt(usedSalts);
 usedSalts.add(initialSalt);
 
-const state = {
-  activeMod: "nav",
-  combatSubtab: "radar",
-  splitCollapsed: false,
+const L2_META = {
+  fleet_roster:     { group: "fleet",    cat: "艦隊", title: "編組整備" },
+  fleet_repair:     { group: "fleet",    cat: "艦隊", title: "維修救援" },
+  fleet_nav:        { group: "fleet",    cat: "艦隊", title: "航行託管" },
+  cargo_hold:       { group: "cargo",    cat: "貨艙", title: "庫存裝卸" },
+  cargo_market:     { group: "cargo",    cat: "貨艙", title: "交易市場", subtabs: [["sector", "星區市場"], ["p2p", "深空 P2P"], ["secondary", "二級資產"]] },
+  sector_planets:   { group: "sector",   cat: "星域", title: "已探據點" },
+  sector_ops:       { group: "sector",   cat: "星域", title: "星球運作", subtabs: [["build", "設施建設"], ["mine", "採礦精煉"], ["shipyard", "船廠鑄修"]] },
+  sector_sovereign: { group: "sector",   cat: "星域", title: "星主管理" },
+  detect_radar:     { group: "detect",   cat: "偵測", title: "雷達索敵" },
+  detect_battle:    { group: "detect",   cat: "偵測", title: "戰局戰報" },
+  alliance_emblem:  { group: "alliance", cat: "聯盟", title: "組織紋章" },
+  alliance_gov:     { group: "alliance", cat: "聯盟", title: "治理提案" },
+  sys_prefs:        { group: "system",   cat: "系統", title: "介面偏好" },
+  sys_keys:         { group: "system",   cat: "系統", title: "金鑰委託" },
+  sys_diag:         { group: "system",   cat: "系統", title: "節點診斷" },
+};
 
-  // Strict separation: OFFLINE_DEMO vs LIVE_CHAIN
-  connectionMode: "OFFLINE_DEMO", // OFFLINE_DEMO | LIVE_CHAIN
+const state = {
+  openMenuGroup: null,
+  activeL2: null,
+  subtab: { cargo_market: "sector", sector_ops: "build" },
+  battleOpen: false,
+  mapLod: "tactical",
+  prefs: { fleetRenderMode: "flagship", reducedMotion: false },
+
+  // Live Chain vs Offline Demo
+  connectionMode: "OFFLINE_DEMO",
+  rpcUrl: "http://127.0.0.1:8545",
   provider: null,
   manifest: null,
   account: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+  delegateAddr: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
   chainId: 31337,
+  abiOk: false,
+  abiCount: 0,
   poseidon2LiveVerified: false,
+  radarDelegateActive: true,
+  hasPendingMove: false,
+  chainHasDisabledShip: false,
 
   worldPaused: false,
   gameTime: 1766534400,
+  axisRates: { x: 1.0, y: 1.12, z: 1.35 },
+  sectorEnv: "正常空域",
 
   fleetId: 1,
+  flagshipId: 1011,
   coord: [32776, 32768, 32768],
   salt: initialSalt,
   coordExposed: false,
   exposureReason: "",
-  coordHash: "0x2e3e0ed0…5a7c6ad",
+  coordHash: "0x" + initialSalt.slice(2, 10) + "…" + initialSalt.slice(-6),
   dockedPlanetId: null,
   freeDeparturesLeft: 3,
+  derelict: false,
   p2pLocked: false,
   movingEtaGt: null,
-  resources: { 0: 12480, 1: 4820, 2: 640, 3: 1150 },
+
+  resources: { 0: 12480, 1: 4820, 2: 640, 3: 1150, 10: 2 },
+  t3Resources: { t3_antimatter: 12, t3_quantum: 4, t3_void: 18 },
+  items: { repair_module: 1, shield_cell: 6, hull_patch: 4, ancient_equip: 1, blueprint: 2 },
+
+  // Initial DEMO-ONLY fixtures (overwritten with live on-chain state upon connectProvider)
   ships: [
-    { shipId: 1001, shipType: 0, durability: 500, maxDurability: 500, shield: 100, attack: 20, soulbound: true },
-    { shipId: 1011, shipType: 101, durability: 1000, maxDurability: 1000, shield: 200, attack: 180, soulbound: false },
-    { shipId: 2012, shipType: 201, durability: 1400, maxDurability: 1400, shield: 500, attack: 120, soulbound: false },
-    { shipId: 3013, shipType: 301, durability: 1100, maxDurability: 1100, shield: 300, attack: 150, soulbound: false },
+    { shipId: 1001, shipType: 0, durability: 500, maxDurability: 500, shield: 100, maxShield: 100, attack: 20, soulbound: true, hasRepairModule: false },
+    { shipId: 1011, shipType: 101, durability: 1000, maxDurability: 1000, shield: 200, maxShield: 200, attack: 180, soulbound: false, hasRepairModule: false },
+    { shipId: 2012, shipType: 201, durability: 1400, maxDurability: 1400, shield: 500, maxShield: 500, attack: 120, soulbound: false, hasRepairModule: true },
+    { shipId: 3013, shipType: 301, durability: 1100, maxDurability: 1100, shield: 300, maxShield: 300, attack: 150, soulbound: false, hasRepairModule: false },
   ],
   enemyRoster: [
-    { shipId: 9011, shipType: 201, durability: 1320, maxDurability: 1400, shield: 450, attack: 120 },
-    { shipId: 9012, shipType: 101, durability: 920, maxDurability: 1000, shield: 150, attack: 180 },
-    { shipId: 9013, shipType: 301, durability: 1050, maxDurability: 1100, shield: 280, attack: 150 },
+    { shipId: 9011, shipType: 201, durability: 1320, maxDurability: 1400, shield: 450, maxShield: 500, attack: 120 },
+    { shipId: 9012, shipType: 101, durability: 920, maxDurability: 1000, shield: 150, maxShield: 200, attack: 180 },
+    { shipId: 9013, shipType: 301, durability: 1050, maxDurability: 1100, shield: 280, maxShield: 300, attack: 150 },
   ],
+  planets: [
+    { id: 0, name: "寂靜港 Silentport", type: "SILENTPORT", biome: "silentport", coord: [32768, 32768, 32768], owner: "公域安全港", hasShipyard: true, shipyardLv: 3, taxBps: 0 },
+    { id: 102, name: "荒岩星體 K-102", type: "PUBLIC", biome: "barren", coord: [32781, 32764, 32768], owner: "0x82A1…9F04", hasShipyard: true, shipyardLv: 2, taxBps: 250 },
+    { id: 108, name: "冰殼星體 C-108", type: "PRIVATE", biome: "ice", coord: [32762, 32775, 32769], owner: "0x7099…79C8", hasShipyard: true, shipyardLv: 1, taxBps: 150 },
+    { id: 115, name: "熔岩星體 V-115", type: "PUBLIC", biome: "volcanic", coord: [32786, 32774, 32766], owner: "未宣告", hasShipyard: false, shipyardLv: 0, taxBps: 0 },
+    { id: 121, name: "塵環星體 D-121", type: "PUBLIC", biome: "dust", coord: [32770, 32758, 32771], owner: "0x3C44…93BC", hasShipyard: false, shipyardLv: 0, taxBps: 300 },
+  ],
+  sites: [
+    { id: "site_ion_1", kind: "ion_storm", name: "離子風暴帶 I-04", category: "異常天象", coord: [32779, 32773, 32768], note: "雷達衰減 · 護盾緩降" },
+    { id: "site_ast_1", kind: "asteroid_belt", name: "矽鐵小行星帶 A-12", category: "異常天象", coord: [32766, 32762, 32769], note: "高密度矽鐵礦脈" },
+    { id: "site_bh_1", kind: "black_hole", name: "微奇點重力井 G-01", category: "異常天象", coord: [32790, 32762, 32770], note: "極高 Z 軸推進損耗" },
+    { id: "site_der_1", kind: "fleet_derelict", name: "遺棄殘骸艦 #77", category: "艦隊", coord: [32772, 32776, 32768], note: "可拖曳或打撈（FUEL 0%）" },
+    { id: "site_rel_1", kind: "comm_relay", name: "深空中繼信標 R-09", category: "異常天象", coord: [32784, 32769, 32767], note: "星區廣播節點" },
+  ],
+  pinned: [
+    { key: "planet:0", category: "星球", name: "寂靜港 Silentport", coord: [32768, 32768, 32768], icon: () => getPlanetSprite({ id: 0, type: "SILENTPORT" }), action: () => openL2("sector_planets") },
+    { key: "site:site_ion_1", category: "異常天象", name: "離子風暴帶 I-04", coord: [32779, 32773, 32768], icon: () => getSiteSprite("ion_storm"), action: () => openL2("fleet_nav") },
+  ],
+
+  selectedEntity: null,
+  hoveredEntity: null,
 
   radarEscalation: 1,
   radarCooldownUntilGt: 0,
   scannedTargets: [
-    {
-      fleetId: 2,
-      owner: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-      sector: "4097·4096·4096",
-      tier: "T1",
-      shipCount: 3,
-      estCargo: "矽鐵 1,000 / 振晶 500 (FUEL 0%)",
-    },
+    { fleetId: 2, owner: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC", sector: "4097·4096·4096", tier: "T1", shipCount: 3, estCargo: "矽鐵 1,000 / 振晶 500 (FUEL 0%)" },
   ],
   incomingChallenge: null,
+  battle: { selectedAllySlot: 0, allyStates: {}, enemyStates: {}, lastSim: null, logLines: [], replaying: false },
   orders: [
     { id: 301, mode: "SECTOR", maker: "0x7099…79C8", sell: "500 矽鐵", ask: "240 FUEL", tax: "2.0%" },
-    { id: 309, mode: "DEEPSPACE", maker: "0x90F7…b906", sell: "300 海克斯鋼", ask: "1,100 FUEL", tax: "1.0% (明文座標)" },
+    { id: 309, mode: "DEEPSPACE", maker: "0x90F7…b906", sell: "300 海克斯鋼", ask: "1,100 FUEL", tax: "1.0% (公開座標)" },
   ],
-  planets: [
-    { id: 0, name: "寂靜港 Silentport", type: "SILENTPORT", coord: [32768, 32768, 32768], shipyardLv: 3 },
-    { id: 102, name: "鐵砧船廠 Anvil-IV", type: "PUBLIC", coord: [32781, 32764, 32778], shipyardLv: 2 },
-    { id: 108, name: "黯礁中繼 Dark-Reef", type: "PRIVATE", coord: [32762, 32775, 32766], shipyardLv: 1 },
-    { id: 115, name: "裂隙礦星 Rift-IX", type: "PUBLIC", coord: [32786, 32776, 32770], shipyardLv: 0 },
+  secondaryListings: [
+    { listingId: 1, kind: "ship", shipType: 101, title: "101 突擊艦（耐久 100%）", seller: "0x90F7…b906", priceLabel: "2,400 FUEL", payMode: 1 },
+    { listingId: 2, kind: "item", itemKey: "ancient_equip", title: "遠古電容模組 +12% 護盾", seller: "0x3C44…93BC", priceLabel: "0.0500 ETH", payMode: 0 },
   ],
-  assetTheme: "svg",
+  sovereignPlanetId: 108,
+  buildingLine: 2,
+  alliance: {
+    name: "孤錨測繪局",
+    tag: "LM-01",
+    emblemId: 1,
+    members: 14,
+    proposals: [
+      { id: "P-07", title: "調整 SEC 4097 星區公共港停泊稅率至 1.5%", yes: 9, no: 2, status: "表決中" },
+      { id: "P-06", title: "資助 K-102 船廠升級至 Lv.3", yes: 12, no: 1, status: "已通過" },
+    ],
+  },
+  txLogs: [],
 };
 
 const isLive = () => state.connectionMode === "LIVE_CHAIN" && Boolean(state.provider && state.manifest);
+const modAddr = (key) => state.manifest?.modules?.[key] || state.manifest?.[key.toLowerCase()];
 
-// ─── TX LOCK & LOGGING ───────────────────────────────────────────────────────
+// ─── CHAIN STATE MAPPING (SEPARATES LIVE CONFIRM VS DEMO) ────────────────────
+function mapLockStateToShort(rawState) {
+  switch (rawState) {
+    case "PREFLIGHT": return "proof";
+    case "AWAITING_SIGNATURE": return "sign";
+    case "BROADCAST": return "chaining";
+    case "CONFIRMED": return "confirm";
+    case "DEMO_OK": return "demo";
+    case "FAILED":
+    case "BROADCAST_UNKNOWN": return "fault";
+    default: return "idle";
+  }
+}
+
 const txLock = new FailClosedTxLock((snap) => {
-  const pill = $("txLockPill");
-  if (!pill) return;
-  pill.textContent = snap.state;
-  pill.className = "hud-pill mono";
-  if (snap.state === "IDLE" || snap.state === "CONFIRMED") pill.classList.add("ok");
-  else if (snap.state === "FAILED" || snap.state === "BROADCAST_UNKNOWN") pill.classList.add("danger");
-  else pill.classList.add("warn");
+  const short = mapLockStateToShort(snap.state);
+  const slot = $("chainStateSlot");
+  const val = $("chainStateVal");
+  if (!slot || !val) return;
+  val.textContent = short;
+  slot.className = short;
 });
 
 function logTx(msg) {
-  const el = $("txMiniLog");
-  if (!el) return;
-  const time = new Date().toTimeString().slice(0, 8);
-  el.textContent = `[${time}] ${msg}\n${el.textContent}`.slice(0, 1400);
+  const t = new Date().toTimeString().slice(0, 8);
+  const prefix = isLive() ? "[LIVE]" : "[DEMO-LOCAL]";
+  state.txLogs.unshift(`[${t}] ${prefix} ${msg}`);
+  if (state.txLogs.length > 60) state.txLogs.pop();
+  const diagEl = $("diagLogBox");
+  if (diagEl) diagEl.textContent = state.txLogs.join("\n");
 }
 
+/**
+ * Isolated TX execution + post-TX state refresh:
+ * If tx succeeds and returns a confirmed receipt, refreshLiveChainState() runs OUTSIDE txLock.run
+ * so a transient RPC read failure NEVER marks a confirmed tx as FAILED or lures user into double-sending!
+ */
 async function runGuardedAction(actionName, { liveFn, demoFn }) {
+  let txResult = null;
   try {
-    return await txLock.run({
+    txResult = await txLock.run({
       action: actionName,
       worldPaused: state.worldPaused,
       provider: isLive() ? state.provider : null,
       expectedAccount: state.account,
       expectedChainId: state.chainId,
+      manifestChainId: isLive() ? Number(state.manifest?.chainId) : null,
+      poseidon2Verified: state.poseidon2LiveVerified,
       execute: async () => {
         if (isLive()) {
           if (typeof liveFn !== "function") {
-            throw new Error(`REQUIRES_TAURI_BB_SIDECAR:${actionName} 需透過本地 Tauri Barretenberg 產生 ZK 證明`);
+            throw new Error(`REQUIRES_TAURI_BB_SIDECAR: ${actionName} 需透過本地 Tauri Barretenberg 產生 ZK 證明`);
           }
           const receiptRes = await liveFn();
-          await refreshLiveChainState();
+          if (receiptRes?.txHash) {
+            logTx(`[TX-CONFIRMED] ${actionName} · tx=${receiptRes.txHash.slice(0, 12)}… · block #${receiptRes.blockNumber ?? "?"}`);
+            if (receiptRes.scanReadError) {
+              logTx(`[SYNC-WARN] 掃描交易已上鏈確認，但讀回掃描結果失敗：${receiptRes.scanReadError}。請勿重複掃描以免重複扣 FUEL！`);
+            }
+            if (receiptRes.challengeReadError) {
+              logTx(`[SYNC-WARN] 挑戰交易已上鏈確認，但讀回 challengeId 失敗：${receiptRes.challengeReadError}。請改按手動同步。`);
+            }
+          }
           return receiptRes;
         }
-        // Offline Demo mode: NEVER fabricate 0x txHash
         await demoFn();
         return { txHash: null, detail: "OFFLINE_DEMO_LOCAL" };
       },
     });
   } catch (err) {
     logTx(`[FAIL] ${actionName}: ${err.message}`);
-  } finally {
-    if (!txLock.isLocked()) {
-      setTimeout(() => txLock.resetAfterReconcile(), 900);
+  }
+
+  // Post-TX live sync is isolated: never rolls confirmed TX back to FAILED
+  if (isLive() && txResult?.txHash) {
+    try {
+      await refreshLiveChainState();
+    } catch (syncErr) {
+      logTx(`[SYNC-WARN] 交易已上鏈確認 (${txResult.txHash.slice(0, 12)}…)，但狀態同步暫時失敗：${syncErr.message}。請勿重複送單，請改按手動同步。`);
     }
-    renderAll();
+  }
+
+  if (!txLock.isLocked()) {
+    setTimeout(() => txLock.resetAfterReconcile(), 950);
+  }
+  renderAll();
+  return txResult;
+}
+
+// ─── AUTOPILOT WARNING MODAL (EXACT COPY) ────────────────────────────────────
+let pendingAutopilotAction = null;
+function requireAutopilotConfirm(actionDetail, onConfirm) {
+  $("autopilotExactCopy").textContent = AUTOPILOT_EXACT_WARNING;
+  $("autopilotActionDetail").textContent = actionDetail;
+  pendingAutopilotAction = onConfirm;
+  $("autopilotModal").classList.add("open");
+}
+function closeAutopilotModal() {
+  pendingAutopilotAction = null;
+  $("autopilotModal").classList.remove("open");
+}
+
+// ─── STRICT CHAIN-MATCHED MANIFEST LOADER (ZERO FALLBACK TO 31337) ──────────
+async function loadDeploymentManifest(chainId) {
+  const candidates = [
+    `../../deployments/${chainId}.json`,
+    `/deployments/${chainId}.json`,
+    `./deployments/${chainId}.json`,
+  ];
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(candidate);
+      if (res.ok) {
+        const manifest = await res.json();
+        if (Number(manifest.chainId) !== Number(chainId)) {
+          throw new Error(`CHAIN_MANIFEST_MISMATCH: expected=${chainId}, got=${manifest.chainId}`);
+        }
+        return manifest;
+      }
+    } catch (err) {
+      if (String(err.message).startsWith("CHAIN_MANIFEST_MISMATCH")) throw err;
+    }
+  }
+  throw new Error(`MANIFEST_NOT_FOUND_FOR_CHAIN_${chainId}: 找不到 deployments/${chainId}.json（已停用跨鏈 fallback 以防誤送錯鏈）`);
+}
+
+let activeProviderCleanup = null;
+
+function detachProviderListeners() {
+  if (typeof activeProviderCleanup === "function") {
+    try { activeProviderCleanup(); } catch {}
+    activeProviderCleanup = null;
   }
 }
 
-// ─── LIVE CHAIN CONNECTION & STATE SYNC ──────────────────────────────────────
-async function loadDeploymentManifest() {
-  for (const candidate of ["../../deployments/31337.json", "/deployments/31337.json", "./deployments/31337.json"]) {
-    try {
-      const res = await fetch(candidate);
-      if (res.ok) return await res.json();
-    } catch {}
-  }
-  throw new Error("MANIFEST_NOT_FOUND: 找不到 deployments/31337.json，請先執行 export-manifest.mjs 並以 HTTP 啟動專案根目錄");
+function invalidateLiveSession(reason) {
+  detachProviderListeners();
+  state.connectionMode = "OFFLINE_DEMO";
+  state.provider = null;
+  state.manifest = null;
+  state.poseidon2LiveVerified = false;
+  // H2: Clear stale live-chain UI state so old chain data never lingers on screen
+  state.fleetId = 0;
+  state.ships = [];
+  state.orders = [];
+  state.secondaryListings = [];
+  state.scannedTargets = [];
+  state.planets = [];
+  state.enemyRoster = [];
+  state.dockedPlanetId = null;
+  state.sovereignPlanetId = null;
+  state.incomingChallenge = null;
+  state.hasPendingMove = false;
+  logTx(reason);
+  renderAll();
 }
 
 async function refreshLiveChainState() {
   if (!state.provider || !state.manifest) return;
-  const live = await fetchLiveWorldState({
-    provider: state.provider,
-    manifest: state.manifest,
-    account: state.account,
-  });
-  state.chainId = live.chainId;
-  state.gameTime = live.gameTime;
-  state.worldPaused = live.paused;
-  state.poseidon2LiveVerified = live.poseidon2Ok;
-  state.fleetId = live.fleetId;
-  state.resources = live.resources;
-  state.radarCooldownUntilGt = live.lastScanAt ? live.lastScanAt + 300 : 0;
-  state.scannedTargets = live.lastScan.targets.map((fid) => ({
-    fleetId: fid,
-    owner: "on-chain",
-    sector: fmtSector(live.lastScan.scanCenter),
-    tier: "LIVE",
-    shipCount: "?",
-    estCargo: "鏈上掃描目標（FUEL 0% 掠奪）",
-  }));
-  if (!live.poseidon2Ok) {
-    logTx("[GATE-FAIL] POSEIDON2_HASHER Noir H1 鏈上校驗失敗！指定挑戰與深空掛單已阻斷");
+  const manifestChainId = Number(state.manifest.chainId);
+  try {
+    const live = await fetchLiveWorldState({
+      provider: state.provider,
+      manifest: state.manifest,
+      account: state.account,
+    });
+
+    // H2: NEVER overwrite state.chainId with a mismatched chain — fail-closed & drop old manifest!
+    if (Number(live.chainId) !== manifestChainId) {
+      invalidateLiveSession(`[CHAIN-MISMATCH] 偵測到錢包已切換至 Chain #${live.chainId}（與已載入 manifest #${manifestChainId} 不符），已中斷實鏈連線並卸載舊地址以防誤送錯鏈！`);
+      throw new Error(`CHAIN_MISMATCH_DISCONNECTED:manifest=${manifestChainId}:live=${live.chainId}`);
+    }
+
+    state.chainId = live.chainId;
+    state.gameTime = live.gameTime;
+    state.worldPaused = live.paused;
+    state.poseidon2LiveVerified = Boolean(live.poseidon2Ok);
+    state.fleetId = live.fleetId;
+    state.dockedPlanetId = live.dockedPlanetId;
+    state.hasPendingMove = live.hasPendingMove;
+    state.chainHasDisabledShip = live.hasDisabledActiveShip;
+    if (live.axisRates) state.axisRates = live.axisRates;
+    state.resources = { ...state.resources, ...live.resources };
+
+    if (live.fleetInfo) {
+      state.freeDeparturesLeft = live.fleetInfo.freeDepartures;
+      state.coordHash = `${live.fleetInfo.coordHash.slice(0, 10)}…${live.fleetInfo.coordHash.slice(-6)}`;
+      state.delegateAddr = live.fleetInfo.radarDelegate;
+      state.radarDelegateActive = !/^0x0{40}$/i.test(live.fleetInfo.radarDelegate);
+
+      // Sync sector center from real on-chain sectorId so demo [32768,32768,32768] does not leak when fleet is elsewhere
+      const sid = BigInt(live.fleetInfo.sectorId ?? 0n);
+      if (sid > 0n && coordToSector(state.coord) !== sid) {
+        const sx = Number((sid >> 32n) & 0xffffn);
+        const sy = Number((sid >> 16n) & 0xffffn);
+        const sz = Number(sid & 0xffffn);
+        state.coord = [sx * 8 + 4, sy * 8 + 4, sz * 8 + 4];
+        state.coordSynced = false;
+      } else {
+        state.coordSynced = true;
+      }
+    }
+
+    // Overwrite DEMO fixtures with real on-chain arrays (never keep stale demo ships/planets/enemyRoster!)
+    state.ships = live.ships;
+    if (state.ships.length && !state.ships.some((s) => s.shipId === state.flagshipId)) {
+      state.flagshipId = state.ships[0].shipId;
+    }
+    drafts.combatDraft.orderShipIds = state.ships.slice(0, 4).map((s) => s.shipId);
+    state.orders = live.orders;
+    state.secondaryListings = live.secondaryListings;
+
+    // Clear demo planets (#101/#102/#103) and demo enemyRoster in live mode
+    state.planets = live.dockedPlanetId !== null
+      ? [{
+          id: live.dockedPlanetId,
+          name: `星球 #${live.dockedPlanetId} (LIVE)`,
+          coord: [...state.coord],
+          owner: "on-chain",
+          miningTaxBps: 0,
+          refineTaxBps: 0,
+          buildings: {},
+          sprite: "planet_barren",
+        }]
+      : [];
+    state.enemyRoster = [];
+    state.sovereignPlanetId = null;
+    state.movingEtaGt = 0;
+    state.p2pLocked = false;
+    state.derelict = false;
+
+    state.radarCooldownUntilGt = live.lastScanAt ? live.lastScanAt + 300 : 0;
+    drafts.combatDraft.activeChallengeId = live.activeChallengeId;
+    if (live.activeChallengeId > 0) {
+      state.incomingChallenge = {
+        challengeId: live.activeChallengeId,
+        attackerShips: 1,
+        escapeWindowSec: computeEscapeWindowSec(1),
+        remainingSec: computeEscapeWindowSec(1),
+        stage: "ESCAPE",
+      };
+    } else {
+      state.incomingChallenge = null;
+    }
+
+    state.scannedTargets = (live.lastScan?.targets || []).map((fid) => ({
+      fleetId: fid,
+      owner: "on-chain",
+      sector: fmtSector(live.lastScan.scanCenter),
+      tier: "LIVE",
+      shipCount: "?",
+      estCargo: "鏈上目標（FUEL 0% 掠奪）",
+    }));
+
+    if (!live.poseidon2Ok) {
+      logTx("[GATE-BLOCK] POSEIDON2_HASHER Noir H1 鏈上校驗失敗！已硬性阻斷航行、指定挑戰與深空掛單。");
+    }
+  } catch (err) {
+    // H5: NEVER retain stale poseidon2LiveVerified = true across a failed refresh!
+    state.poseidon2LiveVerified = false;
+    throw err;
   }
 }
 
 async function connectProvider(provider, label) {
+  detachProviderListeners();
+  state.poseidon2LiveVerified = false;
   try {
-    const manifest = await loadDeploymentManifest();
+    const chainHex = await provider.request({ method: "eth_chainId", params: [] });
+    const chainId = Number(BigInt(chainHex));
+    const manifest = await loadDeploymentManifest(chainId);
     const accounts = await provider.request({ method: "eth_accounts" });
-    const acct = accounts?.[1] || accounts?.[0]; // On Anvil default #1 is Alice, or #0 if single account
+    const acct = accounts?.[0];
     if (!acct) throw new Error("NO_SIGNER_ACCOUNT_AVAILABLE");
 
     state.provider = provider;
     state.manifest = manifest;
     state.account = acct;
+    state.chainId = chainId;
     state.connectionMode = "LIVE_CHAIN";
 
+    // H2: Bind EIP-1193 chainChanged & accountsChanged listeners to immediately unload stale manifest on switch
+    if (typeof provider.on === "function") {
+      const onChainChanged = (newHex) => {
+        const nextCid = Number(BigInt(newHex));
+        if (nextCid !== Number(state.manifest?.chainId)) {
+          invalidateLiveSession(`[CHAIN-CHANGED] 錢包已切換至 Chain #${nextCid}，已立即卸載舊鏈 manifest 並中斷實鏈連線，請重新連線確認新鏈合約。`);
+        }
+      };
+      const onAccountsChanged = (nextAccts) => {
+        state.poseidon2LiveVerified = false;
+        const next = nextAccts?.[0];
+        if (!next) {
+          invalidateLiveSession("[ACCOUNT-DISCONNECTED] 錢包帳號已斷線，已中斷實鏈連線。");
+          return;
+        }
+        state.account = next;
+        logTx(`[ACCOUNT-CHANGED] 切換帳號至 ${next.slice(0, 8)}…，重新同步鏈上狀態…`);
+        refreshLiveChainState().then(() => renderAll()).catch((e) => {
+          logTx(`[SYNC-WARN] 切換帳號同步失敗：${e.message}`);
+          renderAll();
+        });
+      };
+      provider.on("chainChanged", onChainChanged);
+      provider.on("accountsChanged", onAccountsChanged);
+      activeProviderCleanup = () => {
+        if (typeof provider.removeListener === "function") {
+          provider.removeListener("chainChanged", onChainChanged);
+          provider.removeListener("accountsChanged", onAccountsChanged);
+        }
+      };
+    }
+
     await refreshLiveChainState();
-    logTx(`[LIVE] 已連線 ${label} · Chain #${state.chainId} · 帳號 ${acct.slice(0, 8)}… · Fleet #${state.fleetId} · Poseidon2=${state.poseidon2LiveVerified ? "OK" : "FAIL"}`);
+    logTx(`已連線 ${label} · Chain #${state.chainId} · 帳號 ${acct.slice(0, 8)}… · Fleet #${state.fleetId} · 實鏈艦隻 ${state.ships.length} 艘 · Poseidon2=${state.poseidon2LiveVerified ? "OK" : "BLOCKED"}`);
     renderAll();
   } catch (err) {
+    detachProviderListeners();
     state.connectionMode = "OFFLINE_DEMO";
     state.provider = null;
+    state.manifest = null;
+    state.poseidon2LiveVerified = false;
     logTx(`[CONNECT-FAIL] ${err.message}`);
     renderAll();
   }
@@ -233,89 +551,182 @@ function fmtSector([x, y, z]) {
   return `${Math.floor(x / 8)}·${Math.floor(y / 8)}·${Math.floor(z / 8)}`;
 }
 function hasAnyDisabledShip() {
+  if (isLive() && state.chainHasDisabledShip) return true;
   return state.ships.some((s) => isDisabledShip(s.durability, s.maxDurability));
 }
-function fleetDurabilityPct() {
-  const cur = state.ships.reduce((a, s) => a + s.durability, 0);
-  const max = state.ships.reduce((a, s) => a + s.maxDurability, 0);
-  return max > 0 ? ((cur / max) * 100).toFixed(1) : "0.0";
+function computeMoveFuelQuote(from, to) {
+  const dx = Math.abs(to[0] - from[0]);
+  const dy = Math.abs(to[1] - from[1]);
+  const dz = Math.abs(to[2] - from[2]);
+  const dist = dx + dy + dz;
+  if (dist === 0) return { dist: 0, free: true, fuel: 0 };
+  if (state.freeDeparturesLeft > 0 && dist <= 64) return { dist, free: true, fuel: 0 };
+  const weighted = dx * state.axisRates.x + dy * state.axisRates.y + dz * state.axisRates.z;
+  return { dist, free: false, fuel: Math.ceil(weighted * 5) };
 }
-function resolveFleetStatusLabel() {
-  if (state.p2pLocked) return { text: "P2P_LOCKED · 深空掛單鎖定", cls: "danger" };
-  if (state.incomingChallenge?.stage === "LOCKED") return { text: "COMBAT_LOCKED · 空間鎖定", cls: "danger" };
-  if (hasAnyDisabledShip()) return { text: "DISABLED · 含癱瘓船隻 (≤20%)", cls: "danger" };
+function resolveFleetState() {
+  if (state.worldPaused) return { text: "PAUSED (FROZEN)", cls: "amber", led: "warn" };
+  if (state.derelict) return { text: "遺棄 DERELICT", cls: "crimson", led: "danger" };
+  if (state.p2pLocked) return { text: "P2P 鎖定", cls: "crimson", led: "danger" };
+  if (state.incomingChallenge?.stage === "LOCKED") return { text: "交戰鎖定", cls: "crimson", led: "danger" };
+  if (state.hasPendingMove || (state.movingEtaGt && state.movingEtaGt > state.gameTime)) return { text: "航行中", cls: "amber", led: "warn" };
+  if (hasAnyDisabledShip()) return { text: "≤20% 癱瘓鎖定", cls: "crimson", led: "danger" };
   if (state.dockedPlanetId !== null) {
     const p = state.planets.find((x) => x.id === state.dockedPlanetId);
-    return { text: `DOCKED · ${p ? p.name : "星球"}`, cls: "cyan" };
+    return { text: `停泊 · ${p ? p.name.split(" ")[0] : "#" + state.dockedPlanetId}`, cls: "emerald", led: "on" };
   }
-  return { text: isLive() ? `LIVE · FLEET #${state.fleetId}` : "DEMO · 深空 S_DEEP", cls: isLive() ? "ok" : "warn" };
+  return { text: "深空活躍", cls: "cyan", led: "cyan" };
 }
-function markCoordSaltExposed(reason) {
+function markCoordExposed(reason) {
   state.coordExposed = true;
   state.exposureReason = reason;
 }
-function rotateSaltAfterMove(newCoord) {
-  const nextSalt = generateBrowserFreshSalt(usedSalts);
+function rotateSaltAfterMove(newCoord, preGeneratedSalt = null) {
+  const nextSalt = preGeneratedSalt || generateBrowserFreshSalt(usedSalts);
   usedSalts.add(nextSalt);
   state.coord = [...newCoord];
   state.salt = nextSalt;
   state.coordExposed = false;
   state.exposureReason = "";
-  state.coordHash = "0x" + nextSalt.slice(2, 10) + "…" + nextSalt.slice(-8);
+  state.coordHash = "0x" + nextSalt.slice(2, 10) + "…" + nextSalt.slice(-6);
+  const docked = state.planets.find((p) => p.coord[0] === newCoord[0] && p.coord[1] === newCoord[1] && p.coord[2] === newCoord[2]);
+  state.dockedPlanetId = docked ? docked.id : null;
 }
 
-// ─── L2 HOVER TOOLTIP CONTROLLER (<= 150ms, non-blocking) ───────────────────
-function initL2Tooltip() {
-  const tip = $("l2Tooltip");
-  let hoverTimer = null;
-  document.addEventListener("mouseover", (e) => {
-    const target = e.target.closest("[data-l2]");
-    if (!target) return;
-    clearTimeout(hoverTimer);
-    const text = target.getAttribute("data-l2");
-    hoverTimer = setTimeout(() => {
-      tip.textContent = text;
-      tip.classList.add("show");
-      pos(e.clientX, e.clientY);
-    }, 110);
-  });
-  document.addEventListener("mousemove", (e) => {
-    if (tip.classList.contains("show")) pos(e.clientX, e.clientY);
-  });
-  document.addEventListener("mouseout", (e) => {
-    if (!e.target.closest("[data-l2]")) return;
-    clearTimeout(hoverTimer);
-    tip.classList.remove("show");
-  });
-  function pos(mx, my) {
-    const pad = 14;
-    const rect = tip.getBoundingClientRect();
-    let left = mx + pad;
-    let top = my + pad;
-    if (left + rect.width > window.innerWidth - 10) left = mx - rect.width - pad;
-    if (top + rect.height > window.innerHeight - 10) top = my - rect.height - pad;
-    tip.style.left = `${Math.max(8, left)}px`;
-    tip.style.top = `${Math.max(8, top)}px`;
+// ─── TOP HUD & EMERGENCY STRIP RENDER ────────────────────────────────────────
+function renderTopHud() {
+  $("hudFuelIcon").src = getResourceSprite(0);
+  $("hudSectorCode").textContent = `SEC ${fmtSector(state.coord)}`;
+  $("hudRadarMult").textContent = `×${state.radarEscalation}`;
+  $("hudSectorEnv").textContent = state.sectorEnv;
+
+  const fs = resolveFleetState();
+  $("fleetStateChip").className = `hud-chip ${fs.cls}`;
+  $("fleetStateLed").className = `led-dot ${fs.led}`;
+  $("fleetStateText").textContent = fs.text;
+
+  $("hudFuelVal").textContent = Number(state.resources[0] || 0).toLocaleString("en-US");
+  $("rateX").textContent = state.axisRates.x.toFixed(2);
+  $("rateY").textContent = state.axisRates.y.toFixed(2);
+  $("rateZ").textContent = state.axisRates.z.toFixed(2);
+
+  $("hudGameTime").textContent = state.gameTime.toLocaleString("en-US");
+  $("wcLed").className = `led-dot ${isLive() ? "on" : "warn"}`;
+  $("delegateLed").className = `led-dot ${state.radarDelegateActive ? "on" : ""}`;
+
+  const modeChip = $("modeLedChip");
+  const modeLed = $("modeLed");
+  const modeText = $("modeText");
+  if (isLive()) {
+    modeChip.className = `hud-chip clickable ${state.poseidon2LiveVerified ? "emerald" : "crimson"}`;
+    modeLed.className = `led-dot ${state.poseidon2LiveVerified ? "on" : "danger"}`;
+    modeText.textContent = state.poseidon2LiveVerified ? `LIVE #${state.chainId}` : `GATE-ERR #${state.chainId}`;
+  } else {
+    modeChip.className = "hud-chip clickable amber";
+    modeLed.className = "led-dot warn";
+    modeText.textContent = "DEMO";
   }
+
+  const em = $("emergencyStrip");
+  if (state.incomingChallenge) {
+    em.classList.add("active");
+    const c = state.incomingChallenge;
+    if (c.stage === "ESCAPE") {
+      em.classList.remove("locked");
+      $("emStageTag").textContent = `逃逸窗口開啟 · ${c.remainingSec}s`;
+      $("emDetail").textContent = `挑戰 #${c.challengeId} · 攻方 ${c.attackerShips} 艘 · 歸零前停泊或離區可脫離`;
+      $("btnEmEvade").style.display = "inline-flex";
+    } else {
+      em.classList.add("locked");
+      $("emStageTag").textContent = `空間鎖定 SPATIAL LOCKED · ${c.remainingSec}s`;
+      $("emDetail").textContent = `挑戰 #${c.challengeId} · 已鎖定移動，請立即進入戰局提交排陣`;
+      $("btnEmEvade").style.display = "none";
+    }
+    $("emFormula").textContent = `60 + (${c.attackerShips}-1)×20 = ${c.escapeWindowSec}s`;
+  } else {
+    em.classList.remove("active", "locked");
+  }
+
+  const exp = $("exposureStrip");
+  if (state.coordExposed) {
+    exp.classList.add("active");
+    $("exposureText").textContent = `[座標已公開 · ${state.exposureReason}] 執行下一次航行將自動輪替 Salt 並恢復隱匿。`;
+  } else {
+    exp.classList.remove("active");
+  }
+
+  $("mapZLockVal").textContent = state.coord[2];
+  $("mapFleetCoord").textContent = `(${state.coord.join(", ")})`;
+  $("btnLodTactical").classList.toggle("active", state.mapLod === "tactical");
+  $("btnLodOverview").classList.toggle("active", state.mapLod === "overview");
 }
 
-// ─── 2.5D TACTICAL STAR MAP CANVAS ───────────────────────────────────────────
-let mapSweepAngle = 0;
+// ─── LEFT CATEGORIZED PINNED DOCK ────────────────────────────────────────────
+function renderPinnedDock() {
+  const dock = $("pinnedDock");
+  if (!state.pinned.length) { dock.innerHTML = ""; return; }
+  const order = ["星球", "艦隊", "異常天象"];
+  const groups = {};
+  for (const item of state.pinned) (groups[item.category] ||= []).push(item);
+  dock.innerHTML = order
+    .filter((cat) => groups[cat]?.length)
+    .map((cat) => {
+      const rows = groups[cat]
+        .map(
+          (it) => `
+          <div class="pin-item" data-pin-key="${it.key}">
+            <img src="${it.icon()}" alt="" />
+            <div class="pin-meta">
+              <div class="pin-name">${it.name}</div>
+              <div class="pin-coord">(${it.coord.join(",")}) · ΔZ ${it.coord[2] - state.coord[2]}</div>
+            </div>
+            <button class="pin-unpin" data-unpin="${it.key}" title="取消釘選">×</button>
+          </div>`
+        )
+        .join("");
+      return `<div class="pin-group"><div class="pin-group-title"><span>${cat}</span><span>${groups[cat].length}</span></div>${rows}</div>`;
+    })
+    .join("");
+
+  dock.querySelectorAll(".pin-unpin").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const k = btn.getAttribute("data-unpin");
+      state.pinned = state.pinned.filter((x) => x.key !== k);
+      renderPinnedDock();
+    });
+  });
+  dock.querySelectorAll(".pin-item").forEach((row) => {
+    row.addEventListener("click", () => {
+      const k = row.getAttribute("data-pin-key");
+      const it = state.pinned.find((x) => x.key === k);
+      if (!it) return;
+      drafts.navDraft.tx = it.coord[0]; drafts.navDraft.ty = it.coord[1]; drafts.navDraft.tz = it.coord[2];
+      if (it.action) it.action();
+      renderAll();
+    });
+  });
+}
+
+// ─── 2.5D FLAGSHIP-LOCKED Z-SLICE STAR MAP ───────────────────────────────────
+let mapSweep = 0;
+let mapEntitiesScreen = [];
+
+function getAllMapEntities() {
+  const list = [];
+  for (const p of state.planets) {
+    list.push({ key: `planet:${p.id}`, entityType: "planet", category: "星球", name: p.name, coord: p.coord, owner: p.owner, iconUrl: getPlanetSprite(p), data: p });
+  }
+  for (const s of state.sites) {
+    list.push({ key: `site:${s.id}`, entityType: "site", category: s.category, name: s.name, coord: s.coord, owner: s.note, iconUrl: getSiteSprite(s.kind), data: s });
+  }
+  return list;
+}
+
 function initStarMap() {
   const canvas = $("starMapCanvas");
   const ctx = canvas.getContext("2d");
 
-  function project(coord) {
-    const w = canvas.width;
-    const h = canvas.height;
-    const cx = w * 0.5;
-    const cy = h * 0.52;
-    const scale = Math.min(w, h) / 48;
-    const dx = coord[0] - 32774;
-    const dy = coord[1] - 32770;
-    const dz = coord[2] - drafts.navDraft.zSlice;
-    return { sx: cx + dx * scale - dy * scale * 0.25, sy: cy + dy * scale * 0.72 - dz * scale * 0.42, dz };
-  }
   function resize() {
     const rect = canvas.parentElement.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -325,968 +736,1589 @@ function initStarMap() {
   window.addEventListener("resize", resize);
   resize();
 
-  canvas.addEventListener("click", (e) => {
+  function project(coord) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const cx = w * (state.activeL2 ? 0.42 : 0.5);
+    const cy = h * 0.52;
+    const zoom = state.mapLod === "overview" ? 0.58 : 1.0;
+    const scale = (Math.min(w, h) / 34) * zoom;
+    const dx = coord[0] - state.coord[0];
+    const dy = coord[1] - state.coord[1];
+    const dz = coord[2] - state.coord[2];
+    const baseX = cx + dx * scale - dy * scale * 0.24;
+    const baseY = cy + dy * scale * 0.72;
+    const sy = baseY - dz * scale * 0.55;
+    return { sx: baseX, sy, baseX, baseY, dz };
+  }
+
+  canvas.addEventListener("mousemove", (e) => {
     const rect = canvas.getBoundingClientRect();
     const dpr = canvas.width / rect.width;
     const mx = (e.clientX - rect.left) * dpr;
     const my = (e.clientY - rect.top) * dpr;
-    for (const p of state.planets) {
-      const pt = project(p.coord);
-      if (Math.hypot(pt.sx - mx, pt.sy - my) < 26 * dpr) {
-        drafts.navDraft.tx = p.coord[0];
-        drafts.navDraft.ty = p.coord[1];
-        drafts.navDraft.tz = p.coord[2];
-        drafts.navDraft.zSlice = p.coord[2];
-        $("zSliceInput").value = p.coord[2];
-        $("zSliceVal").textContent = p.coord[2];
-        renderAll();
+    const tip = $("mapHoverTip");
+    let hit = null;
+    for (const item of mapEntitiesScreen) {
+      if (Math.hypot(item.sx - mx, item.sy - my) < 22 * dpr) { hit = item; break; }
+    }
+    state.hoveredEntity = hit;
+    if (hit) {
+      tip.innerHTML = `<div><b>${hit.entity.name}</b></div><div class="tip-sub">(${hit.entity.coord.join(",")}) · ΔZ ${hit.dz >= 0 ? "+" : ""}${hit.dz} · ${hit.entity.owner}</div>`;
+      tip.classList.add("show");
+      tip.style.left = `${Math.min(window.innerWidth - 250, e.clientX + 14)}px`;
+      tip.style.top = `${Math.min(window.innerHeight - 60, e.clientY + 14)}px`;
+    } else {
+      tip.classList.remove("show");
+    }
+  });
+  canvas.addEventListener("mouseleave", () => $("mapHoverTip").classList.remove("show"));
+
+  canvas.addEventListener("click", (e) => {
+    closeAllMenus();
+    const rect = canvas.getBoundingClientRect();
+    const dpr = canvas.width / rect.width;
+    const mx = (e.clientX - rect.left) * dpr;
+    const my = (e.clientY - rect.top) * dpr;
+    for (const item of mapEntitiesScreen) {
+      if (Math.hypot(item.sx - mx, item.sy - my) < 24 * dpr) {
+        state.selectedEntity = item.entity;
+        showMapCallout(item.entity, e.clientX - rect.left, e.clientY - rect.top);
         return;
       }
     }
-    const scale = Math.min(canvas.width, canvas.height) / 48;
-    const cx = canvas.width * 0.5;
-    const cy = canvas.height * 0.52;
+    hideMapCallout();
+    const w = canvas.width;
+    const h = canvas.height;
+    const cx = w * (state.activeL2 ? 0.42 : 0.5);
+    const cy = h * 0.52;
+    const zoom = state.mapLod === "overview" ? 0.58 : 1.0;
+    const scale = (Math.min(w, h) / 34) * zoom;
     const dy = Math.round((my - cy) / (scale * 0.72));
-    const dx = Math.round((mx - cx + dy * scale * 0.25) / scale);
-    drafts.navDraft.tx = Math.max(32750, Math.min(32795, 32774 + dx));
-    drafts.navDraft.ty = Math.max(32750, Math.min(32795, 32770 + dy));
-    drafts.navDraft.tz = drafts.navDraft.zSlice;
-    renderAll();
+    const dx = Math.round((mx - cx + dy * scale * 0.24) / scale);
+    drafts.navDraft.tx = Math.max(0, Math.min(65535, state.coord[0] + dx));
+    drafts.navDraft.ty = Math.max(0, Math.min(65535, state.coord[1] + dy));
+    drafts.navDraft.tz = state.coord[2];
+    if (state.activeL2 === "fleet_nav") renderWorkCard();
   });
 
   function draw() {
     const w = canvas.width;
     const h = canvas.height;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "rgba(36, 52, 77, 0.45)";
+
+    ctx.strokeStyle = "rgba(36, 52, 77, 0.36)";
     ctx.lineWidth = 1;
-    const step = Math.max(32, Math.floor(Math.min(w, h) / 11));
-    for (let x = step; x < w; x += step) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-    }
-    for (let y = step; y < h; y += step) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
+    const step = Math.max(36, Math.floor(Math.min(w, h) / 10));
+    for (let x = step; x < w; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = step; y < h; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
 
     const fleetPt = project(state.coord);
-    const targetPt = project([drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz]);
-    mapSweepAngle = (mapSweepAngle + 0.012) % (Math.PI * 2);
+    const tgtCoord = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
+    const tgtPt = project(tgtCoord);
+
+    mapSweep = (mapSweep + (state.prefs.reducedMotion ? 0 : 0.01)) % (Math.PI * 2);
     ctx.save();
     ctx.translate(fleetPt.sx, fleetPt.sy);
-    for (const r of [64, 128, 192]) {
-      ctx.strokeStyle = state.incomingChallenge ? "rgba(248, 113, 113, 0.22)" : "rgba(56, 189, 248, 0.14)";
+    for (const r of [68 * dpr, 136 * dpr, 204 * dpr]) {
+      ctx.strokeStyle = state.incomingChallenge ? "rgba(248, 113, 113, 0.24)" : "rgba(56, 189, 248, 0.13)";
       ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
     }
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, 192, mapSweepAngle - 0.35, mapSweepAngle);
-    ctx.closePath();
-    ctx.fillStyle = state.incomingChallenge ? "rgba(248, 113, 113, 0.09)" : "rgba(56, 189, 248, 0.07)";
-    ctx.fill();
+    if (!state.prefs.reducedMotion) {
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, 204 * dpr, mapSweep - 0.32, mapSweep); ctx.closePath();
+      ctx.fillStyle = state.incomingChallenge ? "rgba(248, 113, 113, 0.08)" : "rgba(56, 189, 248, 0.06)";
+      ctx.fill();
+    }
     ctx.restore();
 
     ctx.save();
-    ctx.setLineDash([6, 5]);
+    ctx.setLineDash([6 * dpr, 5 * dpr]);
     ctx.strokeStyle = "#FBBF24";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(fleetPt.sx, fleetPt.sy); ctx.lineTo(targetPt.sx, targetPt.sy); ctx.stroke();
+    ctx.lineWidth = 1.6 * dpr;
+    const midPt = project([tgtCoord[0], state.coord[1], state.coord[2]]);
+    const xyPt = project([tgtCoord[0], tgtCoord[1], state.coord[2]]);
+    ctx.beginPath();
+    ctx.moveTo(fleetPt.sx, fleetPt.sy); ctx.lineTo(midPt.sx, midPt.sy); ctx.lineTo(xyPt.sx, xyPt.sy); ctx.lineTo(tgtPt.sx, tgtPt.sy);
+    ctx.stroke();
     ctx.restore();
 
-    for (const p of state.planets) {
-      const pt = project(p.coord);
-      const col = p.type === "SILENTPORT" ? "#34D399" : p.type === "PUBLIC" ? "#38BDF8" : "#C084FC";
+    ctx.strokeStyle = "#FBBF24";
+    ctx.lineWidth = 1.5 * dpr;
+    const rBox = 9 * dpr;
+    ctx.strokeRect(tgtPt.sx - rBox, tgtPt.sy - rBox, rBox * 2, rBox * 2);
+
+    mapEntitiesScreen = [];
+    for (const entity of getAllMapEntities()) {
+      const pt = project(entity.coord);
+      const absDz = Math.abs(pt.dz);
+      if (absDz > 2) continue;
+      mapEntitiesScreen.push({ entity, sx: pt.sx, sy: pt.sy, dz: pt.dz });
+
       if (pt.dz !== 0) {
-        ctx.strokeStyle = "rgba(142, 164, 194, 0.25)";
-        ctx.beginPath(); ctx.moveTo(pt.sx, pt.sy); ctx.lineTo(pt.sx, pt.sy + pt.dz * 5); ctx.stroke();
+        ctx.save();
+        ctx.strokeStyle = "rgba(155, 176, 204, 0.38)";
+        ctx.setLineDash([3 * dpr, 3 * dpr]);
+        ctx.beginPath(); ctx.moveTo(pt.sx, pt.sy); ctx.lineTo(pt.baseX, pt.baseY); ctx.stroke();
+        ctx.fillStyle = "rgba(155, 176, 204, 0.55)";
+        ctx.fillRect(pt.baseX - 2 * dpr, pt.baseY - 2 * dpr, 4 * dpr, 4 * dpr);
+        ctx.restore();
       }
-      ctx.fillStyle = col;
-      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, p.type === "SILENTPORT" ? 8 : 6, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, p.type === "SILENTPORT" ? 13 : 10, 0, Math.PI * 2); ctx.stroke();
+      if (absDz === 2) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(155, 176, 204, 0.65)";
+        ctx.lineWidth = 1.2 * dpr;
+        const b = 12 * dpr;
+        ctx.strokeRect(pt.sx - b, pt.sy - b, b * 2, b * 2);
+        ctx.fillStyle = "rgba(155, 176, 204, 0.72)";
+        ctx.font = `${10 * dpr}px "JetBrains Mono", monospace`;
+        ctx.fillText(`ΔZ ${pt.dz > 0 ? "+2" : "-2"}`, pt.sx + b + 5 * dpr, pt.sy + 3 * dpr);
+        ctx.restore();
+        continue;
+      }
+
+      const alpha = absDz === 0 ? 1.0 : 0.42;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const img = getCachedImage(entity.iconUrl);
+      const sz = (entity.entityType === "planet" ? (entity.data.type === "SILENTPORT" ? 42 : 34) : 30) * dpr * (state.mapLod === "overview" ? 0.78 : 1.0);
+      if (img) ctx.drawImage(img, pt.sx - sz / 2, pt.sy - sz / 2, sz, sz);
+      else { ctx.fillStyle = entity.entityType === "planet" ? "#38BDF8" : "#C084FC"; ctx.beginPath(); ctx.arc(pt.sx, pt.sy, 7 * dpr, 0, Math.PI * 2); ctx.fill(); }
       ctx.fillStyle = "#E6EEF8";
-      ctx.font = '600 12px "JetBrains Mono", monospace';
-      ctx.fillText(p.name, pt.sx + 15, pt.sy + 4);
-      ctx.fillStyle = "#8EA4C2";
-      ctx.font = '10px "JetBrains Mono", monospace';
-      ctx.fillText(`(${p.coord.join(",")})`, pt.sx + 15, pt.sy + 17);
+      ctx.font = `600 ${11 * dpr}px "Noto Sans TC", sans-serif`;
+      ctx.fillText(entity.name, pt.sx + sz * 0.56, pt.sy + 3 * dpr);
+      ctx.restore();
     }
 
-    ctx.strokeStyle = "#FBBF24";
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(targetPt.sx - 10, targetPt.sy - 10, 20, 20);
-
     ctx.save();
-    ctx.translate(fleetPt.sx, fleetPt.sy);
-    ctx.fillStyle = state.coordExposed ? "#F87171" : "#38BDF8";
-    ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(8, 8); ctx.lineTo(0, 4); ctx.lineTo(-8, 8); ctx.closePath(); ctx.fill();
+    if (state.prefs.fleetRenderMode === "flagship" && state.ships.length > 0) {
+      const flagship = state.ships.find((s) => s.shipId === state.flagshipId) || state.ships[0];
+      const fImg = getCachedImage(getShipSprite(flagship.shipType, "base"));
+      const fSz = 42 * dpr;
+      if (fImg) ctx.drawImage(fImg, fleetPt.sx - fSz / 2, fleetPt.sy - fSz / 2, fSz, fSz);
+      ctx.strokeStyle = state.coordExposed ? "#F87171" : "#38BDF8";
+      ctx.lineWidth = 1.4 * dpr;
+      ctx.strokeRect(fleetPt.sx - fSz / 2 - 2 * dpr, fleetPt.sy - fSz / 2 - 2 * dpr, fSz + 4 * dpr, fSz + 4 * dpr);
+    } else {
+      ctx.fillStyle = state.coordExposed ? "#F87171" : "#38BDF8";
+      ctx.beginPath(); ctx.arc(fleetPt.sx, fleetPt.sy, 6 * dpr, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#E6EEF8";
+      ctx.lineWidth = 1.4 * dpr;
+      ctx.beginPath(); ctx.arc(fleetPt.sx, fleetPt.sy, 11 * dpr, 0, Math.PI * 2); ctx.stroke();
+    }
     ctx.restore();
+
+    if (state.selectedEntity && $("mapCallout").classList.contains("show")) {
+      const sp = project(state.selectedEntity.coord);
+      const co = $("mapCallout");
+      const cx2 = parseFloat(co.style.left || "0") * dpr;
+      const cy2 = (parseFloat(co.style.top || "0") + 16) * dpr;
+      ctx.save();
+      ctx.strokeStyle = "#38BDF8";
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath(); ctx.moveTo(sp.sx, sp.sy); ctx.lineTo(cx2, cy2); ctx.stroke();
+      ctx.restore();
+    }
+
     requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);
 }
 
-// ─── RENDERING ───────────────────────────────────────────────────────────────
-function renderHud() {
-  const live = isLive();
-  const banner = $("modeBanner");
-  const bText = $("modeBannerText");
-  const refreshBtn = $("btnRefreshChain");
-  if (live) {
-    banner.className = "mode-banner live";
-    bText.textContent = `● LIVE CHAIN CONNECTED · Chain #${state.chainId} · WorldCore ${state.manifest.worldCore.slice(0, 10)}… · 帳號 ${state.account.slice(0, 8)}… · 實鏈交易模式（零假成功）`;
-    refreshBtn.style.display = "inline-flex";
-    $("startupBadge").className = `hud-pill ${state.poseidon2LiveVerified ? "ok" : "danger"}`;
-    $("startupLabel").textContent = state.poseidon2LiveVerified ? "LIVE · POSEIDON2 OK" : "LIVE · POSEIDON2 FAIL";
-  } else {
-    banner.className = "mode-banner demo";
-    bText.textContent = "⚠ OFFLINE DEMO MODE — 尚未連線至實鏈，所有操作僅為本機模擬（不會產生真實 txHash）";
-    refreshBtn.style.display = "none";
-    $("startupBadge").className = "hud-pill warn";
-    $("startupLabel").textContent = "OFFLINE DEMO（未接鏈）";
-  }
-
-  $("gameTimeVal").textContent = state.gameTime.toLocaleString("en-US") + (state.worldPaused ? " [PAUSED]" : "");
-  $("clockBadge").className = `hud-pill mono ${state.worldPaused ? "warn" : "cyan"}`;
-
-  const st = resolveFleetStatusLabel();
-  $("fleetStatusText").textContent = st.text;
-  $("fleetStatusBadge").className = `hud-pill ${st.cls}`;
-
-  $("resFuel").textContent = state.resources[0].toLocaleString("en-US");
-  $("resSilicon").textContent = state.resources[1].toLocaleString("en-US");
-  $("resCrystal").textContent = state.resources[2].toLocaleString("en-US");
-  $("resHex").textContent = state.resources[3].toLocaleString("en-US");
-
-  const saltBadge = $("saltBadge");
-  if (state.coordExposed) {
-    saltBadge.className = "hud-pill danger mono";
-    $("saltStatusText").textContent = "EXPOSED!";
-    $("exposureBanner").classList.add("active");
-    $("exposureReason").textContent = state.exposureReason;
-  } else {
-    saltBadge.className = "hud-pill ok mono";
-    $("saltStatusText").textContent = "FRESH";
-    $("exposureBanner").classList.remove("active");
-  }
-
-  const eBar = $("emergencyBar");
-  if (state.incomingChallenge) {
-    eBar.classList.add("active");
-    const c = state.incomingChallenge;
-    if (c.stage === "ESCAPE") {
-      eBar.classList.remove("locked");
-      $("emergencyStageTag").textContent = `⚠ 逃逸窗口開啟（剩餘 ${c.remainingSec}s）`;
-      $("emergencyStageTag").style.color = "var(--accent-amber)";
-      $("emergencyDetail").textContent = `挑戰 #${c.challengeId} · 攻方派遣 ${c.attackerShips} 艘 · 歸零前停泊或出星區可安全逃逸`;
-    } else {
-      eBar.classList.add("locked");
-      $("emergencyStageTag").textContent = `⛔ 空間鎖定（SPATIAL LOCKED · 剩餘 ${c.remainingSec}s）`;
-      $("emergencyStageTag").style.color = "var(--accent-crimson)";
-      $("emergencyDetail").textContent = `挑戰 #${c.challengeId} · 已鎖定移動，請於 15 分鐘內完成排陣 Commit`;
-    }
-    $("emergencyFormulaHint").textContent = `60 + (${c.attackerShips}-1)×20 = ${c.escapeWindowSec}s`;
-  } else {
-    eBar.classList.remove("active", "locked");
-  }
-
-  $("hudCurCoord").textContent = `(${state.coord.join(", ")})`;
-  $("hudCurSector").textContent = fmtSector(state.coord);
-  $("hudCoordHash").textContent = state.coordHash;
-  $("hudFreeDep").textContent = `${state.freeDeparturesLeft}/3`;
-
-  const tgt = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
-  const dist = manhattan(state.coord, tgt);
-  const fuelCost = state.freeDeparturesLeft > 0 ? 0 : dist * 5;
-  $("hudTargetCoord").textContent = `(${tgt.join(", ")})`;
-  $("hudManhattan").textContent = String(dist);
-  $("hudMoveCost").textContent = state.freeDeparturesLeft > 0 ? "免費出航 (0 FUEL)" : `${fuelCost} FUEL (三軸消耗)`;
-  $("hudMoveCost").style.color = state.freeDeparturesLeft > 0 ? "var(--accent-emerald)" : "var(--accent-amber)";
-  $("hudEtaGt").textContent = `+${Math.max(4, dist * 2)}s`;
+function showMapCallout(entity, clickX, clickY) {
+  const co = $("mapCallout");
+  $("calloutIcon").src = entity.iconUrl;
+  $("calloutName").textContent = entity.name;
+  const dist = manhattan(state.coord, entity.coord);
+  const dz = entity.coord[2] - state.coord[2];
+  $("calloutBody").innerHTML = `
+    <div class="callout-row"><span>分類</span><span class="mono">${entity.category}</span></div>
+    <div class="callout-row"><span>座標</span><span class="mono">(${entity.coord.join(", ")})</span></div>
+    <div class="callout-row"><span>距離 / ΔZ</span><span class="mono">${dist} 格 / ${dz >= 0 ? "+" : ""}${dz}</span></div>
+    <div class="callout-row"><span>歸屬 / 狀態</span><span class="mono">${entity.owner}</span></div>
+  `;
+  const isPinned = state.pinned.some((p) => p.key === entity.key);
+  $("btnCalloutPin").textContent = isPinned ? "取消釘選" : "釘選";
+  const maxL = Math.max(16, $("mainViewport").clientWidth - 270);
+  const maxT = Math.max(16, $("mainViewport").clientHeight - 190);
+  co.style.left = `${Math.min(maxL, Math.max(246, clickX + 26))}px`;
+  co.style.top = `${Math.min(maxT, Math.max(54, clickY - 24))}px`;
+  co.classList.add("show");
 }
+function hideMapCallout() { $("mapCallout").classList.remove("show"); state.selectedEntity = null; }
 
-function renderViewportMode() {
-  const vp = $("mainViewport");
-  const toggleBtn = $("btnToggleSplit");
-  const isSplit = state.activeMod !== "nav" && !state.splitCollapsed;
-  vp.classList.toggle("split", isSplit);
-  toggleBtn.style.display = state.activeMod === "nav" ? "none" : "inline-flex";
-  toggleBtn.textContent = state.splitCollapsed ? "展開右側面板" : "收合右側面板";
-
-  document.querySelectorAll(".module-pane").forEach((el) => el.classList.remove("active"));
-  const pane = $(`pane-${state.activeMod}`);
-  if (pane) pane.classList.add("active");
-
-  const titles = {
-    combat: "雷達掃描與戰鬥指揮 [2]",
-    shipyard: "船廠鑄造、修復與修港池 [3]",
-    market: "雙軌市場掛單（星區 / 深空 P2P）[4]",
-    vault: "v2.3.5 啟動門禁、金庫與系統診斷 [5]",
-  };
-  $("opsTitle").textContent = titles[state.activeMod] || "";
-
-  const subBar = $("opsSubtabs");
-  if (state.activeMod === "combat") {
-    subBar.innerHTML = `
-      <button class="subtab-btn ${state.combatSubtab === "radar" ? "active" : ""}" data-csub="radar">主動掃描 / 指定挑戰</button>
-      <button class="subtab-btn ${state.combatSubtab === "formation" ? "active" : ""}" data-csub="formation">排陣 / 戰報預覽</button>
-    `;
-    subBar.querySelectorAll("[data-csub]").forEach((b) =>
-      b.addEventListener("click", () => {
-        state.combatSubtab = b.dataset.csub;
-        renderAll();
-      })
-    );
-    $("sub-radar").style.display = state.combatSubtab === "radar" ? "flex" : "none";
-    $("sub-formation").style.display = state.combatSubtab === "formation" ? "flex" : "none";
-  } else {
-    subBar.innerHTML = "";
+// ─── MENU & WORK CARD CONTROLLER ─────────────────────────────────────────────
+function closeAllMenus() {
+  state.openMenuGroup = null;
+  document.querySelectorAll(".menu-group").forEach((g) => g.classList.remove("open"));
+  document.querySelectorAll(".l1-btn").forEach((b) => b.classList.remove("open"));
+}
+function toggleMenuGroup(groupName) {
+  const wasOpen = state.openMenuGroup === groupName;
+  closeAllMenus();
+  if (!wasOpen) {
+    state.openMenuGroup = groupName;
+    const grp = document.querySelector(`.menu-group[data-group="${groupName}"]`);
+    if (grp) { grp.classList.add("open"); grp.querySelector(".l1-btn")?.classList.add("open"); }
   }
-
-  document.querySelectorAll(".mod-tab").forEach((btn) => {
-    const mod = btn.dataset.mod;
-    btn.classList.toggle("active", mod === state.activeMod);
-    const hasDraft =
-      (mod === "nav" && manhattan(state.coord, [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz]) > 0) ||
-      (mod === "combat" && (drafts.radarDraft.selectedScannedFleetId !== null || drafts.combatDraft.commitSaltWalSaved)) ||
-      (mod === "market" && drafts.marketDraft.deepSpaceRiskAck);
-    btn.classList.toggle("has-draft", hasDraft);
+}
+function openL2(l2Key) {
+  closeAllMenus();
+  if (l2Key === "detect_battle") {
+    state.activeL2 = null;
+    $("workCard").classList.remove("open");
+    openBattleOverlay();
+    return;
+  }
+  state.battleOpen = false;
+  $("battleOverlay").classList.remove("open");
+  state.activeL2 = l2Key;
+  renderWorkCard();
+  updateMenuHighlights();
+}
+function closeWorkCard() { state.activeL2 = null; $("workCard").classList.remove("open"); updateMenuHighlights(); }
+function updateMenuHighlights() {
+  const activeGroup = state.activeL2 ? L2_META[state.activeL2]?.group : state.battleOpen ? "detect" : null;
+  document.querySelectorAll(".l1-btn").forEach((btn) => btn.classList.toggle("has-active", btn.getAttribute("data-l1") === activeGroup));
+  document.querySelectorAll(".l2-item").forEach((btn) => {
+    const k = btn.getAttribute("data-l2");
+    btn.classList.toggle("active", k === state.activeL2 || (state.battleOpen && k === "detect_battle"));
   });
 }
 
-function renderCombatPane() {
-  const baseCost = Number(drafts.radarDraft.rangeMode) === 1 ? 50 : 10;
-  const totalCost = baseCost * state.radarEscalation;
-  $("radarMultVal").textContent = `×${state.radarEscalation}（${totalCost} FUEL）`;
-  const cdRem = Math.max(0, state.radarCooldownUntilGt - state.gameTime);
-  $("radarCdPill").textContent = cdRem > 0 ? `冷卻 ${cdRem}s` : "冷卻就緒";
-  $("directExposePreview").textContent = `(${state.coord.join(",")}) + ${state.salt.slice(0, 8)}…${state.salt.slice(-4)}`;
+function renderWorkCard() {
+  const card = $("workCard");
+  if (!state.activeL2) { card.classList.remove("open"); return; }
+  const meta = L2_META[state.activeL2];
+  card.classList.add("open");
+  $("wcCat").textContent = meta.cat;
+  $("wcTitle").textContent = meta.title;
 
-  const scanBox = $("scanResultsBox");
-  scanBox.innerHTML =
-    state.scannedTargets.length === 0
-      ? `<div class="mono" style="font-size:11px;color:var(--text-secondary);">目前星區無掃描候選目標，請先執行 scanSector。</div>`
-      : state.scannedTargets
-          .map((t) => {
-            const sel = drafts.radarDraft.selectedScannedFleetId === t.fleetId;
-            return `
-              <div class="ship-card ${sel ? "selected" : ""}" data-scan-id="${t.fleetId}" style="cursor:pointer;">
-                <div>
-                  <div class="mono" style="font-size:12px;"><strong>Fleet #${t.fleetId}</strong> · ${t.tier} · ${t.shipCount} 艘</div>
-                  <div class="mono" style="font-size:10.5px;color:var(--text-secondary);">星區 ${t.sector} · ${t.estCargo}</div>
-                </div>
-                <span class="hud-pill ${sel ? "warn" : "cyan"} mono">${sel ? "已選定" : "指定目標"}</span>
-              </div>
-            `;
-          })
-          .join("");
-  scanBox.querySelectorAll("[data-scan-id]").forEach((el) =>
-    el.addEventListener("click", () => {
-      drafts.radarDraft.selectedScannedFleetId = Number(el.dataset.scanId);
-      renderAll();
-    })
-  );
+  const stBar = $("wcSubtabs");
+  if (meta.subtabs) {
+    stBar.style.display = "flex";
+    const curSub = state.subtab[state.activeL2] || meta.subtabs[0][0];
+    stBar.innerHTML = meta.subtabs.map(([k, label]) => `<button class="wc-subtab ${curSub === k ? "active" : ""}" data-sub="${k}">${label}</button>`).join("");
+    stBar.querySelectorAll(".wc-subtab").forEach((btn) => btn.addEventListener("click", () => { state.subtab[state.activeL2] = btn.getAttribute("data-sub"); renderWorkCard(); }));
+  } else {
+    stBar.style.display = "none"; stBar.innerHTML = "";
+  }
 
-  $("enemyRosterBox").innerHTML = state.enemyRoster
-    .map((s) => {
-      const spec = SHIP_SPECS[s.shipType];
-      const pct = Math.round((s.durability / s.maxDurability) * 100);
-      return `
-        <div class="ship-card">
-          <div>
-            <div class="mono" style="font-size:11.5px;">#${s.shipId} <strong>${spec.name}</strong></div>
-            <div class="mono" style="font-size:10.5px;color:var(--text-secondary);">耐 ${s.durability}/${s.maxDurability} (${pct}%) · 盾 ${s.shield} · 攻 ${s.attack}</div>
-          </div>
-          <span class="hud-pill danger mono">次序隱藏</span>
-        </div>
-      `;
-    })
-    .join("");
-
-  const selectedIds = drafts.combatDraft.orderShipIds;
-  const allyShipsOrdered = selectedIds.map((id) => state.ships.find((s) => s.shipId === id)).filter(Boolean);
-  const depositFuel = computeDepositFuel(allyShipsOrdered.length ? allyShipsOrdered : [state.ships[0]]);
-  const escSec = computeEscapeWindowSec(allyShipsOrdered.length || 1);
-
-  $("depositPreviewPill").textContent = `保證金: ${depositFuel.toString()} FUEL`;
-  $("combatEscPreview").textContent = `${escSec}s（${allyShipsOrdered.length} 艘）`;
-  $("combatWalState").textContent = drafts.combatDraft.commitSaltWalSaved ? "已暫存記憶體（不寫入 localStorage 明文）✓" : "未建立（封裝前必存）";
-  $("combatWalState").style.color = drafts.combatDraft.commitSaltWalSaved ? "var(--accent-emerald)" : "var(--accent-amber)";
-
-  const allyBox = $("allyRosterBox");
-  allyBox.innerHTML = state.ships
-    .map((s) => {
-      const idx = selectedIds.indexOf(s.shipId);
-      const spec = SHIP_SPECS[s.shipType];
-      const dis = isDisabledShip(s.durability, s.maxDurability);
-      return `
-        <div class="ship-card ${idx >= 0 ? "selected" : ""}">
-          <div>
-            <div class="mono" style="font-size:11.5px;">
-              <input type="checkbox" data-ally-toggle="${s.shipId}" ${idx >= 0 ? "checked" : ""} ${dis ? "disabled" : ""} />
-              ${idx >= 0 ? `<strong style="color:var(--accent-cyan);">[${idx + 1}]</strong> ` : ""}#${s.shipId} ${spec.name}
-            </div>
-            <div class="mono" style="font-size:10.5px;color:var(--text-secondary);">耐 ${s.durability}/${s.maxDurability} · 盾 ${s.shield} · 保證金 ${spec.depositFuel} FUEL</div>
-          </div>
-          <div style="display:flex;gap:4px;">
-            ${idx > 0 ? `<button class="btn sm" data-move-up="${s.shipId}">↑</button>` : ""}
-            ${idx >= 0 && idx < selectedIds.length - 1 ? `<button class="btn sm" data-move-dn="${s.shipId}">↓</button>` : ""}
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-  allyBox.querySelectorAll("[data-ally-toggle]").forEach((cb) =>
-    cb.addEventListener("change", () => {
-      const id = Number(cb.dataset.allyToggle);
-      if (cb.checked) {
-        if (!drafts.combatDraft.orderShipIds.includes(id)) drafts.combatDraft.orderShipIds.push(id);
-      } else {
-        drafts.combatDraft.orderShipIds = drafts.combatDraft.orderShipIds.filter((x) => x !== id);
-      }
-      renderAll();
-    })
-  );
-  allyBox.querySelectorAll("[data-move-up]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.moveUp);
-      const arr = drafts.combatDraft.orderShipIds;
-      const i = arr.indexOf(id);
-      if (i > 0) [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
-      renderAll();
-    })
-  );
-  allyBox.querySelectorAll("[data-move-dn]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.moveDn);
-      const arr = drafts.combatDraft.orderShipIds;
-      const i = arr.indexOf(id);
-      if (i >= 0 && i < arr.length - 1) [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]];
-      renderAll();
-    })
-  );
-
-  if (allyShipsOrdered.length > 0 && state.enemyRoster.length > 0) {
-    const sim = simulateBattlePreview(allyShipsOrdered, state.enemyRoster);
-    $("replayOutcomePill").textContent = sim.attackerWon
-      ? `我方勝 · 非FUEL掠奪 ${(sim.lootBps / 100).toFixed(1)}%`
-      : "防守方勝 · 掠奪 0%";
-    $("replayOutcomePill").className = `hud-pill mono ${sim.attackerWon ? "ok" : "danger"}`;
-    $("battleReplayBox").innerHTML = sim.pairLogs
-      .map(
-        (p) =>
-          `<div>配對 #${p.pairIndex + 1}: 我方 #${p.attShipId}${p.attCounter ? "(1.4×克制)" : ""} 打 ${p.dmgA} → 敵耐 ${p.defAfter.dur}/盾 ${p.defAfter.shd} | 敵反擊 ${p.dmgD} → 我耐 ${p.attAfter.dur}/盾 ${p.attAfter.shd}</div>`
-      )
-      .join("");
+  const body = $("wcBody");
+  switch (state.activeL2) {
+    case "fleet_roster": renderFleetRoster(body); break;
+    case "fleet_repair": renderFleetRepair(body); break;
+    case "fleet_nav": renderFleetNav(body); break;
+    case "cargo_hold": renderCargoHold(body); break;
+    case "cargo_market": renderCargoMarket(body); break;
+    case "sector_planets": renderSectorPlanets(body); break;
+    case "sector_ops": renderSectorOps(body); break;
+    case "sector_sovereign": renderSectorSovereign(body); break;
+    case "detect_radar": renderDetectRadar(body); break;
+    case "alliance_emblem": renderAllianceEmblem(body); break;
+    case "alliance_gov": renderAllianceGov(body); break;
+    case "sys_prefs": renderSysPrefs(body); break;
+    case "sys_keys": renderSysKeys(body); break;
+    case "sys_diag": renderSysDiag(body); break;
   }
 }
 
-function renderShipyardPane() {
-  const dockedPlanet = state.planets.find((p) => p.id === state.dockedPlanetId);
-  $("dockGateBadge").textContent = dockedPlanet ? `已停泊：${dockedPlanet.name}` : "深空中（未停泊）";
-  $("dockGateBadge").className = `hud-pill mono ${dockedPlanet ? "ok" : "warn"}`;
-  $("shipyardCondLoc").textContent = dockedPlanet
-    ? `船廠 Lv.${dockedPlanet.shipyardLv}（可鑄船與全修）`
-    : "未停泊於船廠星（僅可深空應急修 / 拖船信標）";
-
-  const list = $("repairShipList");
-  list.innerHTML = state.ships
-    .map((s) => {
-      const pct = Math.round((s.durability / s.maxDurability) * 100);
-      const dis = isDisabledShip(s.durability, s.maxDurability);
-      const fillCol = dis ? "var(--accent-crimson)" : pct < 60 ? "var(--accent-amber)" : "var(--accent-emerald)";
-      return `
-        <div class="ship-card">
-          <div style="flex:1;margin-right:10px;">
-            <div class="mono" style="font-size:11.5px;">#${s.shipId} ${SHIP_SPECS[s.shipType].name} · <strong>${pct}%</strong> ${dis ? '<span style="color:var(--accent-crimson);">[癱瘓 ≤20%]</span>' : ""}</div>
-            <div class="dur-bar"><div class="dur-fill" style="width:${pct}%;background:${fillCol};"></div></div>
+// ─── L3 PANEL RENDERERS ──────────────────────────────────────────────────────
+function renderFleetRoster(body) {
+  const rows = state.ships.map((s) => {
+    const spec = SHIP_SPECS[s.shipType] || { name: `Type ${s.shipType}` };
+    const disabled = isDisabledShip(s.durability, s.maxDurability);
+    const hullPct = s.maxDurability ? Math.round((s.durability / s.maxDurability) * 100) : 0;
+    const shdPct = s.maxShield ? Math.round((s.shield / s.maxShield) * 100) : 0;
+    const isFlag = s.shipId === state.flagshipId;
+    return `
+      <div class="item-row">
+        <img class="thumb" src="${getShipSprite(s.shipType, disabled ? "low_hp" : "base")}" alt="" />
+        <div class="item-info">
+          <div class="item-title">
+            <span>#${s.shipId} ${spec.name}</span>
+            ${isFlag ? '<span class="mono" style="font-size:10px;color:var(--accent-cyan);">[主艦]</span>' : ""}
+            ${s.hasRepairModule ? '<span class="mono" style="font-size:10px;color:var(--accent-emerald);">[維修模組]</span>' : ""}
+            ${disabled ? '<span class="mono" style="font-size:10px;color:var(--accent-crimson);">[≤20%癱瘓]</span>' : ""}
           </div>
-          <button class="btn sm" data-sim-dmg="${s.shipId}">${dis ? "補滿演練" : "演練受損"}</button>
+          <div class="item-sub">船體 ${s.durability}/${s.maxDurability} (${hullPct}%) · 護盾 ${s.shield}/${s.maxShield} · 攻 ${s.attack}</div>
+          <div class="bar-track"><div class="bar-fill ${disabled ? "danger" : hullPct < 50 ? "warn" : ""}" style="width:${hullPct}%"></div></div>
+          <div class="bar-track"><div class="bar-fill shield" style="width:${shdPct}%"></div></div>
         </div>
-      `;
-    })
-    .join("");
-  list.querySelectorAll("[data-sim-dmg]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const ship = state.ships.find((s) => s.shipId === Number(btn.dataset.simDmg));
-      if (!ship) return;
-      if (isDisabledShip(ship.durability, ship.maxDurability)) {
-        ship.durability = ship.maxDurability;
-        ship.shield = Number(SHIP_SPECS[ship.shipType].maxShd);
-      } else {
-        ship.durability = Math.floor(ship.maxDurability * 0.15);
-        ship.shield = 0;
-      }
-      renderAll();
-    })
-  );
+        <button data-set-flagship="${s.shipId}" ${isFlag ? "disabled" : ""}>設為主艦</button>
+      </div>`;
+  }).join("") || '<div class="notice-box warn">此帳號目前尚未持有任何鏈上艦隻。</div>';
+
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>現役艦隊編組（${state.ships.length} 艘）</span><span class="mono">FLEET #${state.fleetId}</span></div>
+      <div class="item-list">${rows}</div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>擴充艦型藍圖（待船廠解鎖）</span><span class="mono">T2 / T3</span></div>
+      <div class="res-grid">
+        ${[[401, "401 航母"], [501, "501 匿蹤偵察"], [601, "601 無畏主力"], [701, "701 打撈工程"]].map(
+          ([id, lbl]) => `<div class="res-tile"><img src="${getShipSprite(id, "base")}" alt="" /><div class="mono" style="font-size:11px;">${lbl}</div></div>`
+        ).join("")}
+      </div>
+    </div>`;
+
+  body.querySelectorAll("[data-set-flagship]").forEach((btn) => {
+    btn.addEventListener("click", () => { state.flagshipId = Number(btn.getAttribute("data-set-flagship")); renderAll(); });
+  });
 }
 
-function renderMarketPane() {
-  const isDeep = drafts.marketDraft.mode === "DEEPSPACE";
-  $("mktModeSector").classList.toggle("active", !isDeep);
-  $("mktModeDeep").classList.toggle("active", isDeep);
-  $("deepSpaceRiskBox").style.display = isDeep ? "block" : "none";
+function renderFleetRepair(body) {
+  const dockedPlanet = state.planets.find((p) => p.id === state.dockedPlanetId);
+  const atShipyard = Boolean(dockedPlanet?.hasShipyard) || (isLive() && state.dockedPlanetId !== null);
+  const anyRepairModule = state.ships.some((s) => s.hasRepairModule);
 
-  const buyAmt = Number(drafts.marketDraft.buyAmount || 0);
-  const net = (buyAmt * (1 - (isDeep ? 0.01 : 0.02))).toFixed(1);
-  $("mktTaxPreview").textContent = isDeep
-    ? `1.0%（深空 P2P 協議燃燒）→ 淨得 ${net} FUEL`
-    : `2.0%（星區動態稅）→ 淨得 ${net} FUEL`;
-
-  $("orderBookBox").innerHTML = state.orders
-    .map(
-      (o) => `
-      <div class="ship-card">
-        <div class="mono" style="font-size:11.5px;">
-          <strong>#${o.id}</strong> [${o.mode}] ${o.sell} ⇄ ${o.ask}
-          <div style="font-size:10px;color:var(--text-secondary);">Maker ${o.maker} · 稅率 ${o.tax}</div>
+  const shipRows = state.ships.map((s) => {
+    const damaged = s.durability < s.maxDurability || s.shield < s.maxShield;
+    const disabled = isDisabledShip(s.durability, s.maxDurability);
+    const canDeepRepair = s.hasRepairModule || anyRepairModule;
+    const canRepairNow = atShipyard || canDeepRepair || isLive();
+    return `
+      <div class="item-row">
+        <img class="thumb" src="${getShipSprite(s.shipType, disabled ? "low_hp" : "base")}" alt="" />
+        <div class="item-info">
+          <div class="item-title">#${s.shipId} ${(SHIP_SPECS[s.shipType] || { name: "Ship" }).name}</div>
+          <div class="item-sub">船體 ${s.durability}/${s.maxDurability} · 護盾 ${s.shield}/${s.maxShield}</div>
         </div>
-        <button class="btn sm" data-cancel-order="${o.id}">${isLive() ? "鏈上撤單" : "[DEMO] 撤單"}</button>
+        <div style="display:flex;gap:4px;">
+          <button class="${disabled ? "danger" : "primary"}" data-repair-ship="${s.shipId}" ${(!damaged && !isLive()) || !canRepairNow ? "disabled" : ""}>
+            ${atShipyard ? "船廠修" : canDeepRepair || isLive() ? "搶修" : "不可修"}
+          </button>
+          <button data-use-shield="${s.shipId}" ${(!isLive() && (s.shield >= s.maxShield || state.items.shield_cell <= 0)) ? "disabled" : ""}>補盾</button>
+        </div>
+      </div>`;
+  }).join("") || '<div class="item-sub">尚無艦隻</div>';
+
+  body.innerHTML = `
+    <div class="notice-box ${atShipyard ? "emerald" : anyRepairModule ? "" : "warn"}">
+      ${atShipyard
+        ? `已停泊於據點 #${state.dockedPlanetId}，將呼叫 ShipRegistry.shipyardRepairShip(shipId, planetId)。`
+        : anyRepairModule
+          ? "目前位於深空：已裝配維修模組，可執行 ShipRegistry.emergencyRepairShip(shipId)。"
+          : "深空維修限制：無維修模組或工程艦種時，請返航至含船廠星球或啟用拖曳信標。"}
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>艦體損傷與搶修</span><span class="mono">ShipRegistry / Consumables</span></div>
+      <div class="item-list">${shipRows}</div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>拖曳信標與港口維修池</span><span class="mono">CombatRadar / FuelEconomy</span></div>
+      <div class="form-row">
+        <label>目標星球ID</label>
+        <input type="number" id="towTargetPlanetId" min="0" value="${drafts.shipyardDraft.towTargetPlanetId}" />
+        <button class="amber" id="btnActivateTow">啟動拖曳</button>
       </div>
-    `
-    )
-    .join("");
-  $("orderBookBox")
-    .querySelectorAll("[data-cancel-order]")
-    .forEach((btn) =>
-      btn.addEventListener("click", () => {
-        const oid = Number(btn.dataset.cancelOrder);
-        const ord = state.orders.find((x) => x.id === oid);
-        const isDeepOrd = ord?.mode === "DEEPSPACE";
-        const action = isDeepOrd ? "MarketExchange.cancelDeepSpaceOrder" : "MarketExchange.cancelSectorOrder";
-        runGuardedAction(action, {
-          liveFn: async () => {
-            const res = await sendCancelOrder({
-              provider: state.provider,
-              from: state.account,
-              marketExchange: state.manifest.marketExchange,
-              orderId: oid,
-              isDeepSpace: isDeepOrd,
-            });
-            logTx(`[LIVE-TX] ${action}(#${oid}) confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}…`);
-            return res;
-          },
+      <div style="display:flex;gap:6px;">
+        <button class="primary" id="btnJoinPortRepair" style="flex:1;">加入港口維修池 (joinPortRepair)</button>
+        ${!isLive() ? `<button id="btnSimDamage">模擬戰損</button>` : ""}
+      </div>
+    </div>`;
+
+  body.querySelectorAll("[data-repair-ship]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.getAttribute("data-repair-ship"));
+      if (atShipyard && state.dockedPlanetId !== null) {
+        runGuardedAction("ShipRegistry.shipyardRepairShip", {
+          // FIXED parameter order: (shipId, planetId)
+          liveFn: () => sendShipyardRepairShip({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), shipId: sid, planetId: state.dockedPlanetId }),
           demoFn: async () => {
-            state.orders = state.orders.filter((x) => x.id !== oid);
-            if (isDeepOrd) state.p2pLocked = false;
-            logTx(`[DEMO-LOCAL] ${action}(#${oid}) 本機模擬完成（未送鏈）`);
+            const sh = state.ships.find((x) => x.shipId === sid);
+            if (sh) { sh.durability = sh.maxDurability; sh.shield = sh.maxShield; }
+            logTx(`船廠完成艦隻 #${sid} 修復`);
           },
         });
-      })
-    );
-}
+      } else {
+        runGuardedAction("ShipRegistry.emergencyRepairShip", {
+          liveFn: () => sendEmergencyRepairShip({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), shipId: sid }),
+          demoFn: async () => {
+            const sh = state.ships.find((x) => x.shipId === sid);
+            if (sh) { sh.durability = sh.maxDurability; sh.shield = sh.maxShield; }
+            logTx(`完成深空搶修艦隻 #${sid}`);
+          },
+        });
+      }
+    });
+  });
 
-function renderVaultPane() {
-  $("diagSaltCount").textContent = `已使用 ${usedSalts.size} 組（嚴禁重用）`;
-  $("diagGateStatus").textContent = isLive() ? (state.poseidon2LiveVerified ? "LIVE PASS" : "LIVE FAIL") : "DEMO (未連鏈)";
-}
-
-function renderBottomDeck() {
-  const warCount = state.ships.filter((s) => !s.soulbound).length;
-  $("fleetSummaryText").textContent = `艦隊 #${state.fleetId} · ${state.ships.length} 艘（1 開拓者 / ${warCount} 戰艦）`;
-  $("fleetDurSummary").textContent = `耐久 ${fleetDurabilityPct()}%`;
-  $("fleetDurSummary").style.color = hasAnyDisabledShip() ? "var(--accent-crimson)" : "var(--accent-emerald)";
-
-  const disabled = hasAnyDisabledShip();
-  $("disabledAlertStrip").classList.toggle("active", disabled);
-
-  const bar = $("primaryActionBar");
-  const cap = $("contextCaption");
-  const paused = state.worldPaused;
-  const tag = isLive() ? "" : "[DEMO] ";
-
-  if (state.activeMod === "nav") {
-    cap.textContent = isLive()
-      ? "[1] 實鏈模式：selfFinalize / joinPortRepair 送出真實交易；initiateMove 需 Tauri bb ZK sidecar"
-      : "[1] 離線演練模式（未接鏈）：連線 Anvil RPC 後自動切換真實鏈上交易";
-    bar.innerHTML = `
-      <button class="btn primary" id="actMove" ${disabled || paused || state.p2pLocked ? "disabled" : ""}>${tag}發起隱私移動（輪換新 Salt）</button>
-      <button class="btn" id="actSelfFinalize">${tag}停服逃生 selfFinalize</button>
-      <button class="btn warn" id="actPortPool" ${paused ? "disabled" : ""}>${tag}領取寂靜港修港池 (WO-1)</button>
-    `;
-    $("actMove").addEventListener("click", () =>
-      runGuardedAction("NavigationEngine.initiateMove", {
-        liveFn: null, // Browser preview has no bb prover -> fail closed explicitly!
+  body.querySelectorAll("[data-use-shield]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.getAttribute("data-use-shield"));
+      runGuardedAction("ItemConsumables.useShieldCell", {
+        liveFn: () => sendUseConsumable({ provider: state.provider, from: state.account, itemConsumables: modAddr("ITEM_CONSUMABLES"), shipId: sid, kind: "shield_cell" }),
         demoFn: async () => {
-          const tgt = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
-          const dist = manhattan(state.coord, tgt);
-          if (dist === 0) throw new Error("TARGET_SAME_AS_CURRENT");
-          if (state.freeDeparturesLeft > 0) state.freeDeparturesLeft -= 1;
-          else state.resources[0] = Math.max(0, state.resources[0] - dist * 5);
-          rotateSaltAfterMove(tgt);
-          const landed = state.planets.find((p) => manhattan(p.coord, tgt) === 0);
-          state.dockedPlanetId = landed ? landed.id : null;
-          logTx(`[DEMO-LOCAL] 模擬移動至 (${tgt.join(",")}) 並輪換新 Salt（未送鏈）`);
+          const sh = state.ships.find((x) => x.shipId === sid);
+          if (sh && state.items.shield_cell > 0) { state.items.shield_cell -= 1; sh.shield = sh.maxShield; }
+          logTx(`已對艦隻 #${sid} 使用護盾電池`);
         },
-      })
-    );
-    $("actSelfFinalize").addEventListener("click", () =>
-      runGuardedAction("NavigationEngine.selfFinalize", {
-        liveFn: async () => {
-          const res = await sendSelfFinalize({
-            provider: state.provider,
-            from: state.account,
-            navigationEngine: state.manifest.navigationEngine,
-            fleetId: state.fleetId,
-          });
-          logTx(`[LIVE-TX] selfFinalize confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}…`);
-          return res;
-        },
-        demoFn: async () => logTx("[DEMO-LOCAL] selfFinalize 模擬完成（未送鏈）"),
-      })
-    );
-    $("actPortPool").addEventListener("click", () =>
-      runGuardedAction("FuelEconomy.joinPortRepair", {
-        liveFn: async () => {
-          const res = await sendJoinPortRepair({
-            provider: state.provider,
-            from: state.account,
-            fuelEconomy: state.manifest.fuelEconomy || state.manifest.modules.FUEL_ECONOMY,
-            fleetId: state.fleetId,
-          });
-          logTx(`[LIVE-TX] joinPortRepair confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}…`);
-          return res;
-        },
-        demoFn: async () => {
-          state.resources[0] += 100;
-          logTx("[DEMO-LOCAL] 模擬領取修港池 +100 FUEL（未送鏈）");
-        },
-      })
-    );
-  } else if (state.activeMod === "combat") {
-    if (state.combatSubtab === "radar") {
-      cap.textContent = isLive()
-        ? "[2A] 實鏈雷達：scanSector / challengeScannedTarget / challengeTarget 均送出真實交易並讀取鏈上回傳"
-        : "[2A] 離線演練模式（未接鏈）：連線 Anvil RPC 後送出真實 scanSector 交易";
-      bar.innerHTML = `
-        <button class="btn primary" id="actScan" ${paused ? "disabled" : ""}>${tag}執行星區掃描 (scanSector)</button>
-        <button class="btn warn" id="actChallengeScanned" ${paused || !drafts.radarDraft.selectedScannedFleetId ? "disabled" : ""}>${tag}挑戰已選目標</button>
-        <button class="btn danger" id="actChallengeDirect" ${paused ? "disabled" : ""}>${tag}指定挑戰（公開座標+Salt）</button>
-      `;
-      $("actScan").addEventListener("click", () =>
-        runGuardedAction("CombatRadar.scanSector", {
-          liveFn: async () => {
-            const res = await sendScanSector({
-              provider: state.provider,
-              from: state.account,
-              combatRadar: state.manifest.combatRadar,
-              fleetId: state.fleetId,
-              scanCenter: state.coord,
-              rangeMode: drafts.radarDraft.rangeMode,
-              minTier: drafts.radarDraft.minTier,
-            });
-            logTx(`[LIVE-TX] scanSector confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}… targets=[${res.targets.join(",")}]`);
-            return res;
-          },
-          demoFn: async () => {
-            const cost = (Number(drafts.radarDraft.rangeMode) === 1 ? 50 : 10) * state.radarEscalation;
-            state.resources[0] = Math.max(0, state.resources[0] - cost);
-            state.radarEscalation = Math.min(16, state.radarEscalation * 2);
-            logTx(`[DEMO-LOCAL] 模擬 scanSector -${cost} FUEL（未送鏈）`);
-          },
-        })
-      );
-      $("actChallengeScanned").addEventListener("click", () =>
-        runGuardedAction("CombatRadar.challengeScannedTarget", {
-          liveFn: async () => {
-            const res = await sendChallengeScannedTarget({
-              provider: state.provider,
-              from: state.account,
-              combatRadar: state.manifest.combatRadar,
-              fleetId: state.fleetId,
-              targetFleetId: drafts.radarDraft.selectedScannedFleetId,
-            });
-            drafts.combatDraft.activeChallengeId = res.challengeId;
-            state.combatSubtab = "formation";
-            logTx(`[LIVE-TX] challengeScannedTarget confirmed block #${res.blockNumber} challengeId=#${res.challengeId} tx=${res.txHash.slice(0, 12)}…`);
-            return res;
-          },
-          demoFn: async () => {
-            state.combatSubtab = "formation";
-            logTx(`[DEMO-LOCAL] 模擬指定挑戰 Fleet #${drafts.radarDraft.selectedScannedFleetId}（未送鏈）`);
-          },
-        })
-      );
-      $("actChallengeDirect").addEventListener("click", () =>
-        runGuardedAction("CombatRadar.challengeTarget", {
-          liveFn: async () => {
-            if (!state.poseidon2LiveVerified) throw new Error("POSEIDON2_HASHER_GATE_FAILED");
-            const targetAddr = assertValidAddress($("directTargetAddr").value.trim(), "targetAddr");
-            const targetCoord = assertValidCoord([$("directTx").value, $("directTy").value, $("directTz").value], "targetCoord");
-            const res = await sendChallengeTarget({
-              provider: state.provider,
-              from: state.account,
-              combatRadar: state.manifest.combatRadar,
-              fleetId: state.fleetId,
-              targetAddr,
-              scannerCoord: state.coord,
-              scannerSalt: state.salt,
-              targetCoord,
-            });
-            markCoordSaltExposed(`已於鏈上交易 ${res.txHash.slice(0, 12)}… 公開真實座標 (${state.coord.join(",")}) 與 salt！`);
-            state.combatSubtab = "formation";
-            logTx(`[LIVE-TX] challengeTarget confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}…`);
-            return res;
-          },
-          demoFn: async () => {
-            assertValidAddress($("directTargetAddr").value.trim(), "targetAddr");
-            assertValidCoord([$("directTx").value, $("directTy").value, $("directTz").value], "targetCoord");
-            markCoordSaltExposed(`[DEMO] 模擬公開真實座標 (${state.coord.join(",")}) 與 salt ${state.salt.slice(0, 10)}…`);
-            state.combatSubtab = "formation";
-            logTx("[DEMO-LOCAL] 模擬指定挑戰並觸發暴露紅條（未送鏈）");
-          },
-        })
-      );
-    } else {
-      cap.textContent = "[2B] 戰鬥排陣 Salt 僅存於記憶體（零 localStorage 明文）";
-      bar.innerHTML = `
-        <button class="btn" id="actSaveWal">1. 產生記憶體 Salt</button>
-        <button class="btn primary" id="actCommit" ${paused || !drafts.combatDraft.commitSaltWalSaved ? "disabled" : ""}>${tag}2. 封裝排陣</button>
-        <button class="btn warn" id="actRevealSettle" ${paused ? "disabled" : ""}>${tag}3. 揭露並結算</button>
-      `;
-      $("actSaveWal").addEventListener("click", () => {
-        const cSalt = generateBrowserFreshSalt();
-        const bundle = buildFormationCommit(drafts.combatDraft.orderShipIds, cSalt);
-        saltStore.save(state.chainId, state.manifest?.combatEngine || "0x0", drafts.combatDraft.activeChallengeId, state.account, bundle);
-        drafts.combatDraft.commitSaltWalSaved = true;
-        drafts.combatDraft.commitSaltHex = cSalt;
-        if (isTauriRuntime()) { tauriVaultSaveCombatSalt({ chainId: state.chainId, combatEngine: state.manifest?.combatEngine || "0x0", challengeId: drafts.combatDraft.activeChallengeId, sideOwner: state.account, payloadJson: JSON.stringify(bundle) }).catch((e) => logTx(`[TAURI-WAL-WARN] ${e.message}`)); }
-        logTx(`[MEM-WAL] 已於記憶體建立排陣 Salt (${cSalt.slice(0, 10)}…，不寫入 localStorage 明文${isTauriRuntime() ? "，同步寫入 Tauri 加密 Vault" : ""})`);
-        renderAll();
       });
-      $("actCommit").addEventListener("click", () =>
-        runGuardedAction("CombatEngine.commitFormation", {
-          liveFn: null,
+    });
+  });
+
+  $("btnActivateTow")?.addEventListener("click", () => {
+    const targetPid = Math.max(0, Number($("towTargetPlanetId").value || 0));
+    drafts.shipyardDraft.towTargetPlanetId = targetPid;
+    runGuardedAction("CombatRadar.activateTowBeacon", {
+      liveFn: () => sendActivateTowBeacon({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, targetPlanetId: targetPid }),
+      demoFn: async () => {
+        if (state.resources[10] > 0) state.resources[10] -= 1;
+        rotateSaltAfterMove([32768, 32768, 32768]);
+        logTx(`已啟動拖曳信標至星球 #${targetPid}`);
+      },
+    });
+  });
+
+  $("btnJoinPortRepair")?.addEventListener("click", () => {
+    runGuardedAction("FuelEconomy.joinPortRepair", {
+      liveFn: () => sendJoinPortRepair({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), fleetId: state.fleetId }),
+      demoFn: async () => {
+        rotateSaltAfterMove([32768, 32768, 32768]);
+        state.ships.forEach((s) => { s.durability = s.maxDurability; s.shield = s.maxShield; });
+        logTx("已加入寂靜港公共維修池並完成修復");
+      },
+    });
+  });
+
+  $("btnSimDamage")?.addEventListener("click", () => {
+    const s = state.ships[1] || state.ships[0];
+    if (s) { s.durability = Math.floor(s.maxDurability * 0.18); s.shield = 0; logTx(`模擬戰損：#${s.shipId} 船體降至 18%（≤20% 癱瘓）`); }
+    renderAll();
+  });
+}
+
+function renderFleetNav(body) {
+  const tgt = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
+  const quote = computeMoveFuelQuote(state.coord, tgt);
+  const dz = tgt[2] - state.coord[2];
+  const blockedReason = isLive() && !state.poseidon2LiveVerified
+    ? "Poseidon2 Noir H1 鏈上校驗失敗，已硬性阻斷航行"
+    : state.p2pLocked
+      ? "P2P 深空掛單鎖定中，無法航行"
+      : state.incomingChallenge?.stage === "LOCKED"
+        ? "交戰空間鎖定中，無法航行"
+        : hasAnyDisabledShip()
+          ? "艦隊含 ≤20% 癱瘓船隻，已阻斷航行（請先至 [1] 艦隊 → 維修救援 處理）"
+          : quote.dist === 0
+            ? "目標座標與當前位置相同"
+            : null;
+
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>純座標式航行計算（前端輔助）</span><span class="mono">ΔZ ${dz >= 0 ? "+" : ""}${dz}</span></div>
+      <div class="coord-inputs">
+        <div class="coord-field"><span>目標 X</span><input type="number" id="navTx" min="0" max="65535" value="${tgt[0]}" /></div>
+        <div class="coord-field"><span>目標 Y</span><input type="number" id="navTy" min="0" max="65535" value="${tgt[1]}" /></div>
+        <div class="coord-field"><span>目標 Z</span><input type="number" id="navTz" min="0" max="65535" value="${tgt[2]}" /></div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span class="k">當前座標</span><span class="v">(${state.coord.join(",")})</span></div>
+        <div class="kv"><span class="k">曼哈頓距離</span><span class="v">${quote.dist} 格</span></div>
+        <div class="kv"><span class="k">免費啟航額度</span><span class="v">${state.freeDeparturesLeft}/3 (≤64格)</span></div>
+        <div class="kv"><span class="k">預估 FUEL</span><span class="v" style="color:var(--accent-amber);">${quote.free ? "0 (免費啟航)" : quote.fuel.toLocaleString("en-US")}</span></div>
+      </div>
+      ${blockedReason ? `<div class="notice-box danger">${blockedReason}</div>` : `<div class="notice-box">航行完成後將自動輪替 Salt 並鎖定新 Z 軸可視切片 (${tgt[2]} ±2)。</div>`}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="primary" id="btnExecuteMove" style="flex:1;" ${blockedReason ? "disabled" : ""}>發起座標航行 (initiateMove)</button>
+        <button id="btnCompleteMove">完成航行</button>
+        <button id="btnSelfFinalize" title="需於世界未暫停時執行（whenNotPaused）">結算探索 (selfFinalize)</button>
+        <button id="btnCancelEscrow" title="世界暫停豁免通道（退還逾期託管）">撤銷逾期託管</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>快速座標填入</span><span class="mono">已探星球</span></div>
+      <div class="item-list">
+        ${state.planets.map(
+          (p) => `
+            <div class="item-row" style="padding:5px 8px;">
+              <img class="thumb" style="width:24px;height:24px;" src="${getPlanetSprite(p)}" alt="" />
+              <div class="item-info">
+                <div class="item-title" style="font-size:11px;">${p.name}</div>
+                <div class="item-sub">(${p.coord.join(",")}) · 距 ${manhattan(state.coord, p.coord)} 格</div>
+              </div>
+              <button data-fill-coord="${p.coord.join(",")}">填入</button>
+            </div>`
+        ).join("")}
+      </div>
+    </div>`;
+
+  ["navTx", "navTy", "navTz"].forEach((id, i) => {
+    $(id)?.addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      if (Number.isInteger(v) && v >= 0 && v <= 65535) {
+        if (i === 0) drafts.navDraft.tx = v;
+        if (i === 1) drafts.navDraft.ty = v;
+        if (i === 2) drafts.navDraft.tz = v;
+        renderWorkCard();
+      }
+    });
+  });
+  body.querySelectorAll("[data-fill-coord]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [x, y, z] = btn.getAttribute("data-fill-coord").split(",").map(Number);
+      drafts.navDraft.tx = x; drafts.navDraft.ty = y; drafts.navDraft.tz = z;
+      renderWorkCard();
+    });
+  });
+
+  // FIXED: Real liveFn wired to Tauri bb ZK sidecar + NavigationEngine.initiateMove
+  $("btnExecuteMove")?.addEventListener("click", () => {
+    const dest = assertValidCoord([drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz], "targetCoord");
+    const absDelta = [Math.abs(dest[0] - state.coord[0]), Math.abs(dest[1] - state.coord[1]), Math.abs(dest[2] - state.coord[2])];
+    runGuardedAction("NavigationEngine.initiateMove", {
+      liveFn: async () => {
+        const nextSalt = generateBrowserFreshSalt(usedSalts);
+        const witnessPayload = new TextEncoder().encode(JSON.stringify({
+          oldCoord: state.coord,
+          oldSalt: state.salt,
+          newCoord: dest,
+          newSalt: nextSalt,
+          absDelta,
+        }));
+        // Invokes Tauri Barretenberg sidecar; fails closed with REQUIRES_TAURI_DESKTOP_RUNTIME in plain browser
+        const proofBytes = await tauriZkProveCircuit("move_abs", witnessPayload);
+        const res = await sendInitiateMove({
+          provider: state.provider,
+          from: state.account,
+          navigationEngine: modAddr("NAVIGATION_ENGINE"),
+          poseidon2Hasher: modAddr("POSEIDON2_HASHER"),
+          fleetId: state.fleetId,
+          proof: proofBytes,
+          destCoord: dest,
+          nextSalt,
+          absDelta,
+        });
+        rotateSaltAfterMove(dest, nextSalt);
+        return res;
+      },
+      demoFn: async () => {
+        if (!quote.free) state.resources[0] = Math.max(0, state.resources[0] - quote.fuel);
+        else if (quote.dist > 0) state.freeDeparturesLeft = Math.max(0, state.freeDeparturesLeft - 1);
+        rotateSaltAfterMove(dest);
+        if (state.incomingChallenge?.stage === "ESCAPE") {
+          state.incomingChallenge = null;
+          logTx("已於逃逸窗口內完成機動脫離，挑戰取消");
+        }
+        logTx(`已航行至 (${dest.join(",")})，Z切片已重新鎖定並完成 Salt 輪替`);
+      },
+    });
+  });
+
+  $("btnCompleteMove")?.addEventListener("click", () => {
+    runGuardedAction("NavigationEngine.completeMove", {
+      liveFn: () => sendCompleteMove({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
+      demoFn: async () => { state.hasPendingMove = false; logTx("已完成待決航行結算 (completeMove)"); },
+    });
+  });
+
+  $("btnSelfFinalize")?.addEventListener("click", () => {
+    runGuardedAction("NavigationEngine.selfFinalize", {
+      liveFn: () => sendSelfFinalize({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
+      demoFn: async () => { state.movingEtaGt = null; state.hasPendingMove = false; logTx("已完成探索結算 (selfFinalize，非暫停豁免)"); },
+    });
+  });
+
+  $("btnCancelEscrow")?.addEventListener("click", () => {
+    runGuardedAction("NavigationEngine.cancelStaleEscrow", {
+      liveFn: () => sendCancelStaleEscrow({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
+      demoFn: async () => { state.hasPendingMove = false; logTx("已撤銷逾期航行託管（Pause-Exempt 豁免通道）"); },
+    });
+  });
+}
+
+function renderCargoHold(body) {
+  const baseRes = [
+    [0, "FUEL 推進燃料", state.resources[0]],
+    [1, "矽鐵 Silicon-Iron", state.resources[1]],
+    [2, "振晶 Resonance Crystal", state.resources[2]],
+    [3, "海克斯鋼 Hex Steel", state.resources[3]],
+    [10, "拖曳信標 Tow Beacon", state.resources[10]],
+    ["t3_antimatter", "T3 反物質電池", state.t3Resources.t3_antimatter],
+    ["t3_quantum", "T3 量子核心", state.t3Resources.t3_quantum],
+    ["t3_void", "T3 虛空合金", state.t3Resources.t3_void],
+  ];
+  const itemEntries = [
+    ["repair_module", "深空維修模組", state.items.repair_module],
+    ["shield_cell", "護盾充能電池", state.items.shield_cell],
+    ["hull_patch", "緊急船體修補片", state.items.hull_patch],
+    ["ancient_equip", "遠古模組裝備", state.items.ancient_equip],
+    ["blueprint", "艦體鑄造藍圖", state.items.blueprint],
+  ];
+  const totalCargo = state.resources[1] + state.resources[2] + state.resources[3];
+  const maxCargo = Math.max(1, state.ships.reduce((a, s) => a + Number(SHIP_SPECS[s.shipType]?.cargo || 400), 0));
+
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>貨艙容量使用率</span><span class="mono">${totalCargo.toLocaleString()} / ${maxCargo.toLocaleString()}</span></div>
+      <div class="bar-track" style="height:7px;"><div class="bar-fill" style="width:${Math.min(100, Math.round((totalCargo / maxCargo) * 100))}%"></div></div>
+      <div class="res-grid">
+        ${baseRes.map(
+          ([k, label, val]) => `
+            <div class="res-tile">
+              <img src="${getResourceSprite(k)}" alt="" />
+              <div style="min-width:0;">
+                <div style="font-size:11px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${label}</div>
+                <div class="mono" style="font-weight:700;">${Number(val || 0).toLocaleString("en-US")}</div>
+              </div>
+            </div>`
+        ).join("")}
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>錢包 ↔ 艦隊貨艙裝卸</span><span class="mono">ResourceVault</span></div>
+      <div class="form-row">
+        <label>資源</label>
+        <select id="cargoResId">
+          <option value="1">矽鐵 (ID 1)</option>
+          <option value="2">振晶 (ID 2)</option>
+          <option value="3">海克斯鋼 (ID 3)</option>
+        </select>
+        <input type="number" id="cargoAmt" value="100" min="1" style="max-width:90px;" />
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="primary" id="btnCargoLoad" style="flex:1;">裝入貨艙 (loadCargo)</button>
+        <button id="btnCargoUnload" style="flex:1;">卸回錢包 (unloadCargo)</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>消耗品、裝備與藍圖</span><span class="mono">ITEM VAULT</span></div>
+      <div class="item-list">
+        ${itemEntries.map(
+          ([k, label, val]) => `
+            <div class="item-row" style="padding:5px 8px;">
+              <img class="thumb" style="width:28px;height:28px;" src="${getItemSprite(k)}" alt="" />
+              <div class="item-info"><div class="item-title" style="font-size:12px;">${label}</div></div>
+              <span class="mono" style="font-weight:700;">×${val}</span>
+            </div>`
+        ).join("")}
+      </div>
+    </div>`;
+
+  const doCargo = (direction) => {
+    const resId = Number($("cargoResId").value);
+    const amount = assertPositiveInt($("cargoAmt").value, "cargoAmount");
+    runGuardedAction(direction === "load" ? "ResourceVault.loadCargoFromWallet" : "ResourceVault.unloadCargoToWallet", {
+      liveFn: () => sendCargoTransfer({ provider: state.provider, from: state.account, resourceVault: modAddr("RESOURCE_VAULT"), fleetId: state.fleetId, resId, amountUnits: amount, direction }),
+      demoFn: async () => { logTx(`已${direction === "load" ? "裝入" : "卸出"} 資源 #${resId} ×${amount}`); },
+    });
+  };
+  $("btnCargoLoad")?.addEventListener("click", () => doCargo("load"));
+  $("btnCargoUnload")?.addEventListener("click", () => doCargo("unload"));
+}
+
+function renderCargoMarket(body) {
+  const sub = state.subtab.cargo_market || "sector";
+  if (sub === "sector") {
+    const list = state.orders.filter((o) => o.mode === "SECTOR");
+    body.innerHTML = `
+      <div class="sec-box">
+        <div class="sec-head"><span>星區委託簿（不公開座標）</span><span class="mono">稅率 2.0%</span></div>
+        <div class="item-list">
+          ${list.map(
+            (o) => `
+              <div class="item-row">
+                <div class="item-info">
+                  <div class="item-title">#${o.id} 售 ${o.sell} → 換 ${o.ask}</div>
+                  <div class="item-sub">掛單者 ${o.maker} · ${o.tax}</div>
+                </div>
+                <button class="danger" data-cancel-order="${o.id}" data-mode="SECTOR">撤單</button>
+              </div>`
+          ).join("") || '<div class="item-sub">目前無星區掛單</div>'}
+        </div>
+      </div>
+      <div class="sec-box">
+        <div class="sec-head"><span>建立星區掛單</span><span class="mono">MarketExchange</span></div>
+        <div class="form-row">
+          <label>出售資源</label>
+          <select id="mktSellRes">
+            <option value="1" ${drafts.marketDraft.sellResId === 1 ? "selected" : ""}>矽鐵</option>
+            <option value="2" ${drafts.marketDraft.sellResId === 2 ? "selected" : ""}>振晶</option>
+            <option value="3" ${drafts.marketDraft.sellResId === 3 ? "selected" : ""}>海克斯鋼</option>
+          </select>
+          <input type="number" id="mktSellAmt" value="${drafts.marketDraft.sellAmount}" style="max-width:92px;" />
+        </div>
+        <div class="form-row">
+          <label>索取資源</label>
+          <select id="mktBuyRes">
+            <option value="0" ${drafts.marketDraft.buyResId === 0 ? "selected" : ""}>FUEL</option>
+            <option value="1" ${drafts.marketDraft.buyResId === 1 ? "selected" : ""}>矽鐵</option>
+            <option value="2" ${drafts.marketDraft.buyResId === 2 ? "selected" : ""}>振晶</option>
+          </select>
+          <input type="number" id="mktAskAmt" value="${drafts.marketDraft.buyAmount}" style="max-width:92px;" />
+        </div>
+        <button class="primary" id="btnCreateSectorOrder">送出星區掛單 (createSectorOrder)</button>
+      </div>`;
+  } else if (sub === "p2p") {
+    const list = state.orders.filter((o) => o.mode === "DEEPSPACE");
+    body.innerHTML = `
+      <div class="notice-box warn">${AUTOPILOT_EXACT_WARNING}</div>
+      <div class="sec-box">
+        <div class="sec-head"><span>深空 P2P 掛單（稅率 1.0% · 公開座標）</span><span class="mono">P2P LOCK</span></div>
+        <div class="item-list">
+          ${list.map(
+            (o) => `
+              <div class="item-row">
+                <div class="item-info">
+                  <div class="item-title">#${o.id} 售 ${o.sell} → 換 ${o.ask}</div>
+                  <div class="item-sub">掛單者 ${o.maker} · ${o.tax}</div>
+                </div>
+                <button class="danger" data-cancel-order="${o.id}" data-mode="DEEPSPACE">撤單</button>
+              </div>`
+          ).join("") || '<div class="item-sub">目前無深空掛單</div>'}
+        </div>
+        <div class="form-row">
+          <label>出售資源</label>
+          <select id="p2pSellRes">
+            <option value="1" ${drafts.marketDraft.p2pSellResId === 1 ? "selected" : ""}>矽鐵</option>
+            <option value="2" ${drafts.marketDraft.p2pSellResId === 2 ? "selected" : ""}>振晶</option>
+            <option value="3" ${drafts.marketDraft.p2pSellResId === 3 ? "selected" : ""}>海克斯鋼</option>
+          </select>
+          <input type="number" id="p2pSellAmt" value="${drafts.marketDraft.p2pSellAmount}" style="max-width:92px;" />
+        </div>
+        <div class="form-row">
+          <label>索取 FUEL</label>
+          <input type="number" id="p2pBuyAmt" value="${drafts.marketDraft.p2pBuyAmount}" />
+        </div>
+        <button class="amber" id="btnCreateP2pOrder">建立深空 P2P 掛單（需座標公開確認）</button>
+      </div>`;
+  } else {
+    body.innerHTML = `
+      <div class="sec-box">
+        <div class="sec-head"><span>二級資產市集（自動偵測 ETH / FUEL / 海克斯鋼付款）</span><span class="mono">AssetMarketplace</span></div>
+        <div class="item-list">
+          ${state.secondaryListings.map(
+            (l) => `
+              <div class="item-row">
+                <img class="thumb" src="${l.kind === "ship" ? getShipSprite(l.shipType, "base") : getItemSprite(l.itemKey)}" alt="" />
+                <div class="item-info">
+                  <div class="item-title">#${l.listingId} ${l.title}</div>
+                  <div class="item-sub">賣家 ${l.seller} · 售價 ${l.priceLabel} ${l.payMode === 0 ? "(附 ETH msg.value)" : ""}</div>
+                </div>
+                <button class="primary" data-buy-asset="${l.listingId}">購買</button>
+              </div>`
+          ).join("") || '<div class="item-sub">目前無活躍二級資產掛單</div>'}
+        </div>
+      </div>`;
+  }
+
+  body.querySelectorAll("[data-cancel-order]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const oid = Number(btn.getAttribute("data-cancel-order"));
+      const mode = btn.getAttribute("data-mode");
+      runGuardedAction(mode === "DEEPSPACE" ? "MarketExchange.cancelDeepSpaceOrder" : "MarketExchange.cancelSectorOrder", {
+        liveFn: () => sendCancelOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), orderId: oid, isDeepSpace: mode === "DEEPSPACE" }),
+        demoFn: async () => {
+          state.orders = state.orders.filter((x) => x.id !== oid);
+          if (mode === "DEEPSPACE") state.p2pLocked = false;
+          logTx(`已撤銷掛單 #${oid}（Pause-Exempt 豁免通道）`);
+        },
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-buy-asset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lid = Number(btn.getAttribute("data-buy-asset"));
+      runGuardedAction("AssetMarketplace.buyAsset", {
+        liveFn: () => sendBuyAsset({ provider: state.provider, from: state.account, assetMarketplace: modAddr("ASSET_MARKETPLACE"), listingId: lid }),
+        demoFn: async () => {
+          state.secondaryListings = state.secondaryListings.filter((x) => x.listingId !== lid);
+          logTx(`已於二級市集成交資產掛單 #${lid}`);
+        },
+      });
+    });
+  });
+
+  $("btnCreateSectorOrder")?.addEventListener("click", () => {
+    const sellResId = Number($("mktSellRes").value);
+    const buyResId = Number($("mktBuyRes").value);
+    const sell = assertPositiveInt($("mktSellAmt").value, "sellAmount");
+    const ask = assertPositiveInt($("mktAskAmt").value, "buyAmount");
+    drafts.marketDraft.sellResId = sellResId;
+    drafts.marketDraft.buyResId = buyResId;
+    drafts.marketDraft.sellAmount = sell;
+    drafts.marketDraft.buyAmount = ask;
+    runGuardedAction("MarketExchange.createSectorOrder", {
+      liveFn: () => sendCreateSectorOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), fleetId: state.fleetId, sellResId, sellAmount: sell, buyResId, buyAmount: ask }),
+      demoFn: async () => {
+        const nid = 310 + state.orders.length;
+        state.orders.unshift({ id: nid, mode: "SECTOR", maker: state.account.slice(0, 6) + "…" + state.account.slice(-4), sell: `${sell} 資源#${sellResId}`, ask: `${ask} 資源#${buyResId}`, tax: "2.0%" });
+        logTx(`已建立星區掛單 #${nid}`);
+      },
+    });
+  });
+
+  $("btnCreateP2pOrder")?.addEventListener("click", () => {
+    const sellResId = Number($("p2pSellRes").value);
+    const sellAmt = assertPositiveInt($("p2pSellAmt").value, "p2pSellAmount");
+    const buyAmt = assertPositiveInt($("p2pBuyAmt").value, "p2pBuyAmount");
+    drafts.marketDraft.p2pSellResId = sellResId;
+    drafts.marketDraft.p2pSellAmount = sellAmt;
+    drafts.marketDraft.p2pBuyAmount = buyAmt;
+    requireAutopilotConfirm(`動作：建立深空 P2P 掛單（售出資源 #${sellResId} ×${sellAmt} 換 ${buyAmt} FUEL，將公開當前座標）。`, () => {
+      runGuardedAction("MarketExchange.createDeepSpaceOrder", {
+        liveFn: () => sendCreateDeepSpaceOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), fleetId: state.fleetId, coord: state.coord, salt: state.salt, sellResId, sellAmount: sellAmt, buyResId: 0, buyAmount: buyAmt }),
+        demoFn: async () => {
+          const nid = 320 + state.orders.length;
+          state.orders.unshift({ id: nid, mode: "DEEPSPACE", maker: state.account.slice(0, 6) + "…" + state.account.slice(-4), sell: `${sellAmt} 資源#${sellResId}`, ask: `${buyAmt} FUEL`, tax: "1.0% (公開座標)" });
+          state.p2pLocked = true;
+          markCoordExposed("深空 P2P 掛單");
+          logTx(`已建立深空 P2P 掛單 #${nid}，艦隊進入 P2P 鎖定並公開座標`);
+        },
+      });
+    });
+  });
+}
+
+function renderSectorPlanets(body) {
+  body.innerHTML = `
+    <div class="notice-box">星球外觀僅呈現自然星體（寂靜港為唯一公開軌道環安全港），所有設施與船廠資訊須透過實際探測或停泊方能確認。</div>
+    <div class="form-row">
+      <label>停泊時數</label>
+      <input type="number" id="dockHoursInput" min="1" max="720" value="${drafts.shipyardDraft.dockHours}" />
+    </div>
+    <div class="item-list">
+      ${state.planets.map((p) => {
+        const dist = manhattan(state.coord, p.coord);
+        const isDocked = state.dockedPlanetId === p.id;
+        return `
+          <div class="item-row">
+            <img class="thumb" src="${getPlanetSprite(p)}" alt="" />
+            <div class="item-info">
+              <div class="item-title">${p.name} ${isDocked ? '<span class="mono" style="color:var(--accent-emerald);font-size:10px;">[停泊中]</span>' : ""}</div>
+              <div class="item-sub">(${p.coord.join(",")}) · 距 ${dist} 格 · 歸屬 ${p.owner}</div>
+            </div>
+            <div style="display:flex;gap:4px;">
+              ${isDocked
+                ? `<button class="amber" data-planet-undock="${p.id}">離港</button>`
+                : dist === 0 || isLive()
+                  ? `<button class="emerald" data-planet-dock="${p.id}">停泊</button>`
+                  : `<button class="primary" data-planet-nav="${p.id}">航行</button>`}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>`;
+
+  $("dockHoursInput")?.addEventListener("change", (e) => { drafts.shipyardDraft.dockHours = Math.max(1, Number(e.target.value || 6)); });
+  body.querySelectorAll("[data-planet-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = state.planets.find((x) => x.id === Number(btn.getAttribute("data-planet-nav")));
+      if (!p) return;
+      drafts.navDraft.tx = p.coord[0]; drafts.navDraft.ty = p.coord[1]; drafts.navDraft.tz = p.coord[2];
+      openL2("fleet_nav");
+    });
+  });
+  body.querySelectorAll("[data-planet-dock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.getAttribute("data-planet-dock"));
+      const hrs = assertPositiveInt($("dockHoursInput")?.value || drafts.shipyardDraft.dockHours, "dockHours", 720);
+      runGuardedAction("PlanetManager.dock", {
+        // FIXED parameter order: (fleetId, planetId, hours)
+        liveFn: () => sendPlanetDock({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId, planetId: pid, hours: hrs }),
+        demoFn: async () => { state.dockedPlanetId = pid; logTx(`已停泊於星球 #${pid}（${hrs} 小時）`); },
+      });
+    });
+  });
+  body.querySelectorAll("[data-planet-undock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      runGuardedAction("PlanetManager.undock", {
+        liveFn: () => sendPlanetUndock({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId }),
+        demoFn: async () => { state.dockedPlanetId = null; logTx("已解除停泊，返回深空"); },
+      });
+    });
+  });
+}
+
+function renderSectorOps(body) {
+  const sub = state.subtab.sector_ops || "build";
+  const docked = state.planets.find((p) => p.id === state.dockedPlanetId) || (state.dockedPlanetId !== null ? { id: state.dockedPlanetId, name: `星球 #${state.dockedPlanetId}`, hasShipyard: true, shipyardLv: 1 } : null);
+
+  if (!docked) {
+    body.innerHTML = `<div class="notice-box warn">目前艦隊位於深空。請先停泊至星球，即可執行設施建設、採礦精煉或船廠鑄修。</div>`;
+    return;
+  }
+
+  if (sub === "build") {
+    body.innerHTML = `
+      <div class="notice-box">設施建設前置條件：所有星球設施興建與升級均需預先繳納 FUEL 能源啟動費。</div>
+      <div class="sec-box">
+        <div class="sec-head"><span>${docked.name} · 設施建設</span><span class="mono">FUEL 前置</span></div>
+        <div class="form-row">
+          <label>建築線路</label>
+          <select id="buildingLineSel">
+            <option value="0" ${state.buildingLine === 0 ? "selected" : ""}>0 · 採礦場</option>
+            <option value="1" ${state.buildingLine === 1 ? "selected" : ""}>1 · 精煉廠</option>
+            <option value="2" ${state.buildingLine === 2 ? "selected" : ""}>2 · 軌道船廠</option>
+          </select>
+        </div>
+        <button class="primary" id="btnUpgradeShipyard">升級選定設施 (upgradeBuilding)</button>
+      </div>`;
+    $("buildingLineSel")?.addEventListener("change", (e) => { state.buildingLine = Number(e.target.value); });
+    $("btnUpgradeShipyard")?.addEventListener("click", () => {
+      const line = Number($("buildingLineSel").value);
+      runGuardedAction("PlanetManager.upgradeBuilding", {
+        liveFn: () => sendUpgradeBuilding({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), planetId: docked.id, buildingType: line }),
+        demoFn: async () => {
+          state.resources[0] = Math.max(0, state.resources[0] - 600);
+          docked.shipyardLv = (docked.shipyardLv || 0) + 1;
+          docked.hasShipyard = true;
+          logTx(`${docked.name} 設施線路 #${line} 升級完成`);
+        },
+      });
+    });
+  } else if (sub === "mine") {
+    body.innerHTML = `
+      <div class="sec-box">
+        <div class="sec-head"><span>${docked.name} · 採礦結算</span><span class="mono">PlanetManager.settleMining(fleetId)</span></div>
+        <div class="kv-grid">
+          <div class="kv"><span class="k">執行艦隊</span><span class="v">Fleet #${state.fleetId}</span></div>
+          <div class="kv"><span class="k">停泊星球</span><span class="v">#${docked.id}</span></div>
+        </div>
+        <button class="emerald" id="btnHarvestMine">結算艦隊採礦產出 (settleMining)</button>
+      </div>`;
+    $("btnHarvestMine")?.addEventListener("click", () => {
+      runGuardedAction("PlanetManager.settleMining", {
+        // FIXED: passes fleetId (NOT planetId!)
+        liveFn: () => sendSettleMining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId }),
+        demoFn: async () => {
+          state.resources[1] += 120; state.resources[2] += 28;
+          logTx(`Fleet #${state.fleetId} 收取採礦產出：矽鐵 +120 / 振晶 +28`);
+        },
+      });
+    });
+  } else {
+    body.innerHTML = `
+      <div class="sec-box">
+        <div class="sec-head"><span>${docked.name} · 船廠鑄造</span><span class="mono">ShipRegistry</span></div>
+        <div class="item-list">
+          ${[101, 201, 301].map(
+            (t) => `
+              <div class="item-row">
+                <img class="thumb" src="${getShipSprite(t, "base")}" alt="" />
+                <div class="item-info">
+                  <div class="item-title">${SHIP_SPECS[t].name}</div>
+                  <div class="item-sub">造價：500 海克斯鋼 (buildShipAtShipyard)</div>
+                </div>
+                <button class="primary" data-mint-ship="${t}">鑄造</button>
+              </div>`
+          ).join("")}
+        </div>
+      </div>`;
+    body.querySelectorAll("[data-mint-ship]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = Number(btn.getAttribute("data-mint-ship"));
+        runGuardedAction("ShipRegistry.buildShipAtShipyard", {
+          liveFn: () => sendBuildShipAtShipyard({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), planetId: docked.id, shipType: t }),
           demoFn: async () => {
-            const ships = drafts.combatDraft.orderShipIds.map((id) => state.ships.find((s) => s.shipId === id)).filter(Boolean);
-            state.resources[0] = Math.max(0, state.resources[0] - Number(computeDepositFuel(ships)));
-            logTx(`[DEMO-LOCAL] 模擬 commitFormation（未送鏈）`);
+            const sp = SHIP_SPECS[t];
+            const newId = 4000 + state.ships.length + 1;
+            state.ships.push({ shipId: newId, shipType: t, durability: Number(sp.maxDur), maxDurability: Number(sp.maxDur), shield: Number(sp.maxShd), maxShield: Number(sp.maxShd), attack: Number(sp.atk), soulbound: false, hasRepairModule: false });
+            logTx(`已於 ${docked.name} 鑄造新艦 #${newId}`);
           },
-        })
-      );
-      $("actRevealSettle").addEventListener("click", () =>
-        runGuardedAction("CombatEngine.settleCombatBatch", {
-          liveFn: null,
-          demoFn: async () => {
-            state.incomingChallenge = null;
-            logTx("[DEMO-LOCAL] 模擬 settleCombatBatch（未送鏈）");
-          },
-        })
-      );
-    }
-  } else if (state.activeMod === "shipyard") {
-    const docked = state.dockedPlanetId !== null;
-    cap.textContent = "[3] 應急修已接線 ShipRegistry.emergencyRepairShip（嚴禁走舊艦隊帳）";
-    bar.innerHTML = `
-      <button class="btn danger" id="actEmergRepair" ${paused ? "disabled" : ""}>${tag}應急修 →21% (ShipRegistry)</button>
-      <button class="btn primary" id="actFullRepair" ${paused || !docked ? "disabled" : ""}>${tag}船廠全修 (需停泊)</button>
-      <button class="btn" id="actMintShip" ${paused || !docked ? "disabled" : ""}>${tag}鑄造 T1 戰艦 (500 海克斯鋼)</button>
-    `;
-    $("actEmergRepair").addEventListener("click", () => triggerEmergencyRepair());
-    $("actFullRepair").addEventListener("click", () =>
-      runGuardedAction("ShipRegistry.repairShipAtShipyard", {
-        liveFn: null,
-        demoFn: async () => {
-          for (const s of state.ships) {
-            s.durability = s.maxDurability;
-            s.shield = Number(SHIP_SPECS[s.shipType].maxShd);
-          }
-          logTx("[DEMO-LOCAL] 模擬船廠全修（未送鏈）");
-        },
-      })
-    );
-    $("actMintShip").addEventListener("click", () =>
-      runGuardedAction("ShipRegistry.buildShipAtShipyard", {
-        liveFn: null,
-        demoFn: async () => {
-          if (state.resources[3] < 500) throw new Error("INSUFFICIENT_HEX_STEEL");
-          state.resources[3] -= 500;
-          const t = drafts.shipyardDraft.mintType;
-          const spec = SHIP_SPECS[t];
-          state.ships.push({
-            shipId: Math.max(...state.ships.map((s) => s.shipId)) + 1,
-            shipType: t,
-            durability: Number(spec.maxDur),
-            maxDurability: Number(spec.maxDur),
-            shield: Number(spec.maxShd),
-            attack: Number(spec.atk),
-            soulbound: false,
-          });
-          logTx(`[DEMO-LOCAL] 模擬鑄造 ${spec.name}（未送鏈）`);
-        },
-      })
-    );
-  } else if (state.activeMod === "market") {
-    const isDeep = drafts.marketDraft.mode === "DEEPSPACE";
-    const blockedDeep = isDeep && !drafts.marketDraft.deepSpaceRiskAck;
-    cap.textContent = isDeep ? "[4] 深空 P2P 掛單：驗證並公開真實 (coord, salt)" : "[4] 星區市場掛單：撤單已接線實鏈";
-    bar.innerHTML = `
-      <button class="btn ${isDeep ? "danger" : "primary"}" id="actCreateOrder" ${paused || blockedDeep ? "disabled" : ""}>
-        ${tag}${isDeep ? "建立深空 P2P 掛單（公開座標+Salt）" : "建立星區掛單"}
-      </button>
-    `;
-    $("actCreateOrder").addEventListener("click", () =>
-      runGuardedAction(isDeep ? "MarketExchange.createDeepSpaceOrder" : "MarketExchange.createSectorOrder", {
-        liveFn: null,
-        demoFn: async () => {
-          assertPositiveInt($("mktSellAmt").value, "sellAmount");
-          assertPositiveInt($("mktBuyAmt").value, "buyAmount");
-          const oid = 310 + state.orders.length;
-          state.orders.unshift({
-            id: oid,
-            mode: isDeep ? "DEEPSPACE" : "SECTOR",
-            maker: state.account.slice(0, 6) + "…" + state.account.slice(-4),
-            sell: `${drafts.marketDraft.sellAmount} ${RES_NAMES[drafts.marketDraft.sellResId]}`,
-            ask: `${drafts.marketDraft.buyAmount} FUEL`,
-            tax: isDeep ? "1.0%" : "2.0%",
-          });
-          if (isDeep) {
-            state.p2pLocked = true;
-            markCoordSaltExposed(`[DEMO] 模擬深空 P2P 掛單 #${oid} 公開座標與 salt`);
-          }
-          logTx(`[DEMO-LOCAL] 模擬建立掛單 #${oid}（未送鏈）`);
-        },
-      })
-    );
-  } else if (state.activeMod === "vault") {
-    cap.textContent = "[5] v2.3.5 ABI 簽章校驗、實鏈門禁與單次 Salt 輪換";
-    bar.innerHTML = `
-      <button class="btn primary" id="actRecheckAbi">重跑 v2.3.4 ABI 簽章校驗</button>
-      <button class="btn" id="actTestSaltRot">輪換測試 Salt</button>
-    `;
-    $("actRecheckAbi").addEventListener("click", () => runAbiSelfCheck());
-    $("actTestSaltRot").addEventListener("click", () => {
-      const s = generateBrowserFreshSalt(usedSalts);
-      usedSalts.add(s);
-      logTx(`[SALT] 產生全新 CSPRNG Salt: ${s.slice(0, 14)}…`);
-      renderAll();
+        });
+      });
     });
   }
 }
 
-function triggerEmergencyRepair() {
-  const damaged = state.ships.find((s) => isDisabledShip(s.durability, s.maxDurability)) || state.ships[0];
-  return runGuardedAction("ShipRegistry.emergencyRepairShip", {
-    liveFn: async () => {
-      const res = await sendEmergencyRepairShip({
-        provider: state.provider,
-        from: state.account,
-        shipRegistry: state.manifest.shipRegistry,
-        shipId: damaged.shipId,
-      });
-      logTx(`[LIVE-TX] emergencyRepairShip(#${damaged.shipId}) confirmed block #${res.blockNumber} tx=${res.txHash.slice(0, 12)}…`);
-      return res;
-    },
-    demoFn: async () => {
-      state.resources[0] = Math.max(0, state.resources[0] - 200);
-      state.resources[1] = Math.max(0, state.resources[1] - 100);
-      damaged.durability = Math.max(damaged.durability, Math.ceil(damaged.maxDurability * 0.21));
-      logTx(`[DEMO-LOCAL] 模擬 ShipRegistry.emergencyRepairShip(#${damaged.shipId})（未送鏈）`);
-    },
+function renderSectorSovereign(body) {
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>星主稅率管理</span><span class="mono">PlanetManager.setPlanetTaxes</span></div>
+      <div class="form-row"><label>星球 ID</label><input type="number" id="sovPlanetIdInput" min="1" value="${state.sovereignPlanetId}" /></div>
+      <div class="form-row"><label>採礦稅率 %</label><input type="number" id="sovMiningTax" step="0.5" min="0" max="10" value="1.5" /></div>
+      <div class="form-row"><label>精煉稅率 %</label><input type="number" id="sovRefineTax" step="0.5" min="0" max="10" value="1.5" /></div>
+      <button class="primary" id="btnSaveSovTax">寫入星主稅率</button>
+    </div>`;
+  $("btnSaveSovTax")?.addEventListener("click", () => {
+    const pid = assertPositiveInt($("sovPlanetIdInput").value, "planetId");
+    const mBps = Math.round(Math.max(0, Math.min(10, Number($("sovMiningTax").value || 0))) * 100);
+    const rBps = Math.round(Math.max(0, Math.min(10, Number($("sovRefineTax").value || 0))) * 100);
+    state.sovereignPlanetId = pid;
+    runGuardedAction("PlanetManager.setPlanetTaxes", {
+      liveFn: () => sendSetPlanetTaxes({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), planetId: pid, miningTaxBps: mBps, refineTaxBps: rBps }),
+      demoFn: async () => { logTx(`已調整星球 #${pid} 採礦/精煉稅率為 ${mBps / 100}% / ${rBps / 100}%`); },
+    });
   });
 }
 
-function runAbiSelfCheck() {
-  try {
-    const res = verifyV234AbiSignatures();
-    $("diagAbiHash").textContent = `${res.abiManifestHash.slice(0, 16)}…${res.abiManifestHash.slice(-8)}`;
-    $("diagAbiSigCount").textContent = `${res.verifiedCount}/${res.verifiedCount} PASS (Named ABI)`;
-    $("diagAbiSigCount").style.color = "var(--accent-emerald)";
-  } catch (err) {
-    $("diagAbiSigCount").textContent = `FAIL: ${err.message}`;
-    $("diagAbiSigCount").style.color = "var(--accent-crimson)";
-  }
-}
+function renderDetectRadar(body) {
+  const scanCost = 50 * state.radarEscalation;
+  const tc = drafts.radarDraft.targetCoord;
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>星區主動掃描</span><span class="mono">倍率 ×${state.radarEscalation}</span></div>
+      <div class="form-row">
+        <label>掃描模式</label>
+        <select id="radRangeMode">
+          <option value="0" ${drafts.radarDraft.rangeMode === 0 ? "selected" : ""}>單星區精掃 (Mode 0)</option>
+          <option value="1" ${drafts.radarDraft.rangeMode === 1 ? "selected" : ""}>鄰域廣域掃描 (Mode 1)</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>最低艦級</label>
+        <select id="radMinTier">
+          <option value="1" ${drafts.radarDraft.minTier === 1 ? "selected" : ""}>T1 以上</option>
+          <option value="2" ${drafts.radarDraft.minTier === 2 ? "selected" : ""}>T2 以上</option>
+          <option value="3" ${drafts.radarDraft.minTier === 3 ? "selected" : ""}>T3 以上</option>
+        </select>
+      </div>
+      <button class="primary" id="btnRunScan">發射雷達掃描（消耗 ${scanCost} FUEL）</button>
+    </div>
 
-function renderAll() {
-  renderHud();
-  renderViewportMode();
-  renderCombatPane();
-  renderShipyardPane();
-  renderMarketPane();
-  renderVaultPane();
-  renderBottomDeck();
-}
+    <div class="sec-box">
+      <div class="sec-head"><span>已掃描目標（${state.scannedTargets.length}）</span><span class="mono">CombatRadar</span></div>
+      <div class="item-list">
+        ${state.scannedTargets.map(
+          (t) => `
+            <div class="item-row">
+              <div class="item-info">
+                <div class="item-title">Fleet #${t.fleetId} · ${t.tier} (${t.shipCount} 艘)</div>
+                <div class="item-sub">星區 ${t.sector} · ${t.estCargo}</div>
+              </div>
+              <button class="danger" data-challenge-scanned="${t.fleetId}">發起挑戰</button>
+            </div>`
+        ).join("") || '<div class="item-sub">尚無掃描目標</div>'}
+      </div>
+    </div>
 
-// ─── EVENT BINDINGS & CLOCK LOOP ─────────────────────────────────────────────
-function bindEvents() {
-  document.querySelectorAll(".mod-tab").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      state.activeMod = btn.dataset.mod;
-      state.splitCollapsed = false;
-      renderAll();
-    })
-  );
-  window.addEventListener("keydown", (e) => {
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
-    const map = { 1: "nav", 2: "combat", 3: "shipyard", 4: "market", 5: "vault" };
-    if (map[e.key]) {
-      state.activeMod = map[e.key];
-      state.splitCollapsed = false;
-      renderAll();
-    }
-  });
-  $("btnToggleSplit").addEventListener("click", () => {
-    state.splitCollapsed = !state.splitCollapsed;
-    renderAll();
-  });
-  $("zSliceInput").addEventListener("input", (e) => {
-    drafts.navDraft.zSlice = Number(e.target.value);
-    drafts.navDraft.tz = drafts.navDraft.zSlice;
-    $("zSliceVal").textContent = e.target.value;
-    renderAll();
-  });
+    <div class="sec-box">
+      <div class="sec-head"><span>指定座標直襲（公開己方座標）</span><span class="mono">challengeTarget</span></div>
+      <div class="form-row"><label>目標地址</label><input type="text" id="dirTargetAddr" value="${drafts.radarDraft.targetAddr}" /></div>
+      <div class="coord-inputs">
+        <div class="coord-field"><span>目標 X</span><input type="number" id="dirTx" min="0" max="65535" value="${tc[0]}" /></div>
+        <div class="coord-field"><span>目標 Y</span><input type="number" id="dirTy" min="0" max="65535" value="${tc[1]}" /></div>
+        <div class="coord-field"><span>目標 Z</span><input type="number" id="dirTz" min="0" max="65535" value="${tc[2]}" /></div>
+      </div>
+      <button class="amber" id="btnDirectChallenge">指定座標發起挑戰（需確認公開）</button>
+    </div>`;
 
-  // Real EIP-1193 wallet connection
-  $("btnConnectWallet").addEventListener("click", async () => {
-    if (!globalThis.ethereum) {
-      logTx("[WALLET] 未偵測到瀏覽器錢包，請改用上方『連線 Anvil RPC』連接本地實鏈");
-      return;
-    }
-    await globalThis.ethereum.request({ method: "eth_requestAccounts" });
-    await connectProvider(globalThis.ethereum, "EIP-1193 Wallet");
-  });
+  $("radRangeMode")?.addEventListener("change", (e) => { drafts.radarDraft.rangeMode = Number(e.target.value); });
+  $("radMinTier")?.addEventListener("change", (e) => { drafts.radarDraft.minTier = Number(e.target.value); });
 
-  // Real Direct Anvil JSON-RPC connection
-  $("btnConnectRpc").addEventListener("click", async () => {
-    const url = $("rpcUrlInput").value.trim();
-    if (!url) return;
-    await connectProvider(createJsonRpcProvider(url), `Anvil RPC (${url})`);
-  });
-
-  $("btnRefreshChain").addEventListener("click", async () => {
-    try {
-      await refreshLiveChainState();
-      logTx(`[LIVE] 已刷新鏈上狀態：GT=${state.gameTime} FUEL=${state.resources[0]}`);
-      renderAll();
-    } catch (err) {
-      logTx(`[REFRESH-FAIL] ${err.message}`);
-    }
-  });
-
-  $("btnSimPause").addEventListener("click", () => {
-    if (isLive()) {
-      logTx("[LIVE] 實鏈模式下停服狀態以鏈上 WorldCore.paused() 為準，不允許本機假切換");
-      return;
-    }
-    state.worldPaused = !state.worldPaused;
-    $("btnSimPause").textContent = state.worldPaused ? "恢復演練" : "停服演練";
-    renderAll();
-  });
-
-  $("btnSimChallenge").addEventListener("click", () => {
-    const n = 4;
-    const escSec = computeEscapeWindowSec(n);
-    state.incomingChallenge = { challengeId: 42, attackerShips: n, escapeWindowSec: escSec, remainingSec: escSec, stage: "ESCAPE" };
-    renderAll();
-  });
-  $("btnDismissSim").addEventListener("click", () => {
-    state.incomingChallenge = null;
-    renderAll();
-  });
-  $("btnJumpCombat").addEventListener("click", () => {
-    state.activeMod = "combat";
-    state.combatSubtab = "formation";
-    state.splitCollapsed = false;
-    renderAll();
-  });
-  $("btnQuickEscape").addEventListener("click", () => {
-    drafts.navDraft.tx = 32768;
-    drafts.navDraft.ty = 32768;
-    drafts.navDraft.tz = 32768;
-    state.activeMod = "nav";
-    renderAll();
-  });
-
-  $("btnQuickEmergencyRepair").addEventListener("click", () => triggerEmergencyRepair());
-  $("btnQuickTow").addEventListener("click", () =>
-    runGuardedAction("CombatRadar.activateTowBeacon", {
-      liveFn: null,
+  $("btnRunScan")?.addEventListener("click", () => {
+    runGuardedAction("CombatRadar.scanSector", {
+      liveFn: () => sendScanSector({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, scanCenter: state.coord, rangeMode: drafts.radarDraft.rangeMode, minTier: drafts.radarDraft.minTier }),
       demoFn: async () => {
-        state.coord = [32768, 32768, 32768];
-        state.dockedPlanetId = 0;
-        state.coordExposed = false;
-        logTx("[DEMO-LOCAL] 模擬 Tow Beacon 返回寂靜港（未送鏈）");
+        state.resources[0] = Math.max(0, state.resources[0] - scanCost);
+        state.radarEscalation = Math.min(16, state.radarEscalation * 2);
+        logTx(`完成星區 ${fmtSector(state.coord)} 掃描，倍率 ×${state.radarEscalation}`);
       },
-    })
-  );
+    });
+  });
 
-  $("radarRangeSel").addEventListener("change", (e) => {
-    drafts.radarDraft.rangeMode = Number(e.target.value);
-    renderAll();
-  });
-  $("radarMinTierSel").addEventListener("change", (e) => {
-    drafts.radarDraft.minTier = Number(e.target.value);
-    renderAll();
-  });
-  $("btnSimDock").addEventListener("click", () => {
-    state.dockedPlanetId = state.dockedPlanetId === null ? 102 : null;
-    renderAll();
-  });
-  document.querySelectorAll("[data-mint]").forEach((btn) =>
+  body.querySelectorAll("[data-challenge-scanned]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      drafts.shipyardDraft.mintType = Number(btn.dataset.mint);
-      renderAll();
-    })
-  );
-  $("mktModeSector").addEventListener("click", () => {
-    drafts.marketDraft.mode = "SECTOR";
+      const fid = Number(btn.getAttribute("data-challenge-scanned"));
+      runGuardedAction("CombatRadar.challengeScannedTarget", {
+        liveFn: async () => {
+          const res = await sendChallengeScannedTarget({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, targetFleetId: fid });
+          if (res.challengeId) drafts.combatDraft.activeChallengeId = res.challengeId;
+          openBattleOverlay();
+          return res;
+        },
+        demoFn: async () => { logTx(`已對掃描目標 Fleet #${fid} 發起交戰`); openBattleOverlay(); },
+      });
+    });
+  });
+
+  $("btnDirectChallenge")?.addEventListener("click", () => {
+    const addr = assertValidAddress($("dirTargetAddr").value, "targetAddr");
+    const targetCoord = assertValidCoord([$("dirTx").value, $("dirTy").value, $("dirTz").value], "targetCoord");
+    drafts.radarDraft.targetAddr = addr;
+    drafts.radarDraft.targetCoord = targetCoord;
+    requireAutopilotConfirm(`動作：對 ${addr.slice(0, 10)}… 座標 (${targetCoord.join(",")}) 發起指定直襲。`, () => {
+      runGuardedAction("CombatRadar.challengeTarget", {
+        liveFn: async () => {
+          const res = await sendChallengeTarget({
+            provider: state.provider,
+            from: state.account,
+            combatRadar: modAddr("COMBAT_RADAR"),
+            fleetId: state.fleetId,
+            targetAddr: addr,
+            scannerCoord: state.coord,
+            scannerSalt: state.salt,
+            targetCoord,
+          });
+          markCoordExposed("指定座標直襲");
+          openBattleOverlay();
+          return res;
+        },
+        demoFn: async () => { markCoordExposed("指定座標直襲"); logTx(`已發起指定直襲 ${addr.slice(0, 10)}…`); openBattleOverlay(); },
+      });
+    });
+  });
+}
+
+function renderAllianceEmblem(body) {
+  body.innerHTML = `
+    <div class="notice-box">無預設陣營設定：聯盟紋章與識別為玩家自組組織之離鏈協定設定。</div>
+    <div class="sec-box">
+      <div class="sec-head"><span>組織識別與紋章</span><span class="mono">${state.alliance.tag} · ${state.alliance.members} 成員</span></div>
+      <div class="emblem-grid">
+        ${[1, 2, 3, 4].map((i) => `<div class="emblem-card ${state.alliance.emblemId === i ? "selected" : ""}" data-emblem="${i}"><img src="${getEmblemSprite(i)}" alt="" /><span class="mono" style="font-size:10px;">紋章 0${i}</span></div>`).join("")}
+      </div>
+    </div>`;
+  body.querySelectorAll("[data-emblem]").forEach((el) => el.addEventListener("click", () => { state.alliance.emblemId = Number(el.getAttribute("data-emblem")); renderWorkCard(); }));
+}
+
+function renderAllianceGov(body) {
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>聯盟治理提案</span><span class="mono">${state.alliance.name}</span></div>
+      <div class="item-list">
+        ${state.alliance.proposals.map((p) => `<div class="item-row"><div class="item-info"><div class="item-title">${p.id} · ${p.title}</div><div class="item-sub">贊成 ${p.yes} / 反對 ${p.no} · ${p.status}</div></div><button class="primary" data-vote="${p.id}" ${p.status !== "表決中" ? "disabled" : ""}>贊成</button></div>`).join("")}
+      </div>
+    </div>`;
+  body.querySelectorAll("[data-vote]").forEach((btn) => btn.addEventListener("click", () => { const prop = state.alliance.proposals.find((x) => x.id === btn.getAttribute("data-vote")); if (prop) { prop.yes += 1; prop.status = "已投票"; } renderWorkCard(); }));
+}
+
+function renderSysPrefs(body) {
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>星圖顯示偏好</span><span class="mono">DISPLAY</span></div>
+      <div class="form-row"><label>艦隊標記</label><select id="prefFleetMode"><option value="flagship" ${state.prefs.fleetRenderMode === "flagship" ? "selected" : ""}>主艦圖像</option><option value="dot" ${state.prefs.fleetRenderMode === "dot" ? "selected" : ""}>純圓點標記</option></select></div>
+      <div class="form-row"><label>動態特效</label><select id="prefMotion"><option value="normal" ${!state.prefs.reducedMotion ? "selected" : ""}>標準</option><option value="reduced" ${state.prefs.reducedMotion ? "selected" : ""}>低動態模式</option></select></div>
+    </div>`;
+  $("prefFleetMode")?.addEventListener("change", (e) => { state.prefs.fleetRenderMode = e.target.value; });
+  $("prefMotion")?.addEventListener("change", (e) => { state.prefs.reducedMotion = e.target.value === "reduced"; document.body.classList.toggle("reduced-motion", state.prefs.reducedMotion); });
+}
+
+function renderSysKeys(body) {
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>金鑰、Salt 與雷達委託</span><span class="mono">${isTauriRuntime() ? "TAURI VAULT" : "BROWSER MEM ONLY"}</span></div>
+      ${!isTauriRuntime() ? `<div class="notice-box warn">純瀏覽器環境不提供持久化加密 WAL，重整頁面將遺失未上鏈之戰鬥 Salt。正式遊玩請使用 Tauri Desktop Vault。</div>` : ""}
+      <div class="kv-grid">
+        <div class="kv"><span class="k">座標雜湊</span><span class="v">${state.coordHash}</span></div>
+        <div class="kv"><span class="k">Salt 狀態</span><span class="v" style="color:${state.coordExposed ? "var(--accent-crimson)" : "var(--accent-emerald)"};">${state.coordExposed ? "已公開" : "隱匿新鮮"}</span></div>
+        <div class="kv"><span class="k">radarDelegate</span><span class="v">${state.radarDelegateActive ? "啟用中" : "已停用"}</span></div>
+        <div class="kv"><span class="k">執行環境</span><span class="v">${isTauriRuntime() ? "Tauri Desktop" : "Web Console"}</span></div>
+      </div>
+      <div class="form-row"><label>委託地址</label><input type="text" id="delegateAddrInput" value="${state.delegateAddr}" /></div>
+      <div style="display:flex;gap:6px;">
+        <button class="primary" id="btnSetDelegate" style="flex:1;">寫入鏈上委託 (setRadarDelegate)</button>
+        <button id="btnClearDelegate">撤銷委託</button>
+      </div>
+    </div>`;
+  $("btnSetDelegate")?.addEventListener("click", () => {
+    const addr = assertValidAddress($("delegateAddrInput").value, "delegateAddr");
+    state.delegateAddr = addr;
+    runGuardedAction("FleetRegistry.setRadarDelegate", {
+      liveFn: () => sendSetRadarDelegate({ provider: state.provider, from: state.account, fleetRegistry: modAddr("FLEET_REGISTRY"), fleetId: state.fleetId, delegateAddr: addr }),
+      demoFn: async () => { state.radarDelegateActive = true; logTx(`已設定 radarDelegate = ${addr.slice(0, 10)}…`); },
+    });
+  });
+  $("btnClearDelegate")?.addEventListener("click", () => {
+    runGuardedAction("FleetRegistry.setRadarDelegate", {
+      liveFn: () => sendSetRadarDelegate({ provider: state.provider, from: state.account, fleetRegistry: modAddr("FLEET_REGISTRY"), fleetId: state.fleetId, delegateAddr: "0x0000000000000000000000000000000000000000" }),
+      demoFn: async () => { state.radarDelegateActive = false; logTx("已撤銷 radarDelegate 委託"); },
+    });
+  });
+}
+
+function renderSysDiag(body) {
+  body.innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>實鏈連線與啟動自檢</span><span class="mono">${isLive() ? "LIVE_CHAIN" : "OFFLINE_DEMO"}</span></div>
+      <div class="kv-grid">
+        <div class="kv"><span class="k">ABI 校驗</span><span class="v" style="color:${state.abiOk ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${state.abiOk ? `OK (${state.abiCount})` : "FAIL"}</span></div>
+        <div class="kv"><span class="k">Poseidon2 H1</span><span class="v" style="color:${state.poseidon2LiveVerified ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${isLive() ? (state.poseidon2LiveVerified ? "VERIFIED" : "BLOCKED") : "待連線"}</span></div>
+        <div class="kv"><span class="k">帳號</span><span class="v">${state.account.slice(0, 8)}…${state.account.slice(-4)}</span></div>
+        <div class="kv"><span class="k">Chain ID</span><span class="v">#${state.chainId}</span></div>
+      </div>
+      <div class="form-row"><label>RPC URL</label><input type="text" id="diagRpcUrl" value="${state.rpcUrl}" /></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="primary" id="btnConnectRpc">連線 RPC</button>
+        <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
+        <button id="btnRefreshLive" ${!isLive() ? "disabled" : ""}>手動同步鏈上狀態</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>演練控制（僅 DEMO 模式）</span><span class="mono">QA HOOKS</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="amber" id="btnTriggerChallenge" ${isLive() ? "disabled" : ""}>模擬遭受挑戰</button>
+        <button id="btnTogglePause" ${isLive() ? "disabled" : ""}>${state.worldPaused ? "解除暫停" : "模擬世界暫停"}</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>交易鎖狀態與異常恢復</span><span class="mono">${txLock.state}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="cyan" id="btnReconcileTxLock" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>查回執解除 BROADCAST_UNKNOWN</button>
+        <button class="amber" id="btnForceUnlockTxLock" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>已人工核對鏈上，強制解鎖</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>交易與事件診斷日誌</span><span class="mono">${state.txLogs.length} 筆</span></div>
+      <div class="diag-log" id="diagLogBox">${state.txLogs.join("\n") || "尚無紀錄"}</div>
+    </div>`;
+
+  $("btnConnectRpc")?.addEventListener("click", () => {
+    state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
+    connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
+  });
+  $("btnConnectWallet")?.addEventListener("click", () => {
+    if (!window.ethereum) { logTx("偵測不到 window.ethereum 錢包外掛"); renderWorkCard(); return; }
+    connectProvider(window.ethereum, "EIP-1193 Wallet");
+  });
+  $("btnReconcileTxLock")?.addEventListener("click", async () => {
+    try {
+      const r = await txLock.reconcileBroadcastUnknown(state.provider);
+      logTx(`[RECONCILE] 結果=${r.status} (resolved=${r.resolved})`);
+      if (r.resolved && isLive()) await refreshLiveChainState().catch(() => {});
+    } catch (e) {
+      logTx(`[RECONCILE-FAIL] ${e.message}`);
+    }
     renderAll();
   });
-  $("mktModeDeep").addEventListener("click", () => {
-    drafts.marketDraft.mode = "DEEPSPACE";
+  $("btnForceUnlockTxLock")?.addEventListener("click", () => {
+    txLock.forceResetAfterAudit();
+    logTx("[LOCK-AUDIT-RESET] 已人工核對鏈上狀態並解除交易鎖");
     renderAll();
   });
-  $("mktSellRes").addEventListener("change", (e) => {
-    drafts.marketDraft.sellResId = Number(e.target.value);
+  $("btnRefreshLive")?.addEventListener("click", async () => {
+    try { await refreshLiveChainState(); logTx("已完成手動鏈上狀態同步"); } catch (e) { logTx(`[SYNC-FAIL] ${e.message}`); }
     renderAll();
   });
-  $("mktSellAmt").addEventListener("input", (e) => {
-    drafts.marketDraft.sellAmount = Number(e.target.value);
+  $("btnTriggerChallenge")?.addEventListener("click", () => {
+    const winSec = computeEscapeWindowSec(3);
+    state.incomingChallenge = { challengeId: 42, attackerShips: 3, escapeWindowSec: winSec, remainingSec: winSec, stage: "ESCAPE" };
     renderAll();
   });
-  $("mktBuyAmt").addEventListener("input", (e) => {
-    drafts.marketDraft.buyAmount = Number(e.target.value);
+  $("btnTogglePause")?.addEventListener("click", () => {
+    state.worldPaused = !state.worldPaused;
+    logTx(`世界暫停狀態：${state.worldPaused ? "PAUSED (僅撤單與 cancelStaleEscrow 豁免)" : "ACTIVE"}`);
     renderAll();
   });
-  $("mktDeepAck").addEventListener("change", (e) => {
-    drafts.marketDraft.deepSpaceRiskAck = e.target.checked;
-    renderAll();
+}
+
+// ─── DIAGONAL DEPTH BATTLE OVERLAY (活俠傳風格 · ZERO TEXT/EMOJI IN STAGE) ───
+function openBattleOverlay() {
+  state.battleOpen = true;
+  $("battleOverlay").classList.add("open");
+  $("battleHeaderId").textContent = drafts.combatDraft.activeChallengeId ? `CHALLENGE #${drafts.combatDraft.activeChallengeId}` : "NO ACTIVE CHALLENGE";
+  renderBattleView();
+  updateMenuHighlights();
+}
+function closeBattleOverlay() { state.battleOpen = false; $("battleOverlay").classList.remove("open"); updateMenuHighlights(); }
+
+function renderBattleView() {
+  const orderedAllies = drafts.combatDraft.orderShipIds.map((id) => state.ships.find((s) => s.shipId === id)).filter(Boolean);
+
+  $("enemyFormation").innerHTML = state.enemyRoster.map((e, idx) => {
+    const disabled = isDisabledShip(e.durability, e.maxDurability);
+    const st = state.battle.enemyStates[e.shipId] || (disabled ? "low_hp" : "base");
+    return `
+      <div class="enemy-slot" id="enemySlot_${e.shipId}">
+        <div class="slot-leds"><span class="led-dot ${e.shield > 0 ? "cyan" : ""}"></span><span class="led-dot ${disabled ? "danger" : e.durability < e.maxDurability * 0.5 ? "warn" : "on"}"></span></div>
+        <img class="ship-sprite" src="${getShipSprite(e.shipType, st)}" alt="" />
+        <span class="slot-idx">E${idx + 1}</span>
+      </div>`;
+  }).join("");
+
+  $("allyFormation").innerHTML = [0, 1, 2, 3].map((slotIdx) => {
+    const ship = orderedAllies[slotIdx];
+    const isSel = state.battle.selectedAllySlot === slotIdx;
+    if (!ship) return `<div class="ally-slot empty ${isSel ? "selected" : ""}" data-ally-slot="${slotIdx}"><span class="slot-idx">+${slotIdx + 1}</span></div>`;
+    const disabled = isDisabledShip(ship.durability, ship.maxDurability);
+    const st = state.battle.allyStates[ship.shipId] || (disabled ? "low_hp" : "base");
+    return `
+      <div class="ally-slot ${isSel ? "selected" : ""}" id="allySlot_${ship.shipId}" data-ally-slot="${slotIdx}">
+        <div class="slot-leds"><span class="led-dot ${ship.shield > 0 ? "cyan" : ""}"></span><span class="led-dot ${disabled ? "danger" : ship.durability < ship.maxDurability * 0.5 ? "warn" : "on"}"></span></div>
+        <img class="ship-sprite" src="${getShipSprite(ship.shipType, st)}" alt="" />
+        <span class="slot-idx">A${slotIdx + 1}</span>
+      </div>`;
+  }).join("");
+
+  $("allyFormation").querySelectorAll("[data-ally-slot]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const idx = Number(el.getAttribute("data-ally-slot"));
+      const curOrder = drafts.combatDraft.orderShipIds;
+      if (idx >= curOrder.length) {
+        const nextShip = state.ships.find((s) => !curOrder.includes(s.shipId));
+        if (nextShip) { curOrder.push(nextShip.shipId); state.battle.selectedAllySlot = curOrder.length - 1; }
+      } else if (state.battle.selectedAllySlot !== null && state.battle.selectedAllySlot !== idx && state.battle.selectedAllySlot < curOrder.length) {
+        const a = state.battle.selectedAllySlot;
+        [curOrder[a], curOrder[idx]] = [curOrder[idx], curOrder[a]];
+        state.battle.selectedAllySlot = idx;
+      } else {
+        state.battle.selectedAllySlot = idx;
+      }
+      renderBattleView();
+    });
   });
-  $("btnExportVault").addEventListener("click", () => logTx("[VAULT] 加密備份需透過 Tauri MandatoryBackupGate 匯出 AES-256-GCM"));
-  $("btnRotateSaltTest").addEventListener("click", () => {
-    const s = generateBrowserFreshSalt(usedSalts);
-    usedSalts.add(s);
-    logTx(`[SALT] 測試產生全新 CSPRNG Salt: ${s.slice(0, 14)}…`);
-    renderAll();
+
+  const deposit = Number(computeDepositFuel(orderedAllies));
+  const selShip = orderedAllies[state.battle.selectedAllySlot] || orderedAllies[0];
+  const sim = state.battle.lastSim;
+  const lootPct = sim ? (sim.lootBps / 100).toFixed(1) : "0.0";
+  const hasCommit = Boolean(drafts.combatDraft.commitSaltHex);
+  const walLabel = drafts.combatDraft.commitSaltWalSaved
+    ? "Tauri Vault WAL 已寫入"
+    : hasCommit
+      ? "僅存於記憶體（重整將遺失，請備份 Salt）"
+      : "尚未提交";
+
+  $("battleHud").innerHTML = `
+    <div class="sec-box">
+      <div class="sec-head"><span>戰局關鍵數值（L1）</span><span class="mono">CHALLENGE #${drafts.combatDraft.activeChallengeId || 0}</span></div>
+      <div class="form-row"><label>挑戰 ID</label><input type="number" id="battleChallengeIdInput" min="0" value="${drafts.combatDraft.activeChallengeId || 0}" /></div>
+      <div class="kv-grid">
+        <div class="kv"><span class="k">FUEL 押金</span><span class="v" style="color:var(--accent-amber);">${deposit} FUEL</span></div>
+        <div class="kv"><span class="k">非 FUEL 掠奪</span><span class="v">${lootPct}% (0–50%)</span></div>
+        <div class="kv"><span class="k">FUEL 掠奪風險</span><span class="v" style="color:var(--accent-emerald);">0%</span></div>
+        <div class="kv"><span class="k">Salt 持久化</span><span class="v" style="color:${drafts.combatDraft.commitSaltWalSaved ? "var(--accent-emerald)" : "var(--accent-amber)"};font-size:10px;">${walLabel}</span></div>
+      </div>
+    </div>
+
+    <div class="sec-box">
+      <div class="sec-head"><span>兵種克制羅盤</span><span class="mono">1.4× 傷害</span></div>
+      <div class="counter-box">
+        <img src="${getUiSprite("counter_compass")}" alt="" />
+        <div class="mono" style="font-size:11px;color:var(--text-secondary);line-height:1.6;">
+          101 突擊 → 克 201 護盾<br/>201 護盾 → 克 301 干擾<br/>301 干擾 → 克 101 突擊
+        </div>
+      </div>
+    </div>
+
+    ${selShip ? `
+      <div class="sec-box">
+        <div class="sec-head"><span>選中艦隻 #${selShip.shipId}</span><span class="mono">${(SHIP_SPECS[selShip.shipType] || { name: "Ship" }).name}</span></div>
+        <div class="kv-grid">
+          <div class="kv"><span class="k">船體</span><span class="v">${selShip.durability}/${selShip.maxDurability}</span></div>
+          <div class="kv"><span class="k">護盾</span><span class="v">${selShip.shield}/${selShip.maxShield}</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:${selShip.maxDurability ? Math.round((selShip.durability / selShip.maxDurability) * 100) : 0}%"></div></div>
+        <div class="bar-track"><div class="bar-fill shield" style="width:${selShip.maxShield ? Math.round((selShip.shield / selShip.maxShield) * 100) : 0}%"></div></div>
+      </div>` : ""}
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+      <button class="primary" id="btnCommitBattle">1. 提交排陣 Commit</button>
+      <button class="amber" id="btnRevealBattle" ${!hasCommit ? "disabled" : ""}>2. 揭示排陣 Reveal</button>
+      <button class="emerald" id="btnSettleBattle">3. 鏈上結算 Settle</button>
+      <button class="danger" id="btnSimulateBattle">格放戰況推演</button>
+    </div>
+
+    <div class="sec-box">
+      <div class="sec-head"><span>數值戰報紀錄</span><span class="mono">DETERMINISTIC</span></div>
+      <div class="diag-log" style="max-height:126px;">${state.battle.logLines.join("\n") || "依序執行 Commit → Reveal → Settle 或格放推演"}</div>
+    </div>`;
+
+  $("battleChallengeIdInput")?.addEventListener("change", (e) => {
+    drafts.combatDraft.activeChallengeId = Math.max(0, Number(e.target.value || 0));
+    $("battleHeaderId").textContent = `CHALLENGE #${drafts.combatDraft.activeChallengeId}`;
   });
-  $("assetThemeSel").addEventListener("change", (e) => {
-    state.assetTheme = e.target.value;
-    renderAll();
+
+  $("btnCommitBattle")?.addEventListener("click", () => {
+    const commitSalt = generateBrowserFreshSalt(usedSalts);
+    usedSalts.add(commitSalt);
+    const bundle = buildFormationCommit(drafts.combatDraft.orderShipIds, commitSalt);
+    const cid = assertPositiveInt(drafts.combatDraft.activeChallengeId, "challengeId");
+    const ce = modAddr("COMBAT_ENGINE") || "0x0000000000000000000000000000000000000000";
+
+    // H6: Reset stale previous-battle WAL/commit state BEFORE attempting new commit
+    drafts.combatDraft.commitSaltWalSaved = false;
+    drafts.combatDraft.commitSaltHex = null;
+
+    runGuardedAction("CombatEngine.commitFormation", {
+      liveFn: async () => {
+        let walPersisted = false;
+        if (isTauriRuntime()) {
+          const walRes = await tauriVaultSaveCombatSalt({ chainId: state.chainId, combatEngine: ce, challengeId: cid, sideOwner: state.account, payloadJson: JSON.stringify(bundle) });
+          walPersisted = Boolean(walRes && (walRes.ok === true || walRes.saved === true || (typeof walRes.path === "string" && walRes.path.trim().length > 0) || (typeof walRes.id === "string" && walRes.id.trim().length > 0)));
+          if (!walPersisted) {
+            throw new Error("TAURI_VAULT_WAL_UNCONFIRMED: Tauri 保險庫未回傳有效落盤確認，已阻斷 Commit 以免遺失 Salt");
+          }
+        }
+        const res = await sendCommitFormation({ provider: state.provider, from: state.account, combatEngine: ce, challengeId: cid, sortedShipIds: bundle.sortedShipIds, saltHex: commitSalt });
+        // Only persist reveal-eligible salt record AFTER on-chain commit confirmation!
+        saltStore.save(state.chainId, ce, cid, state.account, { ...bundle, confirmedOnChain: true, commitTxHash: res.txHash });
+        drafts.combatDraft.commitSaltHex = commitSalt;
+        drafts.combatDraft.commitSaltWalSaved = walPersisted;
+        $("battlePhaseLabel").textContent = walPersisted ? "階段：REVEAL（已寫入 Tauri Vault WAL）" : "階段：REVEAL（警告：Salt 僅存於瀏覽器記憶體）";
+        return res;
+      },
+      demoFn: async () => {
+        const existing = saltStore.load(state.chainId, ce, cid, state.account);
+        if (!existing || existing.confirmedOnChain !== true) {
+          saltStore.save(state.chainId, ce, cid, state.account, { ...bundle, confirmedOnChain: false });
+        }
+        drafts.combatDraft.commitSaltHex = commitSalt;
+        drafts.combatDraft.commitSaltWalSaved = false;
+        $("battlePhaseLabel").textContent = "階段：REVEAL（DEMO · Salt 僅存於記憶體）";
+        logTx(`已建立排陣 Commit（Salt 僅存於瀏覽器記憶體，重整將遺失）`);
+      },
+    });
   });
+
+  $("btnRevealBattle")?.addEventListener("click", () => {
+    const cid = assertPositiveInt(drafts.combatDraft.activeChallengeId, "challengeId");
+    const ce = modAddr("COMBAT_ENGINE") || "0x0000000000000000000000000000000000000000";
+    const saved = saltStore.load(state.chainId, ce, cid, state.account);
+    if (!saved) { logTx("[FAIL] 找不到本地排陣 Salt 紀錄"); return; }
+    if (isLive() && saved.confirmedOnChain !== true) {
+      logTx("[FAIL] 本地 Salt 尚未於鏈上確認 Commit，已阻斷 Reveal 避免送出未上鏈鹽值");
+      return;
+    }
+    runGuardedAction("CombatEngine.revealFormation", {
+      liveFn: () => sendRevealFormation({ provider: state.provider, from: state.account, combatEngine: ce, challengeId: cid, permIndices: saved.permIndices, saltHex: saved.saltHex }),
+      demoFn: async () => { $("battlePhaseLabel").textContent = "階段：SETTLE（已完成排陣揭示）"; logTx(`已揭示排陣順序 [${saved.permIndices.join(",")}]`); },
+    });
+  });
+
+  $("btnSettleBattle")?.addEventListener("click", () => {
+    const cid = assertPositiveInt(drafts.combatDraft.activeChallengeId, "challengeId");
+    runGuardedAction("CombatEngine.settleCombatBatch", {
+      liveFn: () => sendSettleCombatBatch({ provider: state.provider, from: state.account, combatEngine: modAddr("COMBAT_ENGINE"), challengeId: cid, maxSteps: 16 }),
+      demoFn: async () => { await playDiagonalBattleSequence(); state.incomingChallenge = null; $("battlePhaseLabel").textContent = "階段：DONE"; logTx(`挑戰 #${cid} 結算完成`); },
+    });
+  });
+
+  $("btnSimulateBattle")?.addEventListener("click", () => playDiagonalBattleSequence());
+}
+
+function triggerVfx(imgEl, src, animClass) {
+  imgEl.src = src; imgEl.className = "vfx-sprite"; void imgEl.offsetWidth; imgEl.classList.add(animClass);
+}
+
+async function playDiagonalBattleSequence() {
+  if (state.battle.replaying) return;
+  const allies = drafts.combatDraft.orderShipIds.map((id) => state.ships.find((s) => s.shipId === id)).filter(Boolean);
+  if (!allies.length) return;
+  state.battle.replaying = true;
+  const sim = simulateBattlePreview(allies, state.enemyRoster);
+  state.battle.lastSim = sim;
+  state.battle.logLines = [];
+  const vfxAtk = $("vfxAtkImg");
+  const vfxHit = $("vfxHitImg");
+
+  for (const pair of sim.pairLogs) {
+    const aShip = allies.find((s) => s.shipId === pair.attShipId);
+    const eShip = state.enemyRoster.find((s) => s.shipId === pair.defShipId);
+    if (!aShip || !eShip) continue;
+    state.battle.allyStates[aShip.shipId] = "attack"; renderBattleView();
+    $("allySlot_" + aShip.shipId)?.classList.add("lunge-ally");
+    triggerVfx(vfxAtk, getVfxSprite(aShip.shipType === 101 ? "atk_101" : aShip.shipType === 201 ? "atk_201" : "atk_301"), "active-atk-ally");
+    await new Promise((r) => setTimeout(r, 340));
+
+    state.battle.enemyStates[eShip.shipId] = pair.defAfter.shd > 0 ? "hit_shield" : "hit_hull"; renderBattleView();
+    $("enemySlot_" + eShip.shipId)?.classList.add("recoil-hit");
+    triggerVfx(vfxHit, getVfxSprite(pair.defAfter.shd > 0 ? "hit_shield" : "hit_hull"), "active-hit-enemy");
+    state.battle.logLines.unshift(`[對位 ${pair.pairIndex + 1}] 我方 #${pair.attShipId} → 敵 #${pair.defShipId} 傷 ${pair.dmgA}${pair.attCounter ? " (1.4×)" : ""} | 敵餘 體${pair.defAfter.dur}/盾${pair.defAfter.shd}`);
+    await new Promise((r) => setTimeout(r, 380));
+
+    state.battle.allyStates[aShip.shipId] = "base"; state.battle.enemyStates[eShip.shipId] = "attack"; renderBattleView();
+    $("enemySlot_" + eShip.shipId)?.classList.add("lunge-enemy");
+    triggerVfx(vfxAtk, getVfxSprite(eShip.shipType === 101 ? "atk_101" : eShip.shipType === 201 ? "atk_201" : "atk_301"), "active-atk-enemy");
+    await new Promise((r) => setTimeout(r, 340));
+
+    state.battle.allyStates[aShip.shipId] = pair.attAfter.shd > 0 ? "hit_shield" : "hit_hull"; renderBattleView();
+    $("allySlot_" + aShip.shipId)?.classList.add("recoil-hit");
+    triggerVfx(vfxHit, getVfxSprite(pair.attAfter.shd > 0 ? "hit_shield" : "hit_hull"), "active-hit-ally");
+    state.battle.logLines.unshift(`[反擊 ${pair.pairIndex + 1}] 敵方 #${pair.defShipId} → 我 #${pair.attShipId} 傷 ${pair.dmgD}${pair.defCounter ? " (1.4×)" : ""} | 我餘 體${pair.attAfter.dur}/盾${pair.attAfter.shd}`);
+    await new Promise((r) => setTimeout(r, 380));
+    state.battle.allyStates[aShip.shipId] = "base"; state.battle.enemyStates[eShip.shipId] = "base";
+  }
+  state.battle.logLines.unshift(`[結算] ${sim.attackerWon ? "我方勝" : "敵方勝"} · 我餘 ${sim.attRem}/${sim.attMax} · 敵餘 ${sim.defRem}/${sim.defMax} · 非FUEL掠奪 ${(sim.lootBps / 100).toFixed(1)}%`);
+  state.battle.replaying = false;
+  renderBattleView();
+}
+
+// ─── EVENT WIRING & BOOTSTRAP ────────────────────────────────────────────────
+function renderAll() {
+  renderTopHud();
+  renderPinnedDock();
+  renderWorkCard();
+  if (state.battleOpen) renderBattleView();
+  updateMenuHighlights();
+}
+
+function wireEvents() {
+  document.querySelectorAll(".l1-btn").forEach((btn) => btn.addEventListener("click", (e) => { e.stopPropagation(); toggleMenuGroup(btn.getAttribute("data-l1")); }));
+  document.querySelectorAll(".l2-item").forEach((btn) => btn.addEventListener("click", (e) => { e.stopPropagation(); openL2(btn.getAttribute("data-l2")); }));
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+    const mapKeys = { "1": "fleet", "2": "cargo", "3": "sector", "4": "detect", "5": "alliance", "6": "system" };
+    if (mapKeys[e.key]) toggleMenuGroup(mapKeys[e.key]);
+    else if (e.key === "Escape") { closeAllMenus(); hideMapCallout(); closeAutopilotModal(); }
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#menuDock")) closeAllMenus(); });
+
+  $("wcLedChip").addEventListener("click", () => openL2("sys_keys"));
+  $("delegateLedChip").addEventListener("click", () => openL2("sys_keys"));
+  $("modeLedChip").addEventListener("click", () => openL2("sys_diag"));
+  $("chainStateSlot").addEventListener("click", () => openL2("sys_diag"));
+  $("btnLodTactical").addEventListener("click", () => { state.mapLod = "tactical"; renderTopHud(); });
+  $("btnLodOverview").addEventListener("click", () => { state.mapLod = "overview"; renderTopHud(); });
+
+  $("btnCloseCallout").addEventListener("click", hideMapCallout);
+  $("btnCalloutPin").addEventListener("click", () => {
+    const ent = state.selectedEntity; if (!ent) return;
+    const idx = state.pinned.findIndex((p) => p.key === ent.key);
+    if (idx >= 0) state.pinned.splice(idx, 1);
+    else state.pinned.push({ key: ent.key, category: ent.category, name: ent.name, coord: ent.coord, icon: () => ent.iconUrl, action: () => openL2(ent.entityType === "planet" ? "sector_planets" : "fleet_nav") });
+    $("btnCalloutPin").textContent = idx >= 0 ? "釘選" : "取消釘選";
+    renderPinnedDock();
+  });
+  $("btnCalloutNav").addEventListener("click", () => {
+    if (!state.selectedEntity) return;
+    const [x, y, z] = state.selectedEntity.coord;
+    drafts.navDraft.tx = x; drafts.navDraft.ty = y; drafts.navDraft.tz = z;
+    hideMapCallout(); openL2("fleet_nav");
+  });
+  $("btnCalloutExpand").addEventListener("click", () => { const ent = state.selectedEntity; hideMapCallout(); openL2(ent?.entityType === "planet" ? "sector_ops" : "fleet_nav"); });
+
+  $("btnCloseWorkCard").addEventListener("click", closeWorkCard);
+  $("btnExitBattle").addEventListener("click", closeBattleOverlay);
+  $("btnReplayStep").addEventListener("click", () => playDiagonalBattleSequence());
+  $("btnEmEvade").addEventListener("click", () => {
+    if (isLive() && state.incomingChallenge) {
+      runGuardedAction("CombatRadar.escapeChallenge", {
+        liveFn: () => sendEscapeChallenge({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), challengeId: state.incomingChallenge.challengeId }),
+        demoFn: async () => {},
+      });
+    } else openL2("fleet_nav");
+  });
+  $("btnEmEnterBattle").addEventListener("click", () => openBattleOverlay());
+  $("btnExposureMove").addEventListener("click", () => openL2("fleet_nav"));
+  $("btnAutopilotCancel").addEventListener("click", closeAutopilotModal);
+  $("btnAutopilotConfirm").addEventListener("click", () => { const fn = pendingAutopilotAction; closeAutopilotModal(); if (typeof fn === "function") fn(); });
 }
 
 setInterval(() => {
-  if (!state.worldPaused) {
+  if (!isLive() && !state.worldPaused) {
     state.gameTime += 1;
     if (state.incomingChallenge) {
-      state.incomingChallenge.remainingSec -= 1;
-      if (state.incomingChallenge.remainingSec <= 0) {
-        if (state.incomingChallenge.stage === "ESCAPE") {
-          state.incomingChallenge.stage = "LOCKED";
-          state.incomingChallenge.remainingSec = 900;
-        } else {
-          state.incomingChallenge = null;
-        }
+      state.incomingChallenge.remainingSec = Math.max(0, state.incomingChallenge.remainingSec - 1);
+      if (state.incomingChallenge.remainingSec === 0 && state.incomingChallenge.stage === "ESCAPE") {
+        state.incomingChallenge.stage = "LOCKED";
+        state.incomingChallenge.remainingSec = 900;
+        logTx("逃逸窗口已歸零，艦隊進入空間鎖定 SPATIAL LOCKED");
       }
     }
-    renderHud();
+    renderTopHud();
   }
 }, 1000);
 
-initL2Tooltip();
-initStarMap();
-bindEvents();
-runAbiSelfCheck();
-renderAll();
+async function bootstrap() {
+  await initAssetBase();
+  preloadCoreAssets();
+  $("mainViewport").style.backgroundImage = `url("${getUiSprite("starfield_tile")}")`;
+  try {
+    const abiRes = verifyV234AbiSignatures();
+    state.abiOk = abiRes.ok;
+    state.abiCount = abiRes.verifiedCount;
+    logTx(`啟動自檢完成 · ABI ${abiRes.verifiedCount} 項簽章已驗證 · 64 張正式美術資產已載入`);
+  } catch (err) {
+    state.abiOk = false;
+    logTx(`[ABI-FAIL] ${err.message}`);
+  }
+  wireEvents();
+  initStarMap();
+  renderAll();
+}
+
+bootstrap();

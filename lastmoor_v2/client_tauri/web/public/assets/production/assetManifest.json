@@ -1,0 +1,327 @@
+{
+  "version": "v2.3-production-unified",
+  "standard": "100% Unified 45deg isometric matte dark-slate industrial hard-surface, 315deg top-left cold white light, planet-neutral (zero building spoilers), Legend-of-Mortal diagonal combat ready",
+  "total_assets": 64,
+  "files": {
+    "emblems/emblem_01_orbital.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "emblems/emblem_02_gyro.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "emblems/emblem_03_vector.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "emblems/emblem_04_horizon.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "items/item_ancient_equip.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "items/item_blueprint.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "items/item_hull_patch.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "items/item_repair_module.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "items/item_shield_cell.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "planets/planet_natural_01_barren.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "planets/planet_natural_02_ice.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "planets/planet_natural_03_volcanic.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "planets/planet_natural_04_dust.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "planets/planet_silentport.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "resources/res_0_fuel.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_10_tow_beacon.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_1_silicon_iron.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_2_resonance_crystal.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_3_hex_steel.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_t3_antimatter_cell.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_t3_quantum_core.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "resources/res_t3_void_alloy.png": {
+      "width": 128,
+      "height": 128,
+      "mode": "RGBA"
+    },
+    "ships/base/ship_0.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/base/ship_101.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/base/ship_201.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/base/ship_301.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_0_attack.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_0_hit_hull.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_0_hit_shield.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_0_low_hp.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_101_attack.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_101_hit_hull.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_101_hit_shield.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_101_low_hp.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_201_attack.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_201_hit_hull.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_201_hit_shield.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_201_low_hp.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_301_attack.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_301_hit_hull.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_301_hit_shield.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/combat/ship_301_low_hp.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/expansion/ship_401_carrier.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/expansion/ship_501_stealth_scout.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/expansion/ship_601_dreadnought.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ships/expansion/ship_701_salvager.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/fleet_derelict.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/hazard_asteroid_belt.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/hazard_black_hole.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/hazard_ion_storm.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/landmark_comm_relay.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/site_abandoned_station.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "sites/zone_scuttle.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "ui/bg_starfield_tile.png": {
+      "width": 512,
+      "height": 512,
+      "mode": "RGBA"
+    },
+    "ui/ui_counter_compass.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/aux/vfx_radar_ping.png": {
+      "width": 1024,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/aux/vfx_tail_focus.png": {
+      "width": 1024,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/aux/vfx_warp_jump.png": {
+      "width": 1024,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_atk_101_kinetic.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_atk_201_pulse.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_atk_301_emp.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_hit_hull_breach.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_hit_shield_hex.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    },
+    "vfx/combat/vfx_low_hp_fault.png": {
+      "width": 256,
+      "height": 256,
+      "mode": "RGBA"
+    }
+  }
+}

@@ -24,6 +24,7 @@ aes-gcm = "0.10"
 scrypt = "0.11"
 rand = "0.8"
 k256 = { version = "0.13", features = ["ecdsa", "keccak256"] }
+sha3 = "0.10"
 rusqlite = { version = "0.31", features = ["bundled"] }
 hex = "0.4"
 tokio = { version = "1", features = ["process", "time", "sync", "fs"] }
