@@ -14,6 +14,7 @@ import {
   generateBrowserFreshSalt,
   createJsonRpcProvider,
   fetchLiveWorldState,
+  hashCoordOnChain,
   sendInitiateMove,
   sendScanSector,
   sendChallengeScannedTarget,
@@ -51,8 +52,19 @@ import {
 import {
   isTauriRuntime,
   tauriVaultSaveCombatSalt,
-  tauriZkProveCircuit,
 } from "./src/tauri-bridge.mjs";
+import {
+  buildMoveAbsCircuitInputs,
+  proveCircuitWasm,
+} from "./src/zk-prover.mjs";
+import {
+  DEFAULT_BASE_SEPOLIA_RPC,
+  getSavedWcProjectId,
+  connectWalletConnect,
+  restoreWalletConnectSession,
+  disconnectWalletConnect,
+  getActiveWcProvider,
+} from "./src/walletconnect-adapter.mjs";
 import {
   SHIP_SPECS,
   computeDepositFuel,
@@ -219,6 +231,7 @@ const modAddr = (key) => state.manifest?.modules?.[key] || state.manifest?.[key.
 // ─── CHAIN STATE MAPPING (SEPARATES LIVE CONFIRM VS DEMO) ────────────────────
 function mapLockStateToShort(rawState) {
   switch (rawState) {
+    case "PROVING":
     case "PREFLIGHT": return "proof";
     case "AWAITING_SIGNATURE": return "sign";
     case "BROADCAST": return "chaining";
@@ -253,7 +266,7 @@ function logTx(msg) {
  * If tx succeeds and returns a confirmed receipt, refreshLiveChainState() runs OUTSIDE txLock.run
  * so a transient RPC read failure NEVER marks a confirmed tx as FAILED or lures user into double-sending!
  */
-async function runGuardedAction(actionName, { liveFn, demoFn }) {
+async function runGuardedAction(actionName, { proveFn = null, liveFn, demoFn }) {
   let txResult = null;
   try {
     txResult = await txLock.run({
@@ -264,12 +277,13 @@ async function runGuardedAction(actionName, { liveFn, demoFn }) {
       expectedChainId: state.chainId,
       manifestChainId: isLive() ? Number(state.manifest?.chainId) : null,
       poseidon2Verified: state.poseidon2LiveVerified,
-      execute: async () => {
+      proveFn: isLive() ? proveFn : null,
+      execute: async (proofResult) => {
         if (isLive()) {
           if (typeof liveFn !== "function") {
-            throw new Error(`REQUIRES_TAURI_BB_SIDECAR: ${actionName} 需透過本地 Tauri Barretenberg 產生 ZK 證明`);
+            throw new Error(`LIVE_ACTION_NOT_WIRED:${actionName}`);
           }
-          const receiptRes = await liveFn();
+          const receiptRes = await liveFn(proofResult);
           if (receiptRes?.txHash) {
             logTx(`[TX-CONFIRMED] ${actionName} · tx=${receiptRes.txHash.slice(0, 12)}… · block #${receiptRes.blockNumber ?? "?"}`);
             if (receiptRes.scanReadError) {
@@ -402,6 +416,7 @@ async function refreshLiveChainState() {
 
     if (live.fleetInfo) {
       state.freeDeparturesLeft = live.fleetInfo.freeDepartures;
+      state.moveNonce = live.fleetInfo.moveNonce ?? 0;
       state.coordHash = `${live.fleetInfo.coordHash.slice(0, 10)}…${live.fleetInfo.coordHash.slice(-6)}`;
       state.delegateAddr = live.fleetInfo.radarDelegate;
       state.radarDelegateActive = !/^0x0{40}$/i.test(live.fleetInfo.radarDelegate);
@@ -519,12 +534,17 @@ async function connectProvider(provider, label) {
           renderAll();
         });
       };
+      const onDisconnect = () => {
+        invalidateLiveSession("[WALLET-DISCONNECTED] 錢包連線已中斷，已自動退回離線模式並清除實鏈狀態。");
+      };
       provider.on("chainChanged", onChainChanged);
       provider.on("accountsChanged", onAccountsChanged);
+      provider.on("disconnect", onDisconnect);
       activeProviderCleanup = () => {
         if (typeof provider.removeListener === "function") {
           provider.removeListener("chainChanged", onChainChanged);
           provider.removeListener("accountsChanged", onAccountsChanged);
+          provider.removeListener("disconnect", onDisconnect);
         }
       };
     }
@@ -1264,34 +1284,48 @@ function renderFleetNav(body) {
     });
   });
 
-  // FIXED: Real liveFn wired to Tauri bb ZK sidecar + NavigationEngine.initiateMove
+  // WO-1 & WO-2: Pre-broadcast WASM ZK Worker proving (no Windows bb.exe sidecar, no false BROADCAST_UNKNOWN)
   $("btnExecuteMove")?.addEventListener("click", () => {
     const dest = assertValidCoord([drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz], "targetCoord");
     const absDelta = [Math.abs(dest[0] - state.coord[0]), Math.abs(dest[1] - state.coord[1]), Math.abs(dest[2] - state.coord[2])];
     runGuardedAction("NavigationEngine.initiateMove", {
-      liveFn: async () => {
+      proveFn: async () => {
         const nextSalt = generateBrowserFreshSalt(usedSalts);
-        const witnessPayload = new TextEncoder().encode(JSON.stringify({
-          oldCoord: state.coord,
-          oldSalt: state.salt,
-          newCoord: dest,
-          newSalt: nextSalt,
+        const hasher = modAddr("POSEIDON2_HASHER");
+        const [oldCoordHash, newCoordHash] = await Promise.all([
+          hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: state.coord, salt: state.salt }),
+          hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: dest, salt: nextSalt }),
+        ]);
+        const newSectorId = coordToSector(dest);
+        const inputs = buildMoveAbsCircuitInputs({
+          oldCoordHash,
+          newCoordHash,
+          newSectorId,
           absDelta,
-        }));
-        // Invokes Tauri Barretenberg sidecar; fails closed with REQUIRES_TAURI_DESKTOP_RUNTIME in plain browser
-        const proofBytes = await tauriZkProveCircuit("move_abs", witnessPayload);
+          fleetId: state.fleetId,
+          moveNonce: state.moveNonce ?? 0,
+          fromCoord: state.coord,
+          oldSalt: state.salt,
+          toCoord: dest,
+          newSalt: nextSalt,
+        });
+        logTx("[ZK-WASM] 正在 Web Worker 產生 move_abs UltraHonk (keccak) 證明…");
+        const proofOut = await proveCircuitWasm({ circuitName: "move_abs", inputs, timeoutMs: 120_000 });
+        return { proofHex: proofOut.proofHex, nextSalt };
+      },
+      liveFn: async (proofCtx) => {
         const res = await sendInitiateMove({
           provider: state.provider,
           from: state.account,
           navigationEngine: modAddr("NAVIGATION_ENGINE"),
           poseidon2Hasher: modAddr("POSEIDON2_HASHER"),
           fleetId: state.fleetId,
-          proof: proofBytes,
+          proof: proofCtx.proofHex,
           destCoord: dest,
-          nextSalt,
+          nextSalt: proofCtx.nextSalt,
           absDelta,
         });
-        rotateSaltAfterMove(dest, nextSalt);
+        rotateSaltAfterMove(dest, proofCtx.nextSalt);
         return res;
       },
       demoFn: async () => {
@@ -1934,7 +1968,8 @@ function renderSysDiag(body) {
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="primary" id="btnConnectRpc">連線 RPC</button>
         <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
-        <button id="btnConnectWC">WalletConnect 掃碼</button>
+        <button class="emerald" id="btnConnectWalletConnect">WalletConnect 掃碼</button>
+        <button id="btnDisconnectWalletConnect" ${getActiveWcProvider() ? "" : "disabled"}>中斷 WC</button>
         <button id="btnRefreshLive" ${!isLive() ? "disabled" : ""}>手動同步鏈上狀態</button>
       </div>
     </div>
@@ -1961,19 +1996,29 @@ function renderSysDiag(body) {
     state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
     connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
   });
-  $("btnConnectWC")?.addEventListener("click", async () => {
-    try {
-      let projectId = localStorage.getItem("wcProjectId") || "";
-      if (!projectId) { projectId = prompt("輸入 Reown (WalletConnect) Project ID"); if (!projectId) return; localStorage.setItem("wcProjectId", projectId.trim()); }
-      const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
-      const wc = await EthereumProvider.init({ projectId: projectId.trim(), chains: [84532], showQrModal: true, rpcMap: { 84532: state.rpcUrl } });
-      await wc.enable();
-      connectProvider(wc, "WalletConnect");
-    } catch (e) { logTx(`[WC-FAIL] ${e.message}`); renderWorkCard(); }
-  });
   $("btnConnectWallet")?.addEventListener("click", () => {
-    if (!window.ethereum) { logTx("偵測不到 window.ethereum 錢包外掛"); renderWorkCard(); return; }
+    if (!window.ethereum) { logTx("偵測不到 window.ethereum 錢包外掛，請改用 WalletConnect 掃碼"); renderWorkCard(); return; }
     connectProvider(window.ethereum, "EIP-1193 Wallet");
+  });
+  $("btnConnectWalletConnect")?.addEventListener("click", async () => {
+    try {
+      let pid = getSavedWcProjectId();
+      if (!pid) {
+        pid = (window.prompt("請輸入 Reown / WalletConnect Project ID：", "") || "").trim();
+      }
+      if (!pid) { logTx("[WC-CANCEL] 未輸入 Project ID"); return; }
+      const rpcUrl = ($("diagRpcUrl")?.value || "").trim() || DEFAULT_BASE_SEPOLIA_RPC;
+      logTx("[WC] 正在開啟 WalletConnect v2 QR 掃碼（optionalChains=[84532]）…");
+      const wc = await connectWalletConnect({ projectId: pid, rpcUrl });
+      await connectProvider(wc, "WalletConnect v2");
+    } catch (e) {
+      logTx(`[WC-FAIL] ${e.message}`);
+      renderAll();
+    }
+  });
+  $("btnDisconnectWalletConnect")?.addEventListener("click", async () => {
+    await disconnectWalletConnect();
+    invalidateLiveSession("[WC-DISCONNECT] 已手動中斷 WalletConnect 連線並清除 session");
   });
   $("btnReconcileTxLock")?.addEventListener("click", async () => {
     try {
@@ -2333,3 +2378,14 @@ async function bootstrap() {
 }
 
 bootstrap();
+
+// WO-3: Auto-restore existing WalletConnect v2 session on app restart (if Project ID & session persisted)
+if (typeof window !== "undefined") {
+  restoreWalletConnectSession({ rpcUrl: state.rpcUrl || DEFAULT_BASE_SEPOLIA_RPC })
+    .then((wc) => {
+      if (wc) return connectProvider(wc, "WalletConnect v2 (已自動復原)");
+    })
+    .catch((err) => {
+      logTx(`[WC-RESTORE-SKIP] ${err?.message || err}`);
+    });
+}

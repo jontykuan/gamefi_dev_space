@@ -753,6 +753,14 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
 }
 
 // ─── LIVE ON-CHAIN WRITES (ALL PARAMETER ORDERS VERIFIED) ────────────────────
+export async function hashCoordOnChain({ provider, poseidon2Hasher, coord, salt }) {
+  poseidon2Hasher = assertValidAddress(poseidon2Hasher, "poseidon2Hasher");
+  coord = assertValidCoord(coord, "coord");
+  salt = assertValidSalt(salt, "salt");
+  const raw = await ethCall(provider, poseidon2Hasher, encodeHashCoord(coord, salt));
+  return decodeWordBytes32(raw, 0);
+}
+
 export async function sendInitiateMove({ provider, from, navigationEngine, poseidon2Hasher, fleetId, proof, destCoord, nextSalt, absDelta, intent = null, sig = "0x", escrowWei = 0n }) {
   from = assertValidAddress(from, "from");
   navigationEngine = assertValidAddress(navigationEngine, "navigationEngine");
@@ -1163,6 +1171,7 @@ export class FailClosedTxLock {
 
   isLocked() {
     return (
+      this.state === "PROVING" ||
       this.state === "PREFLIGHT" ||
       this.state === "AWAITING_SIGNATURE" ||
       this.state === "BROADCAST" ||
@@ -1178,6 +1187,8 @@ export class FailClosedTxLock {
     expectedChainId,
     manifestChainId = null,
     poseidon2Verified = false,
+    proveFn = null,
+    proveTimeoutMs = 120_000,
     preflightTimeoutMs = PRE_BROADCAST_TIMEOUT_MS,
     executeTimeoutMs = 60_000,
     execute,
@@ -1193,10 +1204,39 @@ export class FailClosedTxLock {
       throw new Error(`POSEIDON2_GATE_BLOCKED:${action}: 鏈上 Poseidon2Hasher H1 校驗未通過，已硬性阻斷交易`);
     }
 
-    this.state = "PREFLIGHT";
     this.action = action;
     this.txHash = null;
     this.error = null;
+
+    // WO-1: Pre-broadcast ZK proving phase. Any error or timeout here transitions cleanly to FAILED
+    // (NEVER BROADCAST_UNKNOWN) because zero RPC transaction has been broadcast yet.
+    let proofResult = null;
+    if (provider && typeof proveFn === "function") {
+      this.state = "PROVING";
+      this._emit();
+      try {
+        proofResult = await withTimeout(
+          Promise.resolve().then(() => proveFn()),
+          proveTimeoutMs,
+          "PROVE_TIMEOUT"
+        );
+      } catch (proveErr) {
+        const msg = proveErr?.message || String(proveErr);
+        this.state = "FAILED";
+        this.error = msg;
+        this.history.unshift({
+          ts: Date.now(),
+          action,
+          status: "FAILED",
+          txHash: null,
+          detail: `PROVE_STAGE:${msg}`,
+        });
+        this._emit();
+        throw proveErr;
+      }
+    }
+
+    this.state = "PREFLIGHT";
     this._emit();
 
     try {
@@ -1226,7 +1266,7 @@ export class FailClosedTxLock {
       this.state = "AWAITING_SIGNATURE";
       this._emit();
 
-      const res = await withTimeout(Promise.resolve().then(() => execute()), executeTimeoutMs, "EXECUTE_TIMEOUT");
+      const res = await withTimeout(Promise.resolve().then(() => execute(proofResult)), executeTimeoutMs, "EXECUTE_TIMEOUT");
 
       // H3: Lock itself enforces txHash & receipt invariant (never trusts caller!)
       const hasValidHash = typeof res?.txHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(res.txHash);
