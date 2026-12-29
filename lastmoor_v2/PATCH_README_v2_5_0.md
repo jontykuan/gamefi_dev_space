@@ -32,7 +32,8 @@
 
 ## 二、給 MUSE 的變更檔案清單
 
-### 智能合約（10 個 `src` + 5 個 `test`）
+### 智能合約（10 個 `src` + 1 個 `script` + 5 個 `test`）
+- `contracts/script/DeployLastmoorV2.s.sol`：預設部署改為三個 Groth16 驗證器（`SpawnGroth16Verifier`、`MoveAbsGroth16Verifier`、`RadarEvadeGroth16Verifier`），新世界部署一步到位相容前端 256B Groth16 證明。
 - `contracts/src/interfaces/ILastmoorV2.sol`：新增 `isGM`、`isFleetBlockedByPortDispatch`、`gmGrantFuel`、`gmResetFleetCoord`、`gmForceFinalizePendingMove`、`gmForceRefundBattle`、`gmForceCancelSectorOrder`、`gmForceCancelDeepSpaceOrder`、`gmForceUnstakeShip`、`gmForceCompleteTow`、`gmForceRecallPortDispatch`、`dispatchShipToPort`、`settlePortDispatch`、`recallShipFromPort`、`pendingPortDispatchFuel` 等介面。
 - `contracts/src/WorldCore.sol`：新增 `gm` 狀態、`setGM(address)`、`isGM(address)`。
 - `contracts/src/FleetRegistry.sol`：`INITIAL_FREE_DEPARTURES = 10`；新增 `gmResetFleetCoord(fleetId, newCoordHash, newSectorId)`。

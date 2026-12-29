@@ -17,9 +17,9 @@ import {ItemConsumables} from "../src/ItemConsumables.sol";
 import {EquipmentAndStations} from "../src/EquipmentAndStations.sol";
 import {AssetMarketplace} from "../src/AssetMarketplace.sol";
 import {DrandQuicknetBeacon} from "../src/beacon/DrandQuicknetBeacon.sol";
-import {SpawnVerifier} from "../src/verifier/SpawnVerifier.sol";
-import {MoveAbsVerifier} from "../src/verifier/MoveAbsVerifier.sol";
-import {RadarEvadeVerifier} from "../src/verifier/RadarEvadeVerifier.sol";
+import {SpawnGroth16Verifier} from "../src/verifier/SpawnGroth16Verifier.sol";
+import {MoveAbsGroth16Verifier} from "../src/verifier/MoveAbsGroth16Verifier.sol";
+import {RadarEvadeGroth16Verifier} from "../src/verifier/RadarEvadeGroth16Verifier.sol";
 import {Poseidon2Hasher} from "../src/crypto/Poseidon2Hasher.sol";
 import {LastmoorKeys} from "../src/interfaces/ILastmoorV2.sol";
 
@@ -69,9 +69,9 @@ contract DeployLastmoorV2 is Script {
         d.equipmentAndStations = address(new EquipmentAndStations(d.worldCore));
         d.assetMarketplace = address(new AssetMarketplace(d.worldCore));
         d.randomnessBeacon = address(new DrandQuicknetBeacon(drandPubKey));
-        d.spawnVerifier = address(new SpawnVerifier());
-        d.moveAbsVerifier = address(new MoveAbsVerifier());
-        d.radarEvadeVerifier = address(new RadarEvadeVerifier());
+        d.spawnVerifier = address(new SpawnGroth16Verifier());
+        d.moveAbsVerifier = address(new MoveAbsGroth16Verifier());
+        d.radarEvadeVerifier = address(new RadarEvadeGroth16Verifier());
         d.poseidon2Hasher = address(new Poseidon2Hasher());
 
         world.pause();
