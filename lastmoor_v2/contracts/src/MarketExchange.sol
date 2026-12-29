@@ -192,6 +192,41 @@ contract MarketExchange is ERC1155Holder {
         emit SectorOrderFilled(orderId, msg.sender, appliedTaxBps);
     }
 
+    event GMOrderCancelled(uint256 indexed orderId, bool isDeepSpace, address indexed maker);
+
+    /// @notice GM rescue: unlocks a stuck sector market order and returns escrowed assets to maker.
+    function gmForceCancelSectorOrder(uint256 orderId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotOrderMaker();
+        SectorOrder storage o = sectorOrders[orderId];
+        if (!o.open) revert OrderNotOpen();
+        o.open = false;
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(address(this), o.maker, o.sellResourceId, o.sellAmount);
+        }
+        emit SectorOrderCancelled(orderId);
+        emit GMOrderCancelled(orderId, false, o.maker);
+    }
+
+    /// @notice GM rescue: unlocks a stuck deep-space P2P order, returns escrow, and restores fleet status.
+    function gmForceCancelDeepSpaceOrder(uint256 orderId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotOrderMaker();
+        DeepSpaceOrder storage o = deepSpaceOrders[orderId];
+        if (!o.open) revert OrderNotOpen();
+        o.open = false;
+        address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
+        if (vault != address(0)) {
+            IResourceVault(vault).transferResource(address(this), o.maker, o.sellResourceId, o.sellAmount);
+        }
+        IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        IFleetRegistry.Fleet memory makerFleet = fleets.getFleet(o.makerFleetId);
+        if (makerFleet.status == LastmoorKeys.STATUS_P2P_LOCKED) {
+            fleets.setFleetStatus(o.makerFleetId, o.previousStatus);
+        }
+        emit DeepSpaceOrderCancelled(orderId, o.makerFleetId);
+        emit GMOrderCancelled(orderId, true, o.maker);
+    }
+
     function cancelSectorOrder(uint256 orderId) external {
         SectorOrder storage o = sectorOrders[orderId];
         if (!o.open) revert OrderNotOpen();

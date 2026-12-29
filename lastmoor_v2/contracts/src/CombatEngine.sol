@@ -286,6 +286,21 @@ contract CombatEngine is ICombatEngine {
 
     // ─── Internal Combat Math & Batched Execution Helpers ───
 
+    event GMBattleRefunded(uint256 indexed challengeId, address indexed attacker, uint256 depositRefunded);
+
+    /// @notice GM rescue: aborts a stuck battle, refunds attacker depositFuel, unlocks loot snapshot and spatial lock.
+    error UnauthorizedGM();
+
+    function gmForceRefundBattle(uint256 challengeId) external {
+        if (!worldCore.isGM(msg.sender)) revert UnauthorizedGM();
+        Battle storage b = _battles[challengeId];
+        if (b.phase == PHASE_NONE || b.phase >= PHASE_DONE) revert InvalidPhase();
+        uint256 dep = b.depositFuel;
+        address att = b.attacker;
+        _abortBattle(challengeId, b, true);
+        emit GMBattleRefunded(challengeId, att, dep);
+    }
+
     function _abortBattle(uint256 cid, Battle storage b, bool clearRadar) internal {
         uint256 dep = b.depositFuel;
         b.depositFuel = 0;

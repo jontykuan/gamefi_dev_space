@@ -681,10 +681,6 @@ contract LastmoorV22CombatTest is Test {
         ships.applyShipCombatResult(newShip, 100, 0);
         assertTrue(ships.hasDisabledActiveShip(bob));
 
-        // Tow Beacon works when ship is disabled (even if legacy fleet.status == ACTIVE)
-        vm.prank(bob);
-        radar.activateTowBeacon(bobFleet, 0);
-
         // Emergency deep-space repair lifts durability to 21% (210/1000), clears disabled lock, shield stays 0
         vm.prank(bob);
         ships.emergencyRepairShip(newShip);
@@ -696,8 +692,17 @@ contract LastmoorV22CombatTest is Test {
         vm.startPrank(bob);
         planets.dock(bobFleet, pid, 2);
         ships.shipyardRepairShip(newShip, pid);
+        planets.undock(bobFleet);
         vm.stopPrank();
         assertEq(ships.getShip(newShip).durability, 1000);
         assertEq(ships.getShip(newShip).shield, 200);
+
+        // Re-damage newShip to 10% -> DISABLED, then verify instant single-step Tow Beacon return to Silentport
+        vm.prank(address(combat));
+        ships.applyShipCombatResult(newShip, 100, 0);
+        assertTrue(ships.hasDisabledActiveShip(bob));
+        vm.prank(bob);
+        radar.activateTowBeacon(bobFleet, 0);
+        assertEq(fleets.getFleet(bobFleet).sectorId, LastmoorKeys.MAIN_SECTOR_ID);
     }
 }

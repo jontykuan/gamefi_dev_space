@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LASTMOOR — Deep-Space Tactical Console v2.3</title>
+  <title>LASTMOOR — 深空戰術指揮台 v2.5</title>
   <link rel="stylesheet" href="./styles/tactical.css" />
 </head>
 <body>
@@ -24,7 +24,7 @@
       </div>
 
       <div class="hud-center">
-        <div class="fuel-meter" title="FUEL 餘額（個人貨艙物資請至 [2] 貨艙 → 庫存裝卸 檢視）">
+        <div class="fuel-meter" title="能源核心 FUEL 餘額（全部物資請至 [2] 貨艙 → 物資貨艙 檢視）">
           <img id="hudFuelIcon" alt="FUEL" />
           <span class="mono" style="font-size:10px;color:var(--text-muted);">FUEL</span>
           <span class="fuel-val num" id="hudFuelVal">12,480</span>
@@ -39,21 +39,21 @@
       </div>
 
       <div class="hud-right">
-        <div class="hud-chip mono" id="clockChip" title="鏈上統一遊戲時間 gameTime">
+        <div class="hud-chip mono" id="clockChip" title="星域標準時間（GT）">
           <span style="color:var(--text-muted);">GT</span>
           <span class="val num" id="hudGameTime">1,766,534,400</span>
         </div>
-        <div class="hud-chip clickable" id="wcLedChip" title="錢包連線狀態（點擊開啟金鑰委託）">
+        <div class="hud-chip clickable" id="wcLedChip" title="指揮官授權狀態（點擊開啟艦隊座標保險箱）">
           <span class="led-dot warn" id="wcLed"></span>
-          <span class="mono">WC</span>
+          <span class="mono">授權</span>
         </div>
-        <div class="hud-chip clickable" id="delegateLedChip" title="radarDelegate 自動應答委託狀態">
+        <div class="hud-chip clickable" id="delegateLedChip" title="自動迴避委託狀態（離線時由代理防禦）">
           <span class="led-dot on" id="delegateLed"></span>
           <span>委託</span>
         </div>
-        <div class="hud-chip clickable amber" id="modeLedChip" title="點擊開啟 [6] 系統 → 節點診斷 連線實鏈">
+        <div class="hud-chip clickable amber" id="modeLedChip" title="點擊開啟 [6] 系統 → 連線與系統 切換星域伺服器">
           <span class="led-dot warn" id="modeLed"></span>
-          <span class="mono" id="modeText">DEMO</span>
+          <span class="mono" id="modeText">演練</span>
         </div>
       </div>
     </header>
@@ -73,8 +73,8 @@
 
     <!-- ─── COORDINATE EXPOSURE ALERT STRIP (0px WHEN FRESH) ─── -->
     <div id="exposureStrip">
-      <span class="mono" id="exposureText">[座標已公開] 請執行下一次航行以自動輪替 Salt 恢復隱匿。</span>
-      <button class="danger" style="padding:2px 8px;font-size:11px;" id="btnExposureMove">前往航行託管</button>
+      <span class="mono" id="exposureText">[座標已暴露] 請執行下一次空間躍遷以重設隱匿信標、恢復潛行。</span>
+      <button class="danger" style="padding:2px 8px;font-size:11px;" id="btnExposureMove">前往空間躍遷</button>
     </div>
 
     <!-- ─── MAIN FULL-BLEED 2.5D STAR MAP VIEWPORT ─── -->
@@ -167,8 +167,8 @@
           <button class="l1-btn" data-l1="fleet"><span class="hk">1</span>艦隊</button>
           <div class="l2-menu">
             <button class="l2-item" data-l2="fleet_roster"><span>編組整備</span><span class="l2-hint">艦隻</span></button>
-            <button class="l2-item" data-l2="fleet_repair"><span>維修救援</span><span class="l2-hint">搶修</span></button>
-            <button class="l2-item" data-l2="fleet_nav"><span>航行託管</span><span class="l2-hint">座標</span></button>
+            <button class="l2-item" data-l2="fleet_repair"><span>維修與派遣</span><span class="l2-hint">派遣</span></button>
+            <button class="l2-item" data-l2="fleet_nav"><span>空間躍遷</span><span class="l2-hint">躍遷</span></button>
           </div>
         </div>
 
@@ -176,7 +176,7 @@
         <div class="menu-group" data-group="cargo">
           <button class="l1-btn" data-l1="cargo"><span class="hk">2</span>貨艙</button>
           <div class="l2-menu">
-            <button class="l2-item" data-l2="cargo_hold"><span>庫存裝卸</span><span class="l2-hint">物資</span></button>
+            <button class="l2-item" data-l2="cargo_hold"><span>物資貨艙</span><span class="l2-hint">物資</span></button>
             <button class="l2-item" data-l2="cargo_market"><span>交易市場</span><span class="l2-hint">三市</span></button>
           </div>
         </div>
@@ -186,7 +186,7 @@
           <button class="l1-btn" data-l1="sector"><span class="hk">3</span>星域</button>
           <div class="l2-menu">
             <button class="l2-item" data-l2="sector_planets"><span>已探據點</span><span class="l2-hint">星球</span></button>
-            <button class="l2-item" data-l2="sector_ops"><span>星球運作</span><span class="l2-hint">建採鑄</span></button>
+            <button class="l2-item" data-l2="sector_ops"><span>星球運作</span><span class="l2-hint">建採煉</span></button>
             <button class="l2-item" data-l2="sector_sovereign"><span>星主管理</span><span class="l2-hint">稅率</span></button>
           </div>
         </div>
@@ -214,15 +214,15 @@
           <button class="l1-btn" data-l1="system"><span class="hk">6</span>系統</button>
           <div class="l2-menu">
             <button class="l2-item" data-l2="sys_prefs"><span>介面偏好</span><span class="l2-hint">顯示</span></button>
-            <button class="l2-item" data-l2="sys_keys"><span>金鑰委託</span><span class="l2-hint">Salt</span></button>
-            <button class="l2-item" data-l2="sys_diag"><span>節點診斷</span><span class="l2-hint">RPC</span></button>
+            <button class="l2-item" data-l2="sys_keys"><span>座標保險箱</span><span class="l2-hint">保密</span></button>
+            <button class="l2-item" data-l2="sys_diag"><span>連線與系統</span><span class="l2-hint">系統</span></button>
           </div>
         </div>
       </nav>
 
       <!-- Ultra-Compact Single-Slot Chain State -->
-      <button id="chainStateSlot" title="點擊開啟 [6] 系統 → 節點診斷檢視交易紀錄">
-        <span>state:</span>
+      <button id="chainStateSlot" title="點擊檢視指令同步狀態">
+        <span>同步:</span>
         <span class="state-val" id="chainStateVal">idle</span>
       </button>
     </footer>
@@ -234,9 +234,9 @@
   <!-- Exact Autopilot Warning Modal -->
   <div id="autopilotModal" role="dialog" aria-modal="true">
     <div class="modal-box">
-      <div class="modal-head">AUTOPILOT EXPOSURE CHECK · 座標公開確認</div>
+      <div class="modal-head">自動領航安全檢查 · 座標暴露確認</div>
       <div class="modal-body">
-        <div class="modal-exact-copy" id="autopilotExactCopy">[輔助駕駛] 執行此行動後將會公開目前座標，直到下一次航行。</div>
+        <div class="modal-exact-copy" id="autopilotExactCopy">[輔助駕駛] 執行此行動後將會暴露目前座標，直到下一次空間躍遷。</div>
         <div style="font-size:12px;color:var(--text-secondary);" id="autopilotActionDetail"></div>
       </div>
       <div class="modal-foot">

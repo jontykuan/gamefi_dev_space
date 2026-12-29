@@ -127,7 +127,7 @@ contract LastmoorV2Phase1Test is Test {
         assertEq(f.owner, alice);
         assertEq(f.coordHash, H1);
         assertEq(f.sectorId, S1);
-        assertEq(f.freeDepartures, 3);
+        assertEq(f.freeDepartures, 10);
 
         vm.prank(alice);
         vm.expectRevert(FleetRegistry.AlreadyMintedPioneer.selector);
@@ -158,7 +158,7 @@ contract LastmoorV2Phase1Test is Test {
             aliceFleet, moveAbsProof, H2, S2, [uint32(10), uint32(5), uint32(3)], intent, sig
         );
 
-        assertEq(fleets.getFleet(aliceFleet).freeDepartures, 2);
+        assertEq(fleets.getFleet(aliceFleet).freeDepartures, 9);
 
         vm.warp(block.timestamp + 200);
         vm.txGasPrice(1 gwei);
@@ -338,9 +338,7 @@ contract LastmoorV2Phase1Test is Test {
 
         vm.prank(alice);
         radar.activateTowBeacon(aliceFleet, 0);
-        vm.warp(block.timestamp + 240);
-        vm.prank(alice);
-        radar.completeTow(aliceFleet);
+        // v2.5.0: activateTowBeacon completes tow immediately in one step
         IFleetRegistry.Fleet memory afterTow = fleets.getFleet(aliceFleet);
         assertEq(afterTow.sectorId, S1);
         assertEq(afterTow.coordHash, LastmoorKeys.SILENTPORT_SALT_ZERO_HASH, "must write real BN254 Poseidon2 salt=0 hash");

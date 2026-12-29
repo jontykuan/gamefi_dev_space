@@ -402,18 +402,28 @@ contract CombatRadar is ICombatRadar {
             if (!isPub || targetHash == bytes32(0)) revert TargetPlanetNotPublic();
         }
 
-        uint64 sectorDist = LastmoorKeys.sectorManhattan(f.sectorId, targetSector);
-        uint64 estCells = (sectorDist == 0 ? 1 : sectorDist) * 8;
-        uint64 arrival = _gt() + estCells * NORMAL_SECONDS_PER_UNIT;
-
+        uint64 arrival = _gt();
+        // K Ruling v2.4.3 #5: Tow beacon completes immediately on activation (no multi-step waiting)
         towSessions[fleetId] = TowSession({
             targetPlanetId: targetPublicPlanetId,
             targetCoordHash: targetHash,
             targetSectorId: targetSector,
             arrivalGameTime: arrival,
-            active: true
+            active: false
         });
+        _fleets().resetCoordAfterTow(fleetId, targetHash, targetSector);
         emit TowBeaconActivated(fleetId, targetPublicPlanetId, arrival);
+        emit TowCompleted(fleetId, targetHash, targetSector);
+    }
+
+    /// @notice GM rescue: forcefully completes any legacy/stuck tow session.
+    function gmForceCompleteTow(uint256 fleetId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotFleetOwner();
+        TowSession storage ts = towSessions[fleetId];
+        if (!ts.active) revert TowNotActive();
+        ts.active = false;
+        _fleets().resetCoordAfterTow(fleetId, ts.targetCoordHash, ts.targetSectorId);
+        emit TowCompleted(fleetId, ts.targetCoordHash, ts.targetSectorId);
     }
 
     function completeTow(uint256 fleetId) external whenNotPaused {

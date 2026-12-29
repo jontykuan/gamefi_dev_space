@@ -57,6 +57,17 @@ import {
   sendListAsset,
   sendCancelListing,
   sendWithdrawEth,
+  sendDispatchShipToPort,
+  sendSettlePortDispatch,
+  sendRecallShipFromPort,
+  sendGMGrantFuel,
+  sendGMResetFleetCoord,
+  sendGMForceFinalizePendingMove,
+  sendGMForceRefundBattle,
+  sendGMForceCancelOrder,
+  sendGMForceUnstakeShip,
+  sendGMForceCompleteTow,
+  sendGMForceRecallPortDispatch,
   ethCall,
   encodeOwnerFleetId,
   decodeWordUint,
@@ -133,20 +144,20 @@ usedSalts.add(initialSalt);
 
 const L2_META = {
   fleet_roster:     { group: "fleet",    cat: "艦隊", title: "編組整備" },
-  fleet_repair:     { group: "fleet",    cat: "艦隊", title: "維修救援" },
-  fleet_nav:        { group: "fleet",    cat: "艦隊", title: "航行託管" },
-  cargo_hold:       { group: "cargo",    cat: "貨艙", title: "庫存裝卸" },
-  cargo_market:     { group: "cargo",    cat: "貨艙", title: "交易市場", subtabs: [["sector", "星區市場"], ["p2p", "深空 P2P"], ["secondary", "二級資產"]] },
+  fleet_repair:     { group: "fleet",    cat: "艦隊", title: "整修派遣" },
+  fleet_nav:        { group: "fleet",    cat: "艦隊", title: "空間躍遷" },
+  cargo_hold:       { group: "cargo",    cat: "貨艙", title: "艦隊貨艙" },
+  cargo_market:     { group: "cargo",    cat: "貨艙", title: "交易市場", subtabs: [["sector", "星區市場"], ["p2p", "深空交易"], ["secondary", "艦裝市場"]] },
   sector_planets:   { group: "sector",   cat: "星域", title: "已探據點" },
-  sector_ops:       { group: "sector",   cat: "星域", title: "星球運作", subtabs: [["build", "設施建設"], ["mine", "採礦精煉"], ["shipyard", "船廠鑄修"]] },
+  sector_ops:       { group: "sector",   cat: "星域", title: "星球運作", subtabs: [["build", "設施建設"], ["mine", "採礦精煉"], ["shipyard", "船廠建造"]] },
   sector_sovereign: { group: "sector",   cat: "星域", title: "星主管理" },
-  detect_radar:     { group: "detect",   cat: "偵測", title: "雷達索敵" },
+  detect_radar:     { group: "detect",   cat: "偵測", title: "偵測交戰" },
   detect_battle:    { group: "detect",   cat: "偵測", title: "戰局戰報" },
   alliance_emblem:  { group: "alliance", cat: "聯盟", title: "組織紋章" },
   alliance_gov:     { group: "alliance", cat: "聯盟", title: "治理提案" },
   sys_prefs:        { group: "system",   cat: "系統", title: "介面偏好" },
-  sys_keys:         { group: "system",   cat: "系統", title: "金鑰委託" },
-  sys_diag:         { group: "system",   cat: "系統", title: "節點診斷" },
+  sys_keys:         { group: "system",   cat: "系統", title: "座標保險箱" },
+  sys_diag:         { group: "system",   cat: "系統", title: "系統與連線" },
 };
 
 const state = {
@@ -191,7 +202,11 @@ const state = {
   moveNonce: 0,
   pendingEthWei: 0n,
   dockedPlanetId: null,
-  freeDeparturesLeft: 3,
+  freeDeparturesLeft: 10,
+  isGM: false,
+  fleetBlockedByPortDispatch: false,
+  devMode: typeof location !== "undefined" && new URLSearchParams(location.search).get("dev") === "1",
+  detectWizardStep: 1,
   derelict: false,
   p2pLocked: false,
   movingEtaGt: null,
@@ -479,6 +494,8 @@ async function refreshLiveChainState() {
     state.hasPendingMove = live.hasPendingMove;
     state.pendingMove = live.pendingMove || null;
     state.portRepair = live.portRepair || null;
+    state.isGM = Boolean(live.isGM);
+    state.fleetBlockedByPortDispatch = Boolean(live.fleetBlockedByPortDispatch);
     state.chainHasDisabledShip = live.hasDisabledActiveShip;
     if (live.axisRates) state.axisRates = live.axisRates;
     // WO-B4: Strict overwrite — ZERO Demo resource/item/site/alliance leakage in LIVE_CHAIN!
@@ -612,7 +629,7 @@ async function refreshLiveChainState() {
       state.freeDeparturesLeft = 0;
       state.moveNonce = 0;
       state.rawCoordHash = null;
-      state.coordHash = "未鑄造（需先執行先驅艦出生）";
+      state.coordHash = "尚未啟航（請先部署先驅艦）";
       state.coordSynced = false;
       state.secretVerified = false;
       state.delegateAddr = "0x0000000000000000000000000000000000000000";
@@ -803,9 +820,9 @@ function computeMoveFuelQuote(from, to) {
   const leavingMainSector = fromSector === MAIN_SECTOR_ID && toSector !== MAIN_SECTOR_ID;
   const intraMainSector = fromSector === MAIN_SECTOR_ID && toSector === MAIN_SECTOR_ID;
   if (dist === 0) return { dist: 0, free: true, fuel: 0, leavingMainSector: false, intraMainSector };
-  // Contract rule (NavigationEngine._verifyAndChargeMove): free departure ONLY when leaving MAIN_SECTOR_ID & dist <= 64
-  if (state.freeDeparturesLeft > 0 && leavingMainSector && dist <= 64) {
-    return { dist, free: true, fuel: 0, leavingMainSector: true, intraMainSector: false };
+  // v2.5.0 rule: 10 free warps, <= 64 cells per trip, works BOTH inside and outside Silentport
+  if (state.freeDeparturesLeft > 0 && dist <= 64) {
+    return { dist, free: true, fuel: 0, leavingMainSector, intraMainSector };
   }
   const weighted = dx * state.axisRates.x + dy * state.axisRates.y + dz * state.axisRates.z;
   return { dist, free: false, fuel: Math.ceil(weighted * 5), leavingMainSector, intraMainSector };
@@ -818,10 +835,11 @@ function resolveFleetState() {
   if (state.pendingMove?.active || state.hasPendingMove || (state.movingEtaGt && state.movingEtaGt > state.gameTime)) {
     const arr = state.pendingMove?.arrivalGameTime || state.movingEtaGt || 0;
     const rem = arr > state.gameTime ? arr - state.gameTime : 0;
-    const txt = rem > 0 ? `航行中 ETA ${fmtEtaSec(rem)}` : (state.pendingMove?.moveCompleted ? "待探索結算" : "已抵達 · 可完成航行");
+    const txt = rem > 0 ? `空間躍遷中 · ${fmtEtaSec(rem)}` : (state.pendingMove?.moveCompleted ? "待探索結算" : "已抵達 · 可離開躍遷");
     return { text: txt, cls: "amber", led: "warn" };
   }
-  if (hasAnyDisabledShip()) return { text: "≤20% 癱瘓鎖定", cls: "crimson", led: "danger" };
+  if (state.fleetBlockedByPortDispatch) return { text: "主艦派遣中", cls: "amber", led: "warn" };
+  if (hasAnyDisabledShip()) return { text: "艦體受損鎖定", cls: "crimson", led: "danger" };
   if (state.dockedPlanetId !== null) {
     const p = state.planets.find((x) => x.id === state.dockedPlanetId);
     return { text: `停泊 · ${p ? p.name.split(" ")[0] : "#" + state.dockedPlanetId}`, cls: "emerald", led: "on" };
@@ -832,13 +850,13 @@ function markCoordExposed(reason) {
   state.coordExposed = true;
   state.exposureReason = reason;
 }
-function ensureVaultPassphrase(promptText = "請輸入艦隊密鑰金庫密碼（AES-256-GCM，至少 4 字元）：") {
+function ensureVaultPassphrase(promptText = "請輸入艦隊座標保險箱密碼（至少 4 字元，用於加密保護你的深空座標）：") {
   if (state.vaultPassphrase && state.vaultPassphrase.length >= 4) return state.vaultPassphrase;
   const entered = (typeof window !== "undefined" && typeof window.prompt === "function")
     ? (window.prompt(promptText, "") || "")
     : "";
   if (entered.length < 4) {
-    throw new Error("VAULT_PASSPHRASE_REQUIRED: 至少需輸入 4 字元密碼以加密儲存艦隊座標/Salt");
+    throw new Error("VAULT_PASSPHRASE_REQUIRED: 至少需輸入 4 字元保險箱密碼以保護艦隊座標");
   }
   state.vaultPassphrase = entered;
   return entered;
@@ -905,11 +923,11 @@ function renderTopHud() {
   if (isLive()) {
     modeChip.className = `hud-chip clickable ${state.poseidon2LiveVerified ? "emerald" : "crimson"}`;
     modeLed.className = `led-dot ${state.poseidon2LiveVerified ? "on" : "danger"}`;
-    modeText.textContent = state.poseidon2LiveVerified ? `LIVE #${state.chainId}` : `GATE-ERR #${state.chainId}`;
+    modeText.textContent = state.poseidon2LiveVerified ? (state.isGM ? "星網連線 · GM" : "星網連線") : "星網校驗異常";
   } else {
     modeChip.className = "hud-chip clickable amber";
     modeLed.className = "led-dot warn";
-    modeText.textContent = "DEMO";
+    modeText.textContent = "模擬演練";
   }
 
   const em = $("emergencyStrip");
@@ -935,7 +953,7 @@ function renderTopHud() {
   const exp = $("exposureStrip");
   if (state.coordExposed) {
     exp.classList.add("active");
-    $("exposureText").textContent = `[座標已公開 · ${state.exposureReason}] 執行下一次航行將自動輪替 Salt 並恢復隱匿。`;
+    $("exposureText").textContent = `[座標已公開 · ${state.exposureReason}] 執行下一次空間躍遷後將自動恢復隱匿。`;
   } else {
     exp.classList.remove("active");
   }
@@ -1087,17 +1105,72 @@ function initStarMap() {
     if (state.activeL2 === "fleet_nav") renderWorkCard();
   });
 
-  function draw() {
+  const warpStars = Array.from({ length: 72 }, (_, idx) => {
+    const tier = idx % 3; // 0=slow, 1=mid, 2=fast
+    const seed = (idx * 9301 + 49297) % 233280;
+    const seed2 = (idx * 4201 + 19391) % 233280;
+    return {
+      nx: seed / 233280,
+      ny: seed2 / 233280,
+      tier,
+      speed: tier === 0 ? 0.35 : tier === 1 ? 0.95 : 1.85,
+      size: tier === 0 ? 1.0 : tier === 1 ? 1.5 : 2.1,
+    };
+  });
+
+  function draw(ts) {
+    const now = typeof ts === "number" ? ts : performance.now();
     const w = canvas.width;
     const h = canvas.height;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     ctx.clearRect(0, 0, w, h);
 
+    // #14: Directional warp starfield with speed tiers (drifts opposite to warp heading during transit)
+    const inWarp = Boolean(state.pendingMove?.active);
+    const warpDest = (inWarp && state.pendingMoveDest) ? state.pendingMoveDest : [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
+    let dirX = 0;
+    let dirY = 0;
+    if (inWarp && !state.prefs.reducedMotion) {
+      const fP = project(state.coord);
+      const dP = project(warpDest);
+      const vx = dP.sx - fP.sx;
+      const vy = dP.sy - fP.sy;
+      const mag = Math.hypot(vx, vy) || 1;
+      dirX = -vx / mag;
+      dirY = -vy / mag;
+    }
+    const warpDist = inWarp ? Math.max(1, manhattan(state.coord, warpDest)) : 0;
+    const speedTierMult = warpDist >= 48 ? 2.4 : warpDist >= 20 ? 1.6 : 1.0;
+
+    ctx.save();
+    for (const st of warpStars) {
+      let sx = st.nx * w;
+      let sy = st.ny * h;
+      if (inWarp && !state.prefs.reducedMotion) {
+        const travel = (now * 0.14 * st.speed * speedTierMult * dpr);
+        sx = ((sx + dirX * travel) % w + w) % w;
+        sy = ((sy + dirY * travel) % h + h) % h;
+        const streakLen = (10 + st.speed * 14 * speedTierMult) * dpr;
+        ctx.strokeStyle = st.tier === 2 ? "rgba(56, 189, 248, 0.72)" : st.tier === 1 ? "rgba(186, 230, 253, 0.48)" : "rgba(148, 163, 184, 0.30)";
+        ctx.lineWidth = st.size * dpr * 0.75;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx - dirX * streakLen, sy - dirY * streakLen);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = st.tier === 2 ? "rgba(186, 230, 253, 0.45)" : "rgba(148, 163, 184, 0.28)";
+        ctx.fillRect(sx, sy, st.size * dpr, st.size * dpr);
+      }
+    }
+    ctx.restore();
+
     ctx.strokeStyle = "rgba(36, 52, 77, 0.36)";
     ctx.lineWidth = 1;
     const step = Math.max(36, Math.floor(Math.min(w, h) / 10));
-    for (let x = step; x < w; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
-    for (let y = step; y < h; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    const gridOffX = (inWarp && !state.prefs.reducedMotion) ? ((now * 0.04 * speedTierMult * dirX * dpr) % step) : 0;
+    const gridOffY = (inWarp && !state.prefs.reducedMotion) ? ((now * 0.04 * speedTierMult * dirY * dpr) % step) : 0;
+    for (let x = step + gridOffX; x < w + step; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = step + gridOffY; y < h + step; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
 
     const fleetPt = project(state.coord);
     const tgtCoord = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
@@ -1150,7 +1223,8 @@ function initStarMap() {
       ctx.beginPath(); ctx.arc(px, py, pulse * dpr, 0, Math.PI * 2); ctx.stroke();
       ctx.fillStyle = "#FBBF24";
       ctx.font = `600 ${11 * dpr}px "JetBrains Mono", monospace`;
-      ctx.fillText(rem > 0 ? `TRANSIT ETA ${fmtEtaSec(rem)}` : "ARRIVED · READY", px + 10 * dpr, py - 6 * dpr);
+      const tierLbl = speedTierMult >= 2.4 ? "超距躍遷" : speedTierMult >= 1.6 ? "高速躍遷" : "巡航躍遷";
+      ctx.fillText(rem > 0 ? `${tierLbl} · 剩餘 ${fmtEtaSec(rem)}` : "已抵達 · 可離開躍遷", px + 10 * dpr, py - 6 * dpr);
     }
     ctx.restore();
 
@@ -1201,17 +1275,38 @@ function initStarMap() {
       ctx.restore();
     }
 
+    // #12: Always render flagship marker with crisp vector chevron fallback if sprite is missing/unloaded
     ctx.save();
+    const accentColor = state.coordExposed ? "#F87171" : "#38BDF8";
     if (state.prefs.fleetRenderMode === "flagship" && state.ships.length > 0) {
       const flagship = state.ships.find((s) => s.shipId === state.flagshipId) || state.ships[0];
       const fImg = getCachedImage(getShipSprite(flagship.shipType, "base"));
       const fSz = 42 * dpr;
-      if (fImg) ctx.drawImage(fImg, fleetPt.sx - fSz / 2, fleetPt.sy - fSz / 2, fSz, fSz);
-      ctx.strokeStyle = state.coordExposed ? "#F87171" : "#38BDF8";
+      const spriteReady = Boolean(fImg && fImg.complete && fImg.naturalWidth > 0);
+      if (spriteReady) {
+        ctx.drawImage(fImg, fleetPt.sx - fSz / 2, fleetPt.sy - fSz / 2, fSz, fSz);
+      } else {
+        // High-contrast vector flagship chevron fallback so ship icon never vanishes
+        ctx.fillStyle = accentColor;
+        ctx.beginPath();
+        ctx.moveTo(fleetPt.sx, fleetPt.sy - 14 * dpr);
+        ctx.lineTo(fleetPt.sx + 11 * dpr, fleetPt.sy + 11 * dpr);
+        ctx.lineTo(fleetPt.sx, fleetPt.sy + 5 * dpr);
+        ctx.lineTo(fleetPt.sx - 11 * dpr, fleetPt.sy + 11 * dpr);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = "#E6EEF8";
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = accentColor;
       ctx.lineWidth = 1.4 * dpr;
       ctx.strokeRect(fleetPt.sx - fSz / 2 - 2 * dpr, fleetPt.sy - fSz / 2 - 2 * dpr, fSz + 4 * dpr, fSz + 4 * dpr);
+      ctx.fillStyle = "#E6EEF8";
+      ctx.font = `600 ${10 * dpr}px "Noto Sans TC", sans-serif`;
+      ctx.fillText(`我方艦隊 #${state.fleetId || 1}`, fleetPt.sx + fSz * 0.56, fleetPt.sy - 6 * dpr);
     } else {
-      ctx.fillStyle = state.coordExposed ? "#F87171" : "#38BDF8";
+      ctx.fillStyle = accentColor;
       ctx.beginPath(); ctx.arc(fleetPt.sx, fleetPt.sy, 6 * dpr, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = "#E6EEF8";
       ctx.lineWidth = 1.4 * dpr;
@@ -1362,22 +1457,22 @@ function renderFleetRoster(body) {
 
   const spawnPanel = state.fleetId === 0 ? `
     <div class="sec-box">
-      <div class="sec-head"><span>新玩家啟航：先驅艦出生（ZK spawn 證明）</span><span class="mono">FleetRegistry.mintPioneer</span></div>
-      <div class="notice-box emerald">此錢包尚未鑄造艦隊。請選擇主星區出生座標（X/Y/Z 皆須在 32768–32775），系統將在瀏覽器產生 spawn ZK 證明並鑄造先驅艦。</div>
+      <div class="sec-head"><span>新指揮官報到：部署先驅艦</span><span class="mono">寂靜港主星區</span></div>
+      <div class="notice-box emerald">尚未部署艦隊。請選擇寂靜港內的起始座標（X/Y/Z 皆在 32768–32775），系統將以加密隱匿方式為你建立先驅艦。</div>
       <div class="coord-inputs">
-        <div class="coord-field"><span>出生 X</span><input type="number" id="spawnX" min="32768" max="32775" value="32768" /></div>
-        <div class="coord-field"><span>出生 Y</span><input type="number" id="spawnY" min="32768" max="32775" value="32768" /></div>
-        <div class="coord-field"><span>出生 Z</span><input type="number" id="spawnZ" min="32768" max="32775" value="32768" /></div>
+        <div class="coord-field"><span>起始 X</span><input type="number" id="spawnX" min="32768" max="32775" value="32768" /></div>
+        <div class="coord-field"><span>起始 Y</span><input type="number" id="spawnY" min="32768" max="32775" value="32768" /></div>
+        <div class="coord-field"><span>起始 Z</span><input type="number" id="spawnZ" min="32768" max="32775" value="32768" /></div>
       </div>
-      <button class="primary" id="btnMintPioneer" style="width:100%;">鑄造先驅艦並啟航 (mintPioneer)</button>
+      <button class="primary" id="btnMintPioneer" style="width:100%;" title="在寂靜港主星區建立你的第一艘先驅艦並啟航">部署先驅艦並啟航</button>
     </div>` : "";
 
-  const inSilentport = coordToSector(state.coord) === MAIN_SECTOR_ID;
-  const newcomerGuide = isLive() && state.fleetId > 0 && inSilentport && Number(state.resources[0] || 0) === 0
-    ? `<div class="notice-box emerald" style="line-height:1.6;">
-        <strong>寂靜港新手啟航引導（目前 FUEL = 0）</strong><br/>
-        1. <b>免費離港探索</b>：至 [1] 艦隊 → 航行導航，輸入主星區外（任一軸 &lt;32768 或 &gt;32775）且曼哈頓距離 ≤64 格座標（剩餘 ${state.freeDeparturesLeft}/3 次免費）。<br/>
-        2. <b>領取起始 FUEL</b>：至 [1] 艦隊 → 維修救援，點擊「加入港口維修池」，每小時整點結算後即可領取 FUEL 補貼。
+  const newcomerGuide = state.fleetId > 0 && Number(state.resources[0] || 0) < 100
+    ? `<div class="notice-box emerald" style="line-height:1.65;">
+        <strong>新手啟航指南</strong><br/>
+        1. <b>先派遣挖 FUEL</b>：出發前可先至 <b>[1] 艦隊 → 整修派遣</b>，將艦隻派遣進寂靜港挖取 FUEL（每小時 120 FUEL，召回時自動結算入帳；注意主艦派遣中艦隊暫無法躍遷）。<br/>
+        2. <b>善用 10 次免費空間躍遷</b>：新艦隊享有 <b>${state.freeDeparturesLeft}/10 次免費躍遷</b>（單次 ≤64 格，寂靜港內外皆適用）。<br/>
+        3. <b>首次躍遷建議離開寂靜港</b>：至 <b>[1] 艦隊 → 空間躍遷</b>，輸入任一軸 &lt;32768 或 &gt;32775 的深空座標探索未知星球（發現機率 35%）。
       </div>`
     : "";
 
@@ -1491,74 +1586,78 @@ function renderFleetRepair(body) {
     const disabled = isDisabledShip(s.durability, s.maxDurability);
     const canDeepRepair = s.hasRepairModule || anyRepairModule;
     const canRepairNow = atShipyard || canDeepRepair || isLive();
+    const isDispatched = Boolean(s.portDispatched);
+    const isFlagship = s.shipId === state.flagshipId;
     return `
       <div class="item-row">
         <img class="thumb" src="${getShipSprite(s.shipType, disabled ? "low_hp" : "base")}" alt="" />
         <div class="item-info">
-          <div class="item-title">#${s.shipId} ${(SHIP_SPECS[s.shipType] || { name: "Ship" }).name}</div>
-          <div class="item-sub">船體 ${s.durability}/${s.maxDurability} · 護盾 ${s.shield}/${s.maxShield}</div>
+          <div class="item-title">#${s.shipId} ${(SHIP_SPECS[s.shipType] || { name: "艦船" }).name} ${isFlagship ? '<span class="mono" style="font-size:10px;color:var(--accent-cyan);">[主艦]</span>' : ""} ${isDispatched ? '<span class="mono" style="font-size:10px;color:var(--accent-emerald);">[寂靜港派遣中]</span>' : ""}</div>
+          <div class="item-sub">船體 ${s.durability}/${s.maxDurability} · 護盾 ${s.shield}/${s.maxShield}${isDispatched ? ` · 待結算 FUEL +${Math.floor(s.pendingPortFuel || 0)}` : ""}</div>
         </div>
-        <div style="display:flex;gap:4px;">
-          <button class="${disabled ? "danger" : "primary"}" data-repair-ship="${s.shipId}" ${(!damaged && !isLive()) || !canRepairNow ? "disabled" : ""}>
-            ${atShipyard ? "船廠修" : canDeepRepair || isLive() ? "搶修" : "不可修"}
+        <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="${disabled ? "danger" : "primary"}" data-repair-ship="${s.shipId}" title="修復此艦的船體損傷（停泊船廠或配備維修模組時可用）" ${(!damaged && !isLive()) || !canRepairNow ? "disabled" : ""}>
+            ${atShipyard ? "船廠修復" : canDeepRepair || isLive() ? "深空搶修" : "無法修復"}
           </button>
-          <button data-use-shield="${s.shipId}" ${(!isLive() && (s.shield >= s.maxShield || state.items.shield_cell <= 0)) ? "disabled" : ""}>補盾</button>
+          <button data-use-shield="${s.shipId}" title="消耗護盾充能電池立即回復護盾" ${(!isLive() && (s.shield >= s.maxShield || state.items.shield_cell <= 0)) ? "disabled" : ""}>補盾</button>
         </div>
       </div>`;
   }).join("") || '<div class="item-sub">尚無艦隻</div>';
 
+  const dispatchRows = state.ships.map((s) => {
+    const isFlagship = s.shipId === state.flagshipId;
+    const isDispatched = Boolean(s.portDispatched);
+    return `
+      <div class="item-row" style="padding:6px 8px;">
+        <div class="item-info">
+          <div class="item-title" style="font-size:12px;">#${s.shipId} ${(SHIP_SPECS[s.shipType] || { name: "艦船" }).name} ${isFlagship ? '<span style="color:var(--accent-amber);font-size:10px;">(主艦)</span>' : ""}</div>
+          <div class="item-sub">${isDispatched ? `派遣作業中 · 累積 FUEL：<b>+${Math.floor(s.pendingPortFuel || 0)}</b>（召回或結算自動入帳）` : "待命中 · 派遣進寂靜港每小時產出 120 FUEL"}</div>
+        </div>
+        <div style="display:flex;gap:4px;">
+          ${isDispatched
+            ? `<button class="emerald" data-settle-dispatch="${s.shipId}" title="不召回艦隻，直接結算目前已累積的 FUEL">結算 FUEL</button>
+               <button class="amber" data-recall-dispatch="${s.shipId}" title="將艦隻召回艦隊，並自動結算所有累積 FUEL">召回</button>`
+            : `<button class="primary" data-dispatch-ship="${s.shipId}" data-is-flagship="${isFlagship ? "1" : "0"}" title="${isFlagship ? "派遣主艦進寂靜港挖取 FUEL（期間艦隊無法進行空間躍遷）" : "派遣單艘副艦進寂靜港挖取 FUEL，不影響艦隊移動"}">派遣挖 FUEL</button>`}
+        </div>
+      </div>`;
+  }).join("") || '<div class="item-sub">尚無可派遣艦隻</div>';
+
+  const towCount = Number(state.resources[10] || 0);
+
   body.innerHTML = `
     <div class="notice-box ${atShipyard ? "emerald" : anyRepairModule ? "" : "warn"}">
       ${atShipyard
-        ? `已停泊於據點 #${state.dockedPlanetId}，將呼叫 ShipRegistry.shipyardRepairShip(shipId, planetId)。`
+        ? `已停泊於據點 #${state.dockedPlanetId}，可直接使用星球船廠完整修復艦體。`
         : anyRepairModule
-          ? "目前位於深空：已裝配維修模組，可執行 ShipRegistry.emergencyRepairShip(shipId)。"
-          : "深空維修限制：無維修模組或工程艦種時，請返航至含船廠星球或啟用拖曳信標。"}
+          ? "目前位於深空：艦隊已配備維修模組，可即時執行深空搶修。"
+          : "深空整修提醒：未配備維修模組時，請返航至具船廠的星球或啟動拖曳信標返港。"}
     </div>
     <div class="sec-box">
-      <div class="sec-head"><span>艦體損傷與搶修</span><span class="mono">ShipRegistry / Consumables</span></div>
+      <div class="sec-head"><span>寂靜港派遣（挖取 FUEL）</span><span class="mono">120 FUEL / 小時 · 自動結算</span></div>
+      ${state.fleetBlockedByPortDispatch ? `<div class="notice-box warn" style="margin-bottom:6px;">主艦目前正在寂靜港執行派遣作業，艦隊暫時無法進行空間躍遷。召回主艦後立即恢復機動。</div>` : ""}
+      <div class="item-list">${dispatchRows}</div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>緊急拖曳信標（單步立即返港）</span><span class="mono">持有 ×${towCount}</span></div>
+      <div class="notice-box" style="margin-bottom:6px;">拖曳信標為可交易消耗道具，預設回歸寂靜港（#0）。啟動後將立即把艦隊拖回安全港，無須等待多階段完成。</div>
+      <div class="form-row">
+        <label>回歸據點</label>
+        <input type="number" id="towTargetPlanetId" min="0" value="${drafts.shipyardDraft.towTargetPlanetId ?? 0}" />
+        <button class="amber" id="btnActivateTow" title="消耗 1 個拖曳信標，立即將艦隊拖回選定據點（預設寂靜港 #0）">啟動拖曳信標（立即拖回）</button>
+      </div>
+      ${atShipyard ? `<div style="display:flex;gap:6px;margin-top:4px;"><button id="btnCraftTowBeacon" title="在目前停泊的星球補充製作 1 個拖曳信標道具">於此據點補充拖曳信標</button></div>` : ""}
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>艦體損傷與護盾整修</span><span class="mono">${state.ships.length} 艘現役</span></div>
       <div class="item-list">${shipRows}</div>
-    </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>拖曳信標與港口維修池</span><span class="mono">CombatRadar / FuelEconomy</span></div>
-      <div class="form-row">
-        <label>目標星球ID</label>
-        <input type="number" id="towTargetPlanetId" min="0" value="${drafts.shipyardDraft.towTargetPlanetId}" />
-        <button class="amber" id="btnActivateTow">啟動拖曳</button>
-        <button class="emerald" id="btnCompleteTow">完成拖曳</button>
-      </div>
-      <div class="form-row">
-        <label>鑄造信標星球</label>
-        <input type="number" id="craftBeaconPlanetId" min="0" value="${state.dockedPlanetId ?? 0}" />
-        <button id="btnCraftTowBeacon">鑄造拖曳信標 (craftTowBeacon)</button>
-      </div>
-      <div class="notice-box" style="margin-bottom:6px;">
-        ${(() => {
-          const curEp = state.portRepair?.currentEpoch ?? Math.floor(state.gameTime / 3600);
-          const endsIn = state.portRepair?.epochEndsInSec ?? (3600 - (state.gameTime % 3600));
-          const joinedCur = Boolean(state.portRepair?.joinedCurrentEpoch);
-          const claimablePrev = Boolean(state.portRepair?.claimablePrevEpoch);
-          const prevEp = Math.max(0, curEp - 1);
-          return `寂靜港維修池｜本期 <b>#${curEp}</b>（剩餘 <b>${fmtEtaSec(endsIn)}</b> 結算）｜${joinedCur ? "已加入本期，請等整點後領取" : "本期尚未加入"}${claimablePrev ? `｜<span style="color:var(--accent-emerald);">上期 #${prevEp} 可立即領取！</span>` : ""}`;
-        })()}
-      </div>
-      <div class="form-row">
-        <label>領取期數</label>
-        <input type="number" id="claimRepairEpoch" min="0" value="${Math.max(0, (state.portRepair?.currentEpoch ?? Math.floor(state.gameTime / 3600)) - 1)}" />
-        <button id="btnClaimPortRepair">領取維修補貼 (claimPortRepair)</button>
-      </div>
-      <div style="display:flex;gap:6px;">
-        <button class="primary" id="btnJoinPortRepair" style="flex:1;" ${state.portRepair?.joinedCurrentEpoch ? "disabled" : ""}>${state.portRepair?.joinedCurrentEpoch ? "已加入本期維修池（待整點結算）" : "加入港口維修池 (joinPortRepair)"}</button>
-        ${!isLive() ? `<button id="btnSimDamage">模擬戰損</button>` : ""}
-      </div>
+      ${!isLive() && state.devMode ? `<div style="margin-top:6px;"><button id="btnSimDamage" title="[測試] 模擬艦體戰損至 18% 癱瘓狀態">[測試] 模擬戰損</button></div>` : ""}
     </div>`;
 
   body.querySelectorAll("[data-repair-ship]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sid = Number(btn.getAttribute("data-repair-ship"));
       if (atShipyard && state.dockedPlanetId !== null) {
-        runGuardedAction("ShipRegistry.shipyardRepairShip", {
-          // FIXED parameter order: (shipId, planetId)
+        runGuardedAction("船廠修復", {
           liveFn: () => sendShipyardRepairShip({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), shipId: sid, planetId: state.dockedPlanetId }),
           demoFn: async () => {
             const sh = state.ships.find((x) => x.shipId === sid);
@@ -1567,7 +1666,7 @@ function renderFleetRepair(body) {
           },
         });
       } else {
-        runGuardedAction("ShipRegistry.emergencyRepairShip", {
+        runGuardedAction("深空搶修", {
           liveFn: () => sendEmergencyRepairShip({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), shipId: sid }),
           demoFn: async () => {
             const sh = state.ships.find((x) => x.shipId === sid);
@@ -1582,87 +1681,108 @@ function renderFleetRepair(body) {
   body.querySelectorAll("[data-use-shield]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sid = Number(btn.getAttribute("data-use-shield"));
-      runGuardedAction("ItemConsumables.useShieldCell", {
+      runGuardedAction("補充護盾", {
         liveFn: () => sendUseConsumable({ provider: state.provider, from: state.account, itemConsumables: modAddr("ITEM_CONSUMABLES"), shipId: sid, kind: "shield_cell" }),
         demoFn: async () => {
           const sh = state.ships.find((x) => x.shipId === sid);
           if (sh && state.items.shield_cell > 0) { state.items.shield_cell -= 1; sh.shield = sh.maxShield; }
-          logTx(`已對艦隻 #${sid} 使用護盾電池`);
+          logTx(`已對艦隻 #${sid} 使用護盾充能電池`);
+        },
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-dispatch-ship]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.getAttribute("data-dispatch-ship"));
+      const isFlagship = btn.getAttribute("data-is-flagship") === "1";
+      runGuardedAction("寂靜港派遣", {
+        liveFn: () => sendDispatchShipToPort({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), shipId: sid, isFlagship }),
+        demoFn: async () => {
+          const sh = state.ships.find((x) => x.shipId === sid);
+          if (sh) { sh.portDispatched = true; sh.portDispatchFlagship = isFlagship; sh.pendingPortFuel = 60; }
+          if (isFlagship) state.fleetBlockedByPortDispatch = true;
+          logTx(`已將艦隻 #${sid}${isFlagship ? "（主艦）" : ""} 派遣至寂靜港挖取 FUEL`);
+        },
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-settle-dispatch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.getAttribute("data-settle-dispatch"));
+      runGuardedAction("結算派遣 FUEL", {
+        liveFn: () => sendSettlePortDispatch({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), shipId: sid }),
+        demoFn: async () => {
+          const sh = state.ships.find((x) => x.shipId === sid);
+          const earned = Math.floor(sh?.pendingPortFuel || 60);
+          state.resources[0] = Number(state.resources[0] || 0) + earned;
+          if (sh) sh.pendingPortFuel = 0;
+          logTx(`已自動結算艦隻 #${sid} 寂靜港派遣收益：+${earned} FUEL`);
+        },
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-recall-dispatch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = Number(btn.getAttribute("data-recall-dispatch"));
+      runGuardedAction("召回派遣艦隻", {
+        liveFn: () => sendRecallShipFromPort({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), shipId: sid }),
+        demoFn: async () => {
+          const sh = state.ships.find((x) => x.shipId === sid);
+          const earned = Math.floor(sh?.pendingPortFuel || 60);
+          state.resources[0] = Number(state.resources[0] || 0) + earned;
+          if (sh) { sh.portDispatched = false; sh.portDispatchFlagship = false; sh.pendingPortFuel = 0; }
+          state.fleetBlockedByPortDispatch = state.ships.some((x) => x.portDispatched && x.portDispatchFlagship);
+          logTx(`已召回艦隻 #${sid} 並自動結算 +${earned} FUEL`);
         },
       });
     });
   });
 
   $("btnActivateTow")?.addEventListener("click", () => {
-    const targetPid = Math.max(0, Number($("towTargetPlanetId").value || 0));
+    const targetPid = Math.max(0, Number($("towTargetPlanetId")?.value || 0));
     drafts.shipyardDraft.towTargetPlanetId = targetPid;
-    runGuardedAction("CombatRadar.activateTowBeacon", {
+    runGuardedAction("啟動拖曳信標", {
       liveFn: () => sendActivateTowBeacon({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, targetPlanetId: targetPid }),
       demoFn: async () => {
         if (state.resources[10] > 0) state.resources[10] -= 1;
         rotateSaltAfterMove([32768, 32768, 32768]);
-        logTx(`已啟動拖曳信標至星球 #${targetPid}`);
+        logTx(`拖曳信標已啟動，艦隊立即拖回據點 #${targetPid}`);
       },
-    });
-  });
-
-  $("btnJoinPortRepair")?.addEventListener("click", () => {
-    runGuardedAction("FuelEconomy.joinPortRepair", {
-      liveFn: () => sendJoinPortRepair({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), fleetId: state.fleetId }),
-      demoFn: async () => {
-        rotateSaltAfterMove([32768, 32768, 32768]);
-        state.ships.forEach((s) => { s.durability = s.maxDurability; s.shield = s.maxShield; });
-        logTx("已加入寂靜港公共維修池並完成修復");
-      },
-    });
-  });
-
-  $("btnCompleteTow")?.addEventListener("click", () => {
-    runGuardedAction("CombatRadar.completeTow", {
-      liveFn: () => sendCompleteTow({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId }),
-      demoFn: async () => { logTx(`艦隊 #${state.fleetId} 已完成拖曳返港 (completeTow)`); },
     });
   });
 
   $("btnCraftTowBeacon")?.addEventListener("click", () => {
-    const pid = Math.max(0, Number($("craftBeaconPlanetId")?.value || 0));
-    runGuardedAction("FuelEconomy.craftTowBeacon", {
+    const pid = state.dockedPlanetId ?? 0;
+    runGuardedAction("補充拖曳信標", {
       liveFn: () => sendCraftTowBeacon({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), planetId: pid }),
-      demoFn: async () => { state.resources[10] = (state.resources[10] || 0) + 1; logTx(`已於星球 #${pid} 鑄造拖曳信標`); },
-    });
-  });
-
-  $("btnClaimPortRepair")?.addEventListener("click", () => {
-    const epoch = Math.max(0, Number($("claimRepairEpoch")?.value || 0));
-    runGuardedAction("FuelEconomy.claimPortRepair", {
-      liveFn: () => sendClaimPortRepair({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), epoch }),
-      demoFn: async () => { logTx(`已領取港口維修池第 #${epoch} 期補貼`); },
+      demoFn: async () => { state.resources[10] = (state.resources[10] || 0) + 1; logTx(`已於據點 #${pid} 補充 1 個拖曳信標`); },
     });
   });
 
   $("btnSimDamage")?.addEventListener("click", () => {
     const s = state.ships[1] || state.ships[0];
-    if (s) { s.durability = Math.floor(s.maxDurability * 0.18); s.shield = 0; logTx(`模擬戰損：#${s.shipId} 船體降至 18%（≤20% 癱瘓）`); }
+    if (s) { s.durability = Math.floor(s.maxDurability * 0.18); s.shield = 0; logTx(`[測試] 模擬戰損：#${s.shipId} 船體降至 18%`); }
     renderAll();
   });
 }
 
 function computeNavBlockReason(quote) {
-  if (isLive() && !state.poseidon2LiveVerified) return "Poseidon2 Noir H1 鏈上校驗失敗，已硬性阻斷航行";
-  if (isLive() && !state.secretVerified) return "本地密鑰未驗證（請先至 [6] 系統 → 金鑰委託 解鎖或匯入密鑰）";
-  if (state.pendingMove?.active) return "艦隊目前已有待決航行進行中，請先等待抵達並完成結算";
-  if (state.p2pLocked) return "P2P 深空掛單鎖定中，無法航行";
-  if (state.incomingChallenge?.stage === "LOCKED") return "交戰空間鎖定中，無法航行";
-  if (hasAnyDisabledShip()) return "艦隊含 ≤20% 癱瘓船隻，已阻斷航行（請先至 [1] 艦隊 → 維修救援 處理）";
-  if (quote.dist === 0) return "目標座標與當前位置相同";
+  if (isLive() && !state.poseidon2LiveVerified) return "星網座標校驗未通過，已暫時鎖定空間躍遷";
+  if (isLive() && !state.secretVerified) return "座標保險箱尚未解鎖（請先至 [6] 系統 → 座標保險箱 解鎖或匯入備份）";
+  if (state.fleetBlockedByPortDispatch) return "主艦目前派遣於寂靜港挖取 FUEL，請先至 [1] 艦隊 → 整修派遣 召回主艦後再進行躍遷";
+  if (state.pendingMove?.active) return "艦隊正在空間躍遷途中，請等待抵達後點擊「離開空間躍遷」";
+  if (state.p2pLocked) return "深空交易託管鎖定中，無法進行空間躍遷";
+  if (state.incomingChallenge?.stage === "LOCKED") return "交戰空間鎖定中，無法進行空間躍遷";
+  if (hasAnyDisabledShip()) return "艦隊含受損癱瘓艦隻（≤20%），請先至 [1] 艦隊 → 整修派遣 修復";
+  if (quote.dist === 0) return "目標座標與目前位置相同";
   if (!quote.free && Number(state.resources[0] || 0) < quote.fuel) {
-    if (quote.intraMainSector && state.freeDeparturesLeft > 0) {
-      return "免費啟航僅限離開寂靜港主星區（座標需 <32768 或 >32775 且 ≤64 格）；主星區內移動需消耗 FUEL（目前不足）。";
+    if (quote.dist > 64 && state.freeDeparturesLeft > 0) {
+      return `免費空間躍遷單次上限為 64 格（目前 ${quote.dist} 格超過上限），本次需消耗 ${quote.fuel} FUEL。`;
     }
-    if (quote.leavingMainSector && quote.dist > 64 && state.freeDeparturesLeft > 0) {
-      return `免費啟航上限為 64 格（目前 ${quote.dist} 格超過上限），需消耗 ${quote.fuel} FUEL。`;
-    }
-    return `FUEL 不足（需 ${quote.fuel}，目前 ${Number(state.resources[0] || 0)}）。可先至 [1] 艦隊 → 維修救援 參加寂靜港維修池領取 FUEL。`;
+    return `FUEL 不足（需 ${quote.fuel}，目前 ${Number(state.resources[0] || 0)}）。可先至 [1] 艦隊 → 整修派遣 派遣艦隻進寂靜港挖取 FUEL。`;
   }
   return null;
 }
@@ -1680,37 +1800,45 @@ function renderFleetNav(body) {
 
   const transitBanner = pm
     ? `<div class="notice-box amber" id="navTransitBanner">
-        <strong>待決航行追蹤（鏈上 pendingMoves）</strong><br/>
-        目標座標：${state.pendingMoveDest ? `(${state.pendingMoveDest.join(",")})` : "加密待解鎖"} · 狀態：${pm.moveCompleted ? "已抵達，待探索結算" : (etaRem > 0 ? `航行中 · 剩餘 ETA <b>${fmtEtaSec(etaRem)}</b>` : "<b style='color:var(--accent-emerald);'>已抵達！請點擊「完成航行」</b>")}<br/>
-        selfFinalize 寬限期：${graceRem > 0 ? `剩餘 ${fmtEtaSec(graceRem)}（抵達後 1 小時解鎖）` : "<b style='color:var(--accent-emerald);'>已解鎖，可執行 selfFinalize</b>"}
+        <strong>空間躍遷追蹤</strong><br/>
+        目標座標：${state.pendingMoveDest ? `(${state.pendingMoveDest.join(",")})` : "加密保護中"} · 狀態：${pm.moveCompleted ? "已抵達，待探索結算" : (etaRem > 0 ? `空間躍遷中 · 剩餘 <b>${fmtEtaSec(etaRem)}</b>` : "<b style='color:var(--accent-emerald);'>已抵達！請點擊「離開空間躍遷」</b>")}<br/>
+        自行結算寬限：${graceRem > 0 ? `剩餘 ${fmtEtaSec(graceRem)}（抵達後 1 小時解鎖）` : "<b style='color:var(--accent-emerald);'>已解鎖，可點擊「自行結算探索」</b>"}
+      </div>`
+    : "";
+
+  const inMainNow = coordToSector(state.coord) === MAIN_SECTOR_ID;
+  const firstWarpTip = inMainNow && state.freeDeparturesLeft === 10
+    ? `<div class="notice-box emerald" style="margin-bottom:8px;">
+        <strong>新手躍遷建議：</strong>首次躍遷建議直接離開寂靜港主星區（任一軸 &lt;32768 或 &gt;32775，單次 ≤64 格免費）探索深空星球；若尚未備妥 FUEL，也可先至「整修派遣」派艦進港挖取。
       </div>`
     : "";
 
   body.innerHTML = `
     ${transitBanner}
+    ${firstWarpTip}
     <div class="sec-box">
-      <div class="sec-head"><span>純座標式航行計算（前端輔助）</span><span class="mono" id="navDzBadge">ΔZ ${dz >= 0 ? "+" : ""}${dz}</span></div>
+      <div class="sec-head"><span>空間躍遷導航</span><span class="mono" id="navDzBadge">ΔZ ${dz >= 0 ? "+" : ""}${dz}</span></div>
       <div class="coord-inputs">
         <div class="coord-field"><span>目標 X</span><input type="number" id="navTx" min="0" max="65535" value="${tgt[0]}" /></div>
         <div class="coord-field"><span>目標 Y</span><input type="number" id="navTy" min="0" max="65535" value="${tgt[1]}" /></div>
         <div class="coord-field"><span>目標 Z</span><input type="number" id="navTz" min="0" max="65535" value="${tgt[2]}" /></div>
       </div>
       <div class="kv-grid" id="navQuoteGrid">
-        <div class="kv"><span class="k">當前座標</span><span class="v">(${state.coord.join(",")})</span></div>
-        <div class="kv"><span class="k">曼哈頓距離</span><span class="v" id="navDistVal">${quote.dist} 格（約 ${fmtEtaSec(quote.dist * 10)}）</span></div>
-        <div class="kv"><span class="k">免費啟航額度</span><span class="v">${state.freeDeparturesLeft}/3 (限離主星區 ≤64格)</span></div>
-        <div class="kv"><span class="k">預估 FUEL</span><span class="v" id="navFuelVal" style="color:var(--accent-amber);">${quote.free ? "0 (免費離港)" : quote.fuel.toLocaleString("en-US")}</span></div>
+        <div class="kv"><span class="k">目前座標</span><span class="v">(${state.coord.join(",")})</span></div>
+        <div class="kv"><span class="k">躍遷距離</span><span class="v" id="navDistVal">${quote.dist} 格（約 ${fmtEtaSec(quote.dist * 10)}）</span></div>
+        <div class="kv"><span class="k">免費躍遷額度</span><span class="v">${state.freeDeparturesLeft}/10（單次 ≤64 格，內外皆適用）</span></div>
+        <div class="kv"><span class="k">預估 FUEL</span><span class="v" id="navFuelVal" style="color:var(--accent-amber);">${quote.free ? "0（免費躍遷）" : quote.fuel.toLocaleString("en-US")}</span></div>
       </div>
-      <div id="navNoticeBox" class="notice-box ${blockedReason ? "danger" : ""}">${blockedReason || `抵達並結算後將自動把新座標/Salt 晉升為主密鑰並鎖定 Z 軸可視切片 (${tgt[2]} ±2)。`}</div>
+      <div id="navNoticeBox" class="notice-box ${blockedReason ? "danger" : ""}">${blockedReason || `抵達並離開空間躍遷後，系統將自動把新座標安全寫入保險箱並更新可視切片 (${tgt[2]} ±2)。`}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="primary" id="btnExecuteMove" style="flex:1;" ${blockedReason ? "disabled" : ""}>發起座標航行 (initiateMove)</button>
-        <button id="btnCompleteMove" ${canComplete ? "" : "disabled"} title="${pm && etaRem > 0 ? `尚需等待 ${fmtEtaSec(etaRem)}` : "抵達後完成航行"}">${pm && !pm.moveCompleted && etaRem > 0 ? `完成航行 (${fmtEtaSec(etaRem)})` : "完成航行"}</button>
-        <button id="btnSelfFinalize" ${canSelfFinalize ? "" : "disabled"} title="抵達後滿 1 小時寬限期可自行結算探索">${pm && graceRem > 0 ? `結算探索 (${fmtEtaSec(graceRem)})` : "結算探索 (selfFinalize)"}</button>
-        <button id="btnCancelEscrow" title="世界暫停豁免通道（退還逾期託管）">撤銷逾期託管</button>
+        <button class="primary" id="btnExecuteMove" style="flex:1;" title="啟動空間躍遷引擎前往目標座標（需先解鎖座標保險箱）" ${blockedReason ? "disabled" : ""}>進入空間躍遷</button>
+        <button id="btnCompleteMove" ${canComplete ? "" : "disabled"} title="${pm && etaRem > 0 ? `躍遷途中，尚需等待 ${fmtEtaSec(etaRem)}` : "抵達目標座標後離開空間躍遷並確認位置"}">${pm && !pm.moveCompleted && etaRem > 0 ? `離開空間躍遷 (${fmtEtaSec(etaRem)})` : "離開空間躍遷"}</button>
+        <button id="btnSelfFinalize" ${canSelfFinalize ? "" : "disabled"} title="抵達後滿 1 小時若尚未結算探索結果，可自行完成探索判定">${pm && graceRem > 0 ? `自行結算探索 (${fmtEtaSec(graceRem)})` : "自行結算探索"}</button>
+        <button id="btnCancelEscrow" title="若星域暫停導致躍遷逾期，可撤銷並退還預扣燃料">撤銷逾期躍遷</button>
       </div>
     </div>
     <div class="sec-box">
-      <div class="sec-head"><span>快速座標填入</span><span class="mono">已探星球</span></div>
+      <div class="sec-head"><span>快速座標填入</span><span class="mono">已探據點</span></div>
       <div class="item-list">
         ${state.planets.map(
           (p) => `
@@ -1720,7 +1848,7 @@ function renderFleetNav(body) {
                 <div class="item-title" style="font-size:11px;">${p.name}</div>
                 <div class="item-sub">(${p.coord.join(",")}) · 距 ${manhattan(state.coord, p.coord)} 格</div>
               </div>
-              <button data-fill-coord="${p.coord.join(",")}">填入</button>
+              <button data-fill-coord="${p.coord.join(",")}" title="將此據點座標填入躍遷目標">填入</button>
             </div>`
         ).join("")}
       </div>
@@ -1733,11 +1861,11 @@ function renderFleetNav(body) {
     const blk = computeNavBlockReason(q);
     if ($("navDzBadge")) $("navDzBadge").textContent = `ΔZ ${nextDz >= 0 ? "+" : ""}${nextDz}`;
     if ($("navDistVal")) $("navDistVal").textContent = `${q.dist} 格（約 ${fmtEtaSec(q.dist * 10)}）`;
-    if ($("navFuelVal")) $("navFuelVal").textContent = q.free ? "0 (免費離港)" : q.fuel.toLocaleString("en-US");
+    if ($("navFuelVal")) $("navFuelVal").textContent = q.free ? "0（免費躍遷）" : q.fuel.toLocaleString("en-US");
     const nb = $("navNoticeBox");
     if (nb) {
       nb.className = `notice-box ${blk ? "danger" : ""}`;
-      nb.textContent = blk || `抵達並結算後將自動把新座標/Salt 晉升為主密鑰並鎖定 Z 軸可視切片 (${nextTgt[2]} ±2)。`;
+      nb.textContent = blk || `抵達並離開空間躍遷後，系統將自動把新座標安全寫入保險箱並更新可視切片 (${nextTgt[2]} ±2)。`;
     }
     if ($("btnExecuteMove")) $("btnExecuteMove").disabled = Boolean(blk);
   };
@@ -1760,20 +1888,19 @@ function renderFleetNav(body) {
     });
   });
 
-  // WO-1: Mandatory vault passphrase gate BEFORE proving/broadcast + Dual-Slot Pending Secret persistence
   $("btnExecuteMove")?.addEventListener("click", () => {
     const dest = assertValidCoord([drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz], "targetCoord");
     const absDelta = [Math.abs(dest[0] - state.coord[0]), Math.abs(dest[1] - state.coord[1]), Math.abs(dest[2] - state.coord[2])];
     if (isLive()) {
       try {
-        ensureVaultPassphrase("發起航行前必須先輸入金庫密碼（AES-256-GCM，至少 4 字元），未輸入將阻斷航行以防目標座標密鑰遺失：");
+        ensureVaultPassphrase("進入空間躍遷前請先解鎖艦隊座標保險箱（至少 4 字元），確保抵達後座標不會遺失：");
       } catch (e) {
-        logTx(`[VAULT-BLOCK] ${e.message}`);
+        logTx(`[保險箱阻斷] ${e.message}`);
         renderAll();
         return;
       }
     }
-    runGuardedAction("NavigationEngine.initiateMove", {
+    runGuardedAction("進入空間躍遷", {
       proveFn: async () => {
         const nextSalt = generateBrowserFreshSalt(usedSalts);
         const hasher = modAddr("POSEIDON2_HASHER");
@@ -1794,7 +1921,7 @@ function renderFleetNav(body) {
           toCoord: dest,
           newSalt: nextSalt,
         });
-        logTx("[ZK-WASM] 正在 Web Worker 產生 move_abs Groth16 (256B) 證明…");
+        logTx("[躍遷計算] 正在加密計算空間躍遷航線…");
         const proofOut = await proveCircuitWasm({ circuitName: "move_abs", inputs, timeoutMs: 120_000 });
         return { proofHex: proofOut.proofHex, nextSalt };
       },
@@ -1810,7 +1937,6 @@ function renderFleetNav(body) {
           nextSalt: proofCtx.nextSalt,
           absDelta,
         });
-        // WO-1: Save destination into encrypted PENDING slot (DO NOT overwrite active secret until completeMove/selfFinalize!)
         await savePendingFleetSecretEncrypted({
           chainId: state.chainId,
           account: state.account,
@@ -1822,7 +1948,7 @@ function renderFleetNav(body) {
         });
         usedSalts.add(proofCtx.nextSalt);
         state.pendingMoveDest = [...dest];
-        logTx(`[VAULT-PENDING] 已將目標座標 (${dest.join(",")}) 與新 Salt 加密存入待決槽位；原座標主密鑰保留至結算完成。`);
+        logTx(`[保險箱] 已將目標座標 (${dest.join(",")}) 存入待決槽位；原座標保留至離開躍遷完成。`);
         return res;
       },
       demoFn: async () => {
@@ -1833,29 +1959,29 @@ function renderFleetNav(body) {
           state.incomingChallenge = null;
           logTx("已於逃逸窗口內完成機動脫離，挑戰取消");
         }
-        logTx(`已航行至 (${dest.join(",")})，Z切片已重新鎖定並完成 Salt 輪替`);
+        logTx(`已躍遷至 (${dest.join(",")})，星圖切片已更新`);
       },
     });
   });
 
   $("btnCompleteMove")?.addEventListener("click", () => {
-    runGuardedAction("NavigationEngine.completeMove", {
+    runGuardedAction("離開空間躍遷", {
       liveFn: () => sendCompleteMove({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
-      demoFn: async () => { state.hasPendingMove = false; logTx("已完成待決航行結算 (completeMove)"); },
+      demoFn: async () => { state.hasPendingMove = false; logTx("已離開空間躍遷並確認抵達位置"); },
     });
   });
 
   $("btnSelfFinalize")?.addEventListener("click", () => {
-    runGuardedAction("NavigationEngine.selfFinalize", {
+    runGuardedAction("自行結算探索", {
       liveFn: () => sendSelfFinalize({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
-      demoFn: async () => { state.movingEtaGt = null; state.hasPendingMove = false; logTx("已完成探索結算 (selfFinalize，非暫停豁免)"); },
+      demoFn: async () => { state.movingEtaGt = null; state.hasPendingMove = false; logTx("已完成探索結算"); },
     });
   });
 
   $("btnCancelEscrow")?.addEventListener("click", () => {
-    runGuardedAction("NavigationEngine.cancelStaleEscrow", {
+    runGuardedAction("撤銷逾期躍遷", {
       liveFn: () => sendCancelStaleEscrow({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: state.fleetId }),
-      demoFn: async () => { state.hasPendingMove = false; logTx("已撤銷逾期航行託管（Pause-Exempt 豁免通道）"); },
+      demoFn: async () => { state.hasPendingMove = false; logTx("已撤銷逾期躍遷並退還預扣燃料"); },
     });
   });
 }
@@ -1863,10 +1989,10 @@ function renderFleetNav(body) {
 function renderCargoHold(body) {
   const baseRes = [
     [0, "FUEL 推進燃料", state.resources[0]],
-    [1, "矽鐵 Silicon-Iron", state.resources[1]],
-    [2, "振晶 Resonance Crystal", state.resources[2]],
-    [3, "海克斯鋼 Hex Steel", state.resources[3]],
-    [10, "拖曳信標 Tow Beacon", state.resources[10]],
+    [1, "矽鐵", state.resources[1]],
+    [2, "振晶", state.resources[2]],
+    [3, "海克斯鋼", state.resources[3]],
+    [10, "拖曳信標", state.resources[10]],
     ["t3_antimatter", "T3 反物質電池", state.t3Resources.t3_antimatter],
     ["t3_quantum", "T3 量子核心", state.t3Resources.t3_quantum],
     ["t3_void", "T3 虛空合金", state.t3Resources.t3_void],
@@ -1876,14 +2002,33 @@ function renderCargoHold(body) {
     ["shield_cell", "護盾充能電池", state.items.shield_cell],
     ["hull_patch", "緊急船體修補片", state.items.hull_patch],
     ["ancient_equip", "遠古模組裝備", state.items.ancient_equip],
-    ["blueprint", "艦體鑄造藍圖", state.items.blueprint],
+    ["blueprint", "艦體建造藍圖", state.items.blueprint],
   ];
-  const totalCargo = state.resources[1] + state.resources[2] + state.resources[3];
+  const totalCargo = Number(state.resources[1] || 0) + Number(state.resources[2] || 0) + Number(state.resources[3] || 0);
   const maxCargo = Math.max(1, state.ships.reduce((a, s) => a + Number(SHIP_SPECS[s.shipType]?.cargo || 400), 0));
 
-  body.innerHTML = `
+  const devManualTransfer = state.devMode ? `
     <div class="sec-box">
-      <div class="sec-head"><span>貨艙容量使用率</span><span class="mono">${totalCargo.toLocaleString()} / ${maxCargo.toLocaleString()}</span></div>
+      <div class="sec-head"><span>[工程] 手動貨艙調撥</span><span class="mono">DEV ONLY</span></div>
+      <div class="form-row">
+        <label>資源</label>
+        <select id="cargoResId">
+          <option value="1">矽鐵 (ID 1)</option>
+          <option value="2">振晶 (ID 2)</option>
+          <option value="3">海克斯鋼 (ID 3)</option>
+        </select>
+        <input type="number" id="cargoAmt" value="100" min="1" style="max-width:90px;" />
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="primary" id="btnCargoLoad" style="flex:1;" title="[工程] 手動裝入隨艦貨艙">裝入貨艙</button>
+        <button id="btnCargoUnload" style="flex:1;" title="[工程] 手動卸回安全庫存">卸回安全庫存</button>
+      </div>
+    </div>` : "";
+
+  body.innerHTML = `
+    <div class="notice-box emerald">艦隊物資已與指揮官總庫存整合顯示，交易、修復與建築消耗將由系統自動調度，無需手動搬運。</div>
+    <div class="sec-box">
+      <div class="sec-head"><span>物資總覽與貨艙容量</span><span class="mono">${totalCargo.toLocaleString()} / ${maxCargo.toLocaleString()}</span></div>
       <div class="bar-track" style="height:7px;"><div class="bar-fill" style="width:${Math.min(100, Math.round((totalCargo / maxCargo) * 100))}%"></div></div>
       <div class="res-grid">
         ${baseRes.map(
@@ -1898,46 +2043,33 @@ function renderCargoHold(body) {
         ).join("")}
       </div>
     </div>
+    ${devManualTransfer}
     <div class="sec-box">
-      <div class="sec-head"><span>錢包 ↔ 艦隊貨艙裝卸</span><span class="mono">ResourceVault</span></div>
-      <div class="form-row">
-        <label>資源</label>
-        <select id="cargoResId">
-          <option value="1">矽鐵 (ID 1)</option>
-          <option value="2">振晶 (ID 2)</option>
-          <option value="3">海克斯鋼 (ID 3)</option>
-        </select>
-        <input type="number" id="cargoAmt" value="100" min="1" style="max-width:90px;" />
-      </div>
-      <div style="display:flex;gap:6px;">
-        <button class="primary" id="btnCargoLoad" style="flex:1;">裝入貨艙 (loadCargo)</button>
-        <button id="btnCargoUnload" style="flex:1;">卸回錢包 (unloadCargo)</button>
-      </div>
-    </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>消耗品、裝備與藍圖</span><span class="mono">ITEM VAULT</span></div>
+      <div class="sec-head"><span>消耗品、裝備與藍圖</span><span class="mono">裝備庫</span></div>
       <div class="item-list">
         ${itemEntries.map(
           ([k, label, val]) => `
             <div class="item-row" style="padding:5px 8px;">
               <img class="thumb" style="width:28px;height:28px;" src="${getItemSprite(k)}" alt="" />
               <div class="item-info"><div class="item-title" style="font-size:12px;">${label}</div></div>
-              <span class="mono" style="font-weight:700;">×${val}</span>
+              <span class="mono" style="font-weight:700;">×${Number(val || 0)}</span>
             </div>`
         ).join("")}
       </div>
     </div>`;
 
-  const doCargo = (direction) => {
-    const resId = Number($("cargoResId").value);
-    const amount = assertPositiveInt($("cargoAmt").value, "cargoAmount");
-    runGuardedAction(direction === "load" ? "ResourceVault.loadCargoFromWallet" : "ResourceVault.unloadCargoToWallet", {
-      liveFn: () => sendCargoTransfer({ provider: state.provider, from: state.account, resourceVault: modAddr("RESOURCE_VAULT"), fleetId: state.fleetId, resId, amountUnits: amount, direction }),
-      demoFn: async () => { logTx(`已${direction === "load" ? "裝入" : "卸出"} 資源 #${resId} ×${amount}`); },
-    });
-  };
-  $("btnCargoLoad")?.addEventListener("click", () => doCargo("load"));
-  $("btnCargoUnload")?.addEventListener("click", () => doCargo("unload"));
+  if (state.devMode) {
+    const doCargo = (direction) => {
+      const resId = Number($("cargoResId").value);
+      const amount = assertPositiveInt($("cargoAmt").value, "cargoAmount");
+      runGuardedAction(direction === "load" ? "裝入貨艙" : "卸回安全庫存", {
+        liveFn: () => sendCargoTransfer({ provider: state.provider, from: state.account, resourceVault: modAddr("RESOURCE_VAULT"), fleetId: state.fleetId, resId, amountUnits: amount, direction }),
+        demoFn: async () => { logTx(`已${direction === "load" ? "裝入" : "卸出"} 資源 #${resId} ×${amount}`); },
+      });
+    };
+    $("btnCargoLoad")?.addEventListener("click", () => doCargo("load"));
+    $("btnCargoUnload")?.addEventListener("click", () => doCargo("unload"));
+  }
 }
 
 function renderCargoMarket(body) {
@@ -2241,33 +2373,44 @@ function renderSectorPlanets(body) {
 }
 
 function renderSectorOps(body) {
-  const sub = state.subtab.sector_ops || "build";
-  const docked = state.planets.find((p) => p.id === state.dockedPlanetId) || (state.dockedPlanetId !== null ? { id: state.dockedPlanetId, name: `星球 #${state.dockedPlanetId}`, hasShipyard: true, shipyardLv: 1 } : null);
+  const sub = state.subtab.sector_ops || "mine";
+  const docked = state.planets.find((p) => p.id === state.dockedPlanetId) || (state.dockedPlanetId !== null ? { id: state.dockedPlanetId, name: `星球 #${state.dockedPlanetId}`, hasShipyard: true, shipyardLv: 1, owner: "" } : null);
+  const hasRefiningModule = state.ships.some((s) => Boolean(s.hasRefiningModule || s.shipType === 701));
+  const isOwner = Boolean(docked && (
+    docked.id === state.sovereignPlanetId ||
+    (docked.owner && state.account && docked.owner.toLowerCase().includes(state.account.slice(0, 6).toLowerCase()))
+  ));
 
   if (!docked) {
-    body.innerHTML = `<div class="notice-box warn">目前艦隊位於深空。請先停泊至星球，即可執行設施建設、採礦精煉或船廠鑄修。</div>`;
+    body.innerHTML = `
+      <div class="notice-box warn">目前艦隊位於深空，尚未停泊於星球。</div>
+      <div class="notice-box">${hasRefiningModule ? "本艦隊已裝配艦載精煉模組，可於深空待命或停泊星球強化效率。" : "精煉條件：本艦隊未裝配艦載精煉模組，僅可於停泊星球時使用星球精煉廠進行精煉。"}</div>`;
     return;
   }
 
   if (sub === "build") {
+    if (!isOwner && !state.devMode) {
+      body.innerHTML = `<div class="notice-box">此據點（${docked.name}）非你所屬，僅星主可進行設施建設與升級。一般訪客仍可切換至「採礦精煉」或「船廠建造」作業。</div>`;
+      return;
+    }
     body.innerHTML = `
-      <div class="notice-box">設施建設前置條件：所有星球設施興建與升級均需預先繳納 FUEL 能源啟動費。</div>
+      <div class="notice-box">星主專屬設施建設：興建與升級星球設施需預先投入 FUEL 啟動能源。</div>
       <div class="sec-box">
-        <div class="sec-head"><span>${docked.name} · 設施建設</span><span class="mono">FUEL 前置</span></div>
+        <div class="sec-head"><span>${docked.name} · 設施建設</span><span class="mono">星主專屬</span></div>
         <div class="form-row">
           <label>建築線路</label>
           <select id="buildingLineSel">
-            <option value="0" ${state.buildingLine === 0 ? "selected" : ""}>0 · 採礦場</option>
-            <option value="1" ${state.buildingLine === 1 ? "selected" : ""}>1 · 精煉廠</option>
-            <option value="2" ${state.buildingLine === 2 ? "selected" : ""}>2 · 軌道船廠</option>
+            <option value="0" ${state.buildingLine === 0 ? "selected" : ""}>採礦場</option>
+            <option value="1" ${state.buildingLine === 1 ? "selected" : ""}>精煉廠</option>
+            <option value="2" ${state.buildingLine === 2 ? "selected" : ""}>軌道船廠</option>
           </select>
         </div>
-        <button class="primary" id="btnUpgradeShipyard">升級選定設施 (upgradeBuilding)</button>
+        <button class="primary" id="btnUpgradeShipyard" title="消耗 FUEL 與建材升級此星球的選定設施">升級選定設施</button>
       </div>`;
     $("buildingLineSel")?.addEventListener("change", (e) => { state.buildingLine = Number(e.target.value); });
     $("btnUpgradeShipyard")?.addEventListener("click", () => {
       const line = Number($("buildingLineSel").value);
-      runGuardedAction("PlanetManager.upgradeBuilding", {
+      runGuardedAction("升級星球設施", {
         liveFn: () => sendUpgradeBuilding({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), planetId: docked.id, buildingType: line }),
         demoFn: async () => {
           state.resources[0] = Math.max(0, state.resources[0] - 600);
@@ -2279,53 +2422,53 @@ function renderSectorOps(body) {
     });
   } else if (sub === "mine") {
     body.innerHTML = `
+      <div class="notice-box ${hasRefiningModule ? "emerald" : ""}">${hasRefiningModule ? "已裝配艦載精煉模組，可隨時精煉。" : "精煉條件：未裝配精煉模組的艦隊僅可於停泊星球時使用星球精煉廠（目前已停泊，可精煉）。"}</div>
       <div class="sec-box">
-        <div class="sec-head"><span>${docked.name} · 採礦與精煉作業</span><span class="mono">PlanetManager</span></div>
+        <div class="sec-head"><span>${docked.name} · 採礦與精煉作業</span><span class="mono">一般玩家可用</span></div>
         <div class="kv-grid">
-          <div class="kv"><span class="k">執行艦隊</span><span class="v">Fleet #${state.fleetId}</span></div>
-          <div class="kv"><span class="k">停泊星球</span><span class="v">#${docked.id}</span></div>
+          <div class="kv"><span class="k">執行艦隊</span><span class="v">艦隊 #${state.fleetId}</span></div>
+          <div class="kv"><span class="k">停泊據點</span><span class="v">#${docked.id}</span></div>
         </div>
         <div style="display:flex;gap:6px;margin-bottom:8px;">
-          <button class="primary" id="btnStartMining" style="flex:1;">開始採礦 (startMining)</button>
-          <button class="emerald" id="btnHarvestMine" style="flex:1;">結算採礦 (settleMining)</button>
+          <button class="primary" id="btnStartMining" style="flex:1;" title="派遣艦隊於此星球開採矽鐵與振晶原礦">開始採礦</button>
+          <button class="emerald" id="btnHarvestMine" style="flex:1;" title="收取目前累積的採礦原礦產出">收取採礦產出</button>
         </div>
         <div class="form-row">
           <label>精煉配方</label>
           <select id="refineRecipeId">
-            <option value="0">Recipe #0 · 基礎精煉</option>
-            <option value="1">Recipe #1 · 海克斯鋼冶煉</option>
-            <option value="2">Recipe #2 · FUEL 合成</option>
+            <option value="0">基礎精煉</option>
+            <option value="1">海克斯鋼冶煉</option>
+            <option value="2">FUEL 燃料合成</option>
           </select>
-          <button class="amber" id="btnStartRefining">開始精煉 (startRefining)</button>
+          <button class="amber" id="btnStartRefining" title="將原礦送入星球精煉廠合成高階材料或 FUEL">開始精煉</button>
         </div>
       </div>`;
     $("btnStartMining")?.addEventListener("click", () => {
-      runGuardedAction("PlanetManager.startMining", {
+      runGuardedAction("開始採礦", {
         liveFn: () => sendStartMining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId, planetId: docked.id }),
-        demoFn: async () => { logTx(`Fleet #${state.fleetId} 已於星球 #${docked.id} 開始採礦`); },
+        demoFn: async () => { logTx(`艦隊 #${state.fleetId} 已於星球 #${docked.id} 開始採礦`); },
       });
     });
     $("btnStartRefining")?.addEventListener("click", () => {
       const recipeId = Number($("refineRecipeId")?.value || 0);
-      runGuardedAction("PlanetManager.startRefining", {
+      runGuardedAction("開始精煉", {
         liveFn: () => sendStartRefining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId, planetId: docked.id, recipeId }),
-        demoFn: async () => { logTx(`Fleet #${state.fleetId} 已於星球 #${docked.id} 啟動精煉配方 #${recipeId}`); },
+        demoFn: async () => { logTx(`艦隊 #${state.fleetId} 已於星球 #${docked.id} 啟動精煉配方 #${recipeId}`); },
       });
     });
     $("btnHarvestMine")?.addEventListener("click", () => {
-      runGuardedAction("PlanetManager.settleMining", {
-        // FIXED: passes fleetId (NOT planetId!)
+      runGuardedAction("收取採礦產出", {
         liveFn: () => sendSettleMining({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), fleetId: state.fleetId }),
         demoFn: async () => {
           state.resources[1] += 120; state.resources[2] += 28;
-          logTx(`Fleet #${state.fleetId} 收取採礦產出：矽鐵 +120 / 振晶 +28`);
+          logTx(`艦隊 #${state.fleetId} 收取採礦產出：矽鐵 +120 / 振晶 +28`);
         },
       });
     });
   } else {
     body.innerHTML = `
       <div class="sec-box">
-        <div class="sec-head"><span>${docked.name} · 船廠鑄造</span><span class="mono">ShipRegistry</span></div>
+        <div class="sec-head"><span>${docked.name} · 船廠建造</span><span class="mono">一般玩家可用</span></div>
         <div class="item-list">
           ${[101, 201, 301].map(
             (t) => `
@@ -2333,9 +2476,9 @@ function renderSectorOps(body) {
                 <img class="thumb" src="${getShipSprite(t, "base")}" alt="" />
                 <div class="item-info">
                   <div class="item-title">${SHIP_SPECS[t].name}</div>
-                  <div class="item-sub">造價：500 海克斯鋼 (buildShipAtShipyard)</div>
+                  <div class="item-sub">造價：500 海克斯鋼</div>
                 </div>
-                <button class="primary" data-mint-ship="${t}">鑄造</button>
+                <button class="primary" data-mint-ship="${t}" title="消耗海克斯鋼在軌道船廠建造一艘新艦加入艦隊">建造</button>
               </div>`
           ).join("")}
         </div>
@@ -2343,13 +2486,13 @@ function renderSectorOps(body) {
     body.querySelectorAll("[data-mint-ship]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const t = Number(btn.getAttribute("data-mint-ship"));
-        runGuardedAction("ShipRegistry.buildShipAtShipyard", {
+        runGuardedAction("船廠建造新艦", {
           liveFn: () => sendBuildShipAtShipyard({ provider: state.provider, from: state.account, shipRegistry: modAddr("SHIP_REGISTRY"), planetId: docked.id, shipType: t }),
           demoFn: async () => {
             const sp = SHIP_SPECS[t];
             const newId = 4000 + state.ships.length + 1;
             state.ships.push({ shipId: newId, shipType: t, durability: Number(sp.maxDur), maxDurability: Number(sp.maxDur), shield: Number(sp.maxShd), maxShield: Number(sp.maxShd), attack: Number(sp.atk), soulbound: false, hasRepairModule: false });
-            logTx(`已於 ${docked.name} 鑄造新艦 #${newId}`);
+            logTx(`已於 ${docked.name} 建造新艦 #${newId}`);
           },
         });
       });
@@ -2358,20 +2501,24 @@ function renderSectorOps(body) {
 }
 
 function renderSectorSovereign(body) {
+  if (!state.sovereignPlanetId && !state.devMode) {
+    body.innerHTML = `<div class="notice-box">你目前尚未持有任何星球主權。探索深空發掘新星球並建立主權後，可於此設定星球的採礦與精煉稅率。</div>`;
+    return;
+  }
   body.innerHTML = `
     <div class="sec-box">
-      <div class="sec-head"><span>星主稅率管理</span><span class="mono">PlanetManager.setPlanetTaxes</span></div>
-      <div class="form-row"><label>星球 ID</label><input type="number" id="sovPlanetIdInput" min="1" value="${state.sovereignPlanetId}" /></div>
+      <div class="sec-head"><span>星主稅率管理</span><span class="mono">星主專屬</span></div>
+      <div class="form-row"><label>星球編號</label><input type="number" id="sovPlanetIdInput" min="1" value="${state.sovereignPlanetId || 1}" /></div>
       <div class="form-row"><label>採礦稅率 %</label><input type="number" id="sovMiningTax" step="0.5" min="0" max="10" value="1.5" /></div>
       <div class="form-row"><label>精煉稅率 %</label><input type="number" id="sovRefineTax" step="0.5" min="0" max="10" value="1.5" /></div>
-      <button class="primary" id="btnSaveSovTax">寫入星主稅率</button>
+      <button class="primary" id="btnSaveSovTax" title="更新此星球對訪客收取的採礦與精煉稅率">儲存星主稅率</button>
     </div>`;
   $("btnSaveSovTax")?.addEventListener("click", () => {
     const pid = assertPositiveInt($("sovPlanetIdInput").value, "planetId");
     const mBps = Math.round(Math.max(0, Math.min(10, Number($("sovMiningTax").value || 0))) * 100);
     const rBps = Math.round(Math.max(0, Math.min(10, Number($("sovRefineTax").value || 0))) * 100);
     state.sovereignPlanetId = pid;
-    runGuardedAction("PlanetManager.setPlanetTaxes", {
+    runGuardedAction("調整星主稅率", {
       liveFn: () => sendSetPlanetTaxes({ provider: state.provider, from: state.account, planetManager: modAddr("PLANET_MANAGER"), planetId: pid, miningTaxBps: mBps, refineTaxBps: rBps }),
       demoFn: async () => { logTx(`已調整星球 #${pid} 採礦/精煉稅率為 ${mBps / 100}% / ${rBps / 100}%`); },
     });
@@ -2379,75 +2526,129 @@ function renderSectorSovereign(body) {
 }
 
 function renderDetectRadar(body) {
+  const step = state.detectWizardStep || 1;
   const scanCost = 50 * state.radarEscalation;
   const tc = drafts.radarDraft.targetCoord;
-  body.innerHTML = `
-    <div class="sec-box">
-      <div class="sec-head"><span>星區主動掃描</span><span class="mono">倍率 ×${state.radarEscalation}</span></div>
-      <div class="form-row">
-        <label>掃描模式</label>
-        <select id="radRangeMode">
-          <option value="0" ${drafts.radarDraft.rangeMode === 0 ? "selected" : ""}>單星區精掃 (Mode 0)</option>
-          <option value="1" ${drafts.radarDraft.rangeMode === 1 ? "selected" : ""}>鄰域廣域掃描 (Mode 1)</option>
-        </select>
-      </div>
-      <div class="form-row">
-        <label>最低艦級</label>
-        <select id="radMinTier">
-          <option value="1" ${drafts.radarDraft.minTier === 1 ? "selected" : ""}>T1 以上</option>
-          <option value="2" ${drafts.radarDraft.minTier === 2 ? "selected" : ""}>T2 以上</option>
-          <option value="3" ${drafts.radarDraft.minTier === 3 ? "selected" : ""}>T3 以上</option>
-        </select>
-      </div>
-      <button class="primary" id="btnRunScan">發射雷達掃描（消耗 ${scanCost} FUEL）</button>
-    </div>
+  const stepsMeta = [
+    [1, "1.掃描"],
+    [2, "2.挑戰"],
+    [3, "3.排陣"],
+    [4, "4.揭示"],
+    [5, "5.結算"],
+  ];
 
-    <div class="sec-box">
-      <div class="sec-head"><span>已掃描目標（${state.scannedTargets.length}）</span><span class="mono">CombatRadar</span></div>
-      <div class="item-list">
-        ${state.scannedTargets.map(
-          (t) => `
-            <div class="item-row">
-              <div class="item-info">
-                <div class="item-title">Fleet #${t.fleetId} · ${t.tier} (${t.shipCount} 艘)</div>
-                <div class="item-sub">星區 ${t.sector} · ${t.estCargo}</div>
-              </div>
-              <button class="danger" data-challenge-scanned="${t.fleetId}">發起挑戰</button>
-            </div>`
-        ).join("") || '<div class="item-sub">尚無掃描目標</div>'}
-      </div>
-    </div>
+  const stepBar = `
+    <div style="display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;">
+      ${stepsMeta.map(([n, lbl]) => `<button class="${step === n ? "primary" : ""}" data-wiz-step="${n}" style="flex:1;padding:4px 6px;font-size:11px;" title="切換至戰鬥流程步驟 ${lbl}">${lbl}</button>`).join("")}
+    </div>`;
 
-    <div class="sec-box">
-      <div class="sec-head"><span>指定座標直襲（公開己方座標）</span><span class="mono">challengeTarget</span></div>
-      <div class="form-row"><label>目標地址</label><input type="text" id="dirTargetAddr" value="${drafts.radarDraft.targetAddr}" /></div>
-      <div class="coord-inputs">
-        <div class="coord-field"><span>目標 X</span><input type="number" id="dirTx" min="0" max="65535" value="${tc[0]}" /></div>
-        <div class="coord-field"><span>目標 Y</span><input type="number" id="dirTy" min="0" max="65535" value="${tc[1]}" /></div>
-        <div class="coord-field"><span>目標 Z</span><input type="number" id="dirTz" min="0" max="65535" value="${tc[2]}" /></div>
+  let stepContent = "";
+  if (step === 1) {
+    stepContent = `
+      <div class="sec-box">
+        <div class="sec-head"><span>步驟 1 · 星區主動掃描</span><span class="mono">熱度倍率 ×${state.radarEscalation}</span></div>
+        <div class="notice-box" style="margin-bottom:6px;">掃描目前所在星區或鄰近空域以偵測敵方艦隊訊號，偵測成功後將自動引導進入「步驟 2 · 挑戰」。</div>
+        <div class="form-row">
+          <label>掃描模式</label>
+          <select id="radRangeMode">
+            <option value="0" ${drafts.radarDraft.rangeMode === 0 ? "selected" : ""}>單星區精掃</option>
+            <option value="1" ${drafts.radarDraft.rangeMode === 1 ? "selected" : ""}>鄰域廣域掃描</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>最低艦級</label>
+          <select id="radMinTier">
+            <option value="1" ${drafts.radarDraft.minTier === 1 ? "selected" : ""}>T1 以上</option>
+            <option value="2" ${drafts.radarDraft.minTier === 2 ? "selected" : ""}>T2 以上</option>
+            <option value="3" ${drafts.radarDraft.minTier === 3 ? "selected" : ""}>T3 以上</option>
+          </select>
+        </div>
+        <button class="primary" id="btnRunScan" style="width:100%;" title="消耗 FUEL 發射雷達脈衝搜尋同星區艦隊">發射雷達掃描（消耗 ${scanCost} FUEL）</button>
+      </div>`;
+  } else if (step === 2) {
+    stepContent = `
+      <div class="sec-box">
+        <div class="sec-head"><span>步驟 2 · 鎖定並發起挑戰（${state.scannedTargets.length} 目標）</span><span class="mono">接戰</span></div>
+        <div class="item-list">
+          ${state.scannedTargets.map(
+            (t) => `
+              <div class="item-row">
+                <div class="item-info">
+                  <div class="item-title">艦隊 #${t.fleetId} · ${t.tier} (${t.shipCount} 艘)</div>
+                  <div class="item-sub">星區 ${t.sector} · ${t.estCargo}</div>
+                </div>
+                <button class="danger" data-challenge-scanned="${t.fleetId}" title="對已掃描的艦隊發起交戰挑戰並進入排陣">發起挑戰</button>
+              </div>`
+          ).join("") || '<div class="item-sub">尚無掃描目標，請先回到「1.掃描」搜尋星區。</div>'}
+        </div>
       </div>
-      <button class="amber" id="btnDirectChallenge">指定座標發起挑戰（需確認公開）</button>
-    </div>
+      <div class="sec-box">
+        <div class="sec-head"><span>進階：指定座標直襲</span><span class="mono">將公開己方座標</span></div>
+        <div class="form-row"><label>目標指揮官</label><input type="text" id="dirTargetAddr" value="${drafts.radarDraft.targetAddr}" /></div>
+        <div class="coord-inputs">
+          <div class="coord-field"><span>目標 X</span><input type="number" id="dirTx" min="0" max="65535" value="${tc[0]}" /></div>
+          <div class="coord-field"><span>目標 Y</span><input type="number" id="dirTy" min="0" max="65535" value="${tc[1]}" /></div>
+          <div class="coord-field"><span>目標 Z</span><input type="number" id="dirTz" min="0" max="65535" value="${tc[2]}" /></div>
+        </div>
+        <button class="amber" id="btnDirectChallenge" title="對已知座標直接發起奇襲（會公開我方目前座標）">指定座標發起挑戰</button>
+      </div>`;
+  } else if (step === 3) {
+    stepContent = `
+      <div class="sec-box">
+        <div class="sec-head"><span>步驟 3 · 戰術排陣提交</span><span class="mono">戰役 #${drafts.combatDraft.activeChallengeId || "待建立"}</span></div>
+        <div class="notice-box" style="margin-bottom:8px;">進入戰術指揮台編排艦隻出戰順序與目標鎖定，並以密文提交排陣。</div>
+        <button class="primary" id="btnOpenBattleStep3" style="width:100%;" title="開啟對角戰術指揮台設定艦隊陣型並提交排陣">開啟戰術指揮台進行排陣</button>
+      </div>`;
+  } else if (step === 4) {
+    stepContent = `
+      <div class="sec-box">
+        <div class="sec-head"><span>步驟 4 · 揭示雙方陣型</span><span class="mono">戰役 #${drafts.combatDraft.activeChallengeId || "待建立"}</span></div>
+        <div class="notice-box" style="margin-bottom:8px;">雙方皆提交排陣後，於戰術指揮台揭示我方陣型以進入交火判定。</div>
+        <button class="amber" id="btnOpenBattleStep4" style="width:100%;" title="開啟戰術指揮台揭示已提交的艦隊陣型">開啟戰術指揮台揭示陣型</button>
+      </div>`;
+  } else {
+    stepContent = `
+      <div class="sec-box">
+        <div class="sec-head"><span>步驟 5 · 戰役結算與戰利品</span><span class="mono">戰役 #${drafts.combatDraft.activeChallengeId || "待建立"}</span></div>
+        <div class="notice-box emerald" style="margin-bottom:8px;">雙方揭示完成或對方逾時未回應時，開啟戰術指揮台執行戰鬥結算、取回保證金與戰利品。</div>
+        <button class="emerald" id="btnOpenBattleStep5" style="width:100%;" title="開啟戰術指揮台完成最終戰鬥結算">開啟戰術指揮台結算戰役</button>
+      </div>`;
+  }
 
+  const evadePanel = `
     <div class="sec-box">
-      <div class="sec-head"><span>防禦：雷達 Ping 零知識閃避 (radar_evade)</span><span class="mono">respondRadarPing</span></div>
+      <div class="sec-head"><span>防禦反制：雷達隱匿閃避</span><span class="mono">${state.incomingChallenge ? "偵測到鎖定" : "待命"}</span></div>
       <div class="form-row">
-        <label>挑戰 ID</label>
+        <label>挑戰編號</label>
         <input type="number" id="evadeChallengeId" min="1" value="${drafts.combatDraft.activeChallengeId || 1}" />
-        <button class="emerald" id="btnRespondRadarPing">提交 ZK 閃避證明</button>
+        <button class="emerald" id="btnRespondRadarPing" title="在不公開我方座標的前提下，證明我方不在敵方掃描半徑內以解除鎖定">發送隱匿閃避</button>
       </div>
     </div>`;
+
+  body.innerHTML = `${stepBar}${stepContent}${evadePanel}`;
+
+  body.querySelectorAll("[data-wiz-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detectWizardStep = Number(btn.getAttribute("data-wiz-step"));
+      renderWorkCard();
+    });
+  });
 
   $("radRangeMode")?.addEventListener("change", (e) => { drafts.radarDraft.rangeMode = Number(e.target.value); });
   $("radMinTier")?.addEventListener("change", (e) => { drafts.radarDraft.minTier = Number(e.target.value); });
 
   $("btnRunScan")?.addEventListener("click", () => {
-    runGuardedAction("CombatRadar.scanSector", {
-      liveFn: () => sendScanSector({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, scanCenter: state.coord, rangeMode: drafts.radarDraft.rangeMode, minTier: drafts.radarDraft.minTier }),
+    runGuardedAction("雷達掃描", {
+      liveFn: async () => {
+        const res = await sendScanSector({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, scanCenter: state.coord, rangeMode: drafts.radarDraft.rangeMode, minTier: drafts.radarDraft.minTier });
+        state.detectWizardStep = 2;
+        return res;
+      },
       demoFn: async () => {
         state.resources[0] = Math.max(0, state.resources[0] - scanCost);
         state.radarEscalation = Math.min(16, state.radarEscalation * 2);
-        logTx(`完成星區 ${fmtSector(state.coord)} 掃描，倍率 ×${state.radarEscalation}`);
+        state.detectWizardStep = 2;
+        logTx(`完成星區 ${fmtSector(state.coord)} 掃描，已進入挑戰階段`);
       },
     });
   });
@@ -2455,14 +2656,15 @@ function renderDetectRadar(body) {
   body.querySelectorAll("[data-challenge-scanned]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const fid = Number(btn.getAttribute("data-challenge-scanned"));
-      runGuardedAction("CombatRadar.challengeScannedTarget", {
+      runGuardedAction("發起交戰挑戰", {
         liveFn: async () => {
           const res = await sendChallengeScannedTarget({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: state.fleetId, targetFleetId: fid });
           if (res.challengeId) drafts.combatDraft.activeChallengeId = res.challengeId;
+          state.detectWizardStep = 3;
           openBattleOverlay();
           return res;
         },
-        demoFn: async () => { logTx(`已對掃描目標 Fleet #${fid} 發起交戰`); openBattleOverlay(); },
+        demoFn: async () => { state.detectWizardStep = 3; logTx(`已對目標艦隊 #${fid} 發起交戰`); openBattleOverlay(); },
       });
     });
   });
@@ -2472,8 +2674,8 @@ function renderDetectRadar(body) {
     const targetCoord = assertValidCoord([$("dirTx").value, $("dirTy").value, $("dirTz").value], "targetCoord");
     drafts.radarDraft.targetAddr = addr;
     drafts.radarDraft.targetCoord = targetCoord;
-    requireAutopilotConfirm(`動作：對 ${addr.slice(0, 10)}… 座標 (${targetCoord.join(",")}) 發起指定直襲。`, () => {
-      runGuardedAction("CombatRadar.challengeTarget", {
+    requireAutopilotConfirm(`動作：對座標 (${targetCoord.join(",")}) 發起指定直襲。`, () => {
+      runGuardedAction("指定座標直襲", {
         liveFn: async () => {
           const res = await sendChallengeTarget({
             provider: state.provider,
@@ -2486,17 +2688,22 @@ function renderDetectRadar(body) {
             targetCoord,
           });
           markCoordExposed("指定座標直襲");
+          state.detectWizardStep = 3;
           openBattleOverlay();
           return res;
         },
-        demoFn: async () => { markCoordExposed("指定座標直襲"); logTx(`已發起指定直襲 ${addr.slice(0, 10)}…`); openBattleOverlay(); },
+        demoFn: async () => { markCoordExposed("指定座標直襲"); state.detectWizardStep = 3; logTx("已發起指定直襲"); openBattleOverlay(); },
       });
     });
   });
 
+  ["btnOpenBattleStep3", "btnOpenBattleStep4", "btnOpenBattleStep5"].forEach((id) => {
+    $(id)?.addEventListener("click", () => openBattleOverlay());
+  });
+
   $("btnRespondRadarPing")?.addEventListener("click", () => {
     const cid = assertPositiveInt($("evadeChallengeId")?.value, "challengeId");
-    runGuardedAction("CombatRadar.respondRadarPing", {
+    runGuardedAction("隱匿閃避", {
       proveFn: async () => {
         const params = await fetchRadarChallengeParams({
           provider: state.provider,
@@ -2512,7 +2719,7 @@ function renderDetectRadar(body) {
           coord: state.coord,
           salt: state.salt,
         });
-        logTx(`[ZK-WASM] 正在 Web Worker 產生 radar_evade UltraHonk (evm) 證明（Challenge #${cid}）…`);
+        logTx(`[隱匿計算] 正在產生戰役 #${cid} 隱匿閃避驗證…`);
         const proofOut = await proveCircuitWasm({ circuitName: "radar_evade", inputs, timeoutMs: 120_000 });
         return { proofHex: proofOut.proofHex, challengeId: cid };
       },
@@ -2525,7 +2732,7 @@ function renderDetectRadar(body) {
       }),
       demoFn: async () => {
         state.incomingChallenge = null;
-        logTx(`已提交挑戰 #${cid} 之雷達零知識閃避證明`);
+        logTx(`已送出戰役 #${cid} 隱匿閃避回應`);
       },
     });
   });
@@ -2566,70 +2773,75 @@ function renderSysPrefs(body) {
 }
 
 function renderSysKeys(body) {
+  const passSource = state.vaultPassphrase ? "本機記憶體已輸入密碼" : "尚未輸入（已鎖定）";
+  const vaultStatus = state.secretVerified ? "已解鎖且與星網同步" : state.vaultPassphrase ? "已解鎖／待同步" : "已鎖定";
   body.innerHTML = `
     <div class="sec-box">
-      <div class="sec-head"><span>金鑰、Salt 與雷達委託</span><span class="mono">${isTauriRuntime() ? "TAURI VAULT" : "BROWSER MEM ONLY"}</span></div>
-      ${!isTauriRuntime() ? `<div class="notice-box warn">純瀏覽器環境不提供持久化加密 WAL，重整頁面將遺失未上鏈之戰鬥 Salt。正式遊玩請使用 Tauri Desktop Vault。</div>` : ""}
+      <div class="sec-head"><span>艦隊座標保險箱</span><span class="mono" style="color:${state.secretVerified ? "var(--accent-emerald)" : "var(--accent-amber)"};">${vaultStatus}</span></div>
+      <div class="notice-box" style="margin-bottom:8px;line-height:1.6;">
+        <b>用途說明：</b>艦隊在深空的真實座標僅以高強度加密保存於你的裝置中，星網不會公開你的位置。每次躍遷或更換裝置前，請務必牢記保險箱密碼並妥善匯出備份檔，避免座標遺失導致艦隊受困。
+      </div>
       <div class="kv-grid">
-        <div class="kv"><span class="k">座標雜湊</span><span class="v">${state.coordHash}</span></div>
-        <div class="kv"><span class="k">Salt 狀態</span><span class="v" style="color:${state.coordExposed ? "var(--accent-crimson)" : "var(--accent-emerald)"};">${state.coordExposed ? "已公開" : "隱匿新鮮"}</span></div>
-        <div class="kv"><span class="k">radarDelegate</span><span class="v">${state.radarDelegateActive ? "啟用中" : "已停用"}</span></div>
-        <div class="kv"><span class="k">執行環境</span><span class="v">${isTauriRuntime() ? "Tauri Desktop" : "Web Console"}</span></div>
+        <div class="kv"><span class="k">隱匿狀態</span><span class="v" style="color:${state.coordExposed ? "var(--accent-crimson)" : "var(--accent-emerald)"};">${state.coordExposed ? "座標已公開" : "隱匿保護中"}</span></div>
+        <div class="kv"><span class="k">密碼來源</span><span class="v">${passSource}</span></div>
+        <div class="kv"><span class="k">自動閃避副官</span><span class="v">${state.radarDelegateActive ? "啟用中" : "已停用"}</span></div>
+        <div class="kv"><span class="k">儲存環境</span><span class="v">${isTauriRuntime() ? "桌面端安全金庫" : "瀏覽器加密儲存"}</span></div>
       </div>
-      <div class="form-row"><label>委託地址</label><input type="text" id="delegateAddrInput" value="${state.delegateAddr}" /></div>
-      <div style="display:flex;gap:6px;">
-        <button class="primary" id="btnSetDelegate" style="flex:1;">寫入鏈上委託 (setRadarDelegate)</button>
-        <button id="btnClearDelegate">撤銷委託</button>
-      </div>
-    </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>艦隊座標/Salt 加密金庫 (AES-256-GCM)</span><span class="mono" style="color:${state.secretVerified ? "var(--accent-emerald)" : "var(--accent-amber)"};">${state.secretVerified ? "已解鎖且與鏈上吻合" : state.vaultPassphrase ? "已解鎖/待驗證" : "已鎖定"}</span></div>
       <div class="form-row">
-        <label>金庫密碼</label>
-        <input type="password" id="vaultPassphraseInput" placeholder="至少 4 字元（僅存記憶體）" value="" />
-        <button class="primary" id="btnUnlockVault">解鎖/加密存檔</button>
+        <label>保險箱密碼</label>
+        <input type="password" id="vaultPassphraseInput" placeholder="輸入至少 4 字元密碼（僅暫存於本機記憶體）" value="" />
+        <button class="primary" id="btnUnlockVault" title="輸入密碼解鎖既有座標紀錄，或將目前座標加密存入保險箱">解鎖／存檔</button>
       </div>
       <div style="display:flex;gap:6px;margin-bottom:6px;">
-        <button class="emerald" id="btnExportFleetSecret" style="flex:1;">匯出加密備份 JSON</button>
-        <button class="amber" id="btnImportFleetSecret" style="flex:1;">解密匯入並驗證</button>
+        <button class="emerald" id="btnExportFleetSecret" style="flex:1;" title="匯出加密後的座標備份檔，可用於其他裝置還原">匯出加密備份</button>
+        <button class="amber" id="btnImportFleetSecret" style="flex:1;" title="貼上加密備份並以密碼還原艦隊座標">匯入還原座標</button>
       </div>
-      <textarea id="fleetSecretJsonBox" rows="3" placeholder="僅接受 AES-256-GCM v2 加密備份 JSON（絕不輸出明文座標/Salt）…" style="width:100%;font-family:monospace;font-size:11px;background:rgba(0,0,0,0.35);color:var(--text-primary);border:1px solid var(--border);border-radius:4px;padding:6px;"></textarea>
+      <textarea id="fleetSecretJsonBox" rows="3" placeholder="在此貼上加密備份文字（絕不顯示明文座標）…" style="width:100%;font-family:monospace;font-size:11px;background:rgba(0,0,0,0.35);color:var(--text-primary);border:1px solid var(--border);border-radius:4px;padding:6px;"></textarea>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>自動閃避副官設定</span><span class="mono">${state.radarDelegateActive ? "ON" : "OFF"}</span></div>
+      <div class="form-row"><label>副官識別碼</label><input type="text" id="delegateAddrInput" value="${state.delegateAddr}" /></div>
+      <div style="display:flex;gap:6px;">
+        <button class="primary" id="btnSetDelegate" style="flex:1;" title="授權副官帳號在離線時協助發送雷達隱匿閃避">啟用副官委託</button>
+        <button id="btnClearDelegate" title="撤銷目前的副官自動閃避授權">撤銷委託</button>
+      </div>
     </div>`;
+
   $("btnSetDelegate")?.addEventListener("click", () => {
     const addr = assertValidAddress($("delegateAddrInput").value, "delegateAddr");
     state.delegateAddr = addr;
-    runGuardedAction("FleetRegistry.setRadarDelegate", {
+    runGuardedAction("設定自動閃避副官", {
       liveFn: () => sendSetRadarDelegate({ provider: state.provider, from: state.account, fleetRegistry: modAddr("FLEET_REGISTRY"), fleetId: state.fleetId, delegateAddr: addr }),
-      demoFn: async () => { state.radarDelegateActive = true; logTx(`已設定 radarDelegate = ${addr.slice(0, 10)}…`); },
+      demoFn: async () => { state.radarDelegateActive = true; logTx("已啟用自動閃避副官"); },
     });
   });
   $("btnClearDelegate")?.addEventListener("click", () => {
-    runGuardedAction("FleetRegistry.setRadarDelegate", {
+    runGuardedAction("撤銷自動閃避副官", {
       liveFn: () => sendSetRadarDelegate({ provider: state.provider, from: state.account, fleetRegistry: modAddr("FLEET_REGISTRY"), fleetId: state.fleetId, delegateAddr: "0x0000000000000000000000000000000000000000" }),
-      demoFn: async () => { state.radarDelegateActive = false; logTx("已撤銷 radarDelegate 委託"); },
+      demoFn: async () => { state.radarDelegateActive = false; logTx("已撤銷自動閃避副官"); },
     });
   });
 
   $("btnUnlockVault")?.addEventListener("click", async () => {
     try {
       const pass = ($("vaultPassphraseInput")?.value || "").trim();
-      if (pass.length < 4) throw new Error("金庫密碼至少需 4 字元");
+      if (pass.length < 4) throw new Error("保險箱密碼至少需 4 字元");
       state.vaultPassphrase = pass;
       if (state.fleetId > 0 && hasEncryptedFleetSecret({ chainId: state.chainId, account: state.account, fleetId: state.fleetId })) {
         const rec = await loadFleetSecretEncrypted({ chainId: state.chainId, account: state.account, fleetId: state.fleetId, passphrase: pass });
         state.coord = [...rec.coord];
         state.salt = rec.salt;
         usedSalts.add(rec.salt);
-        logTx(`[VAULT-UNLOCK] 已以 AES-256-GCM 解密載入 Fleet #${rec.fleetId} 密鑰。`);
+        logTx(`[保險箱] 已解密載入艦隊 #${rec.fleetId} 座標紀錄。`);
       } else if (state.fleetId > 0) {
         await saveFleetSecretEncrypted({ chainId: state.chainId, account: state.account, fleetId: state.fleetId, coord: state.coord, salt: state.salt, coordHash: state.rawCoordHash || "", passphrase: pass });
-        logTx(`[VAULT-SAVE] 已以 AES-256-GCM 加密保存 Fleet #${state.fleetId} 密鑰。`);
+        logTx(`[保險箱] 已加密保存艦隊 #${state.fleetId} 座標紀錄。`);
       }
       if (isLive()) await refreshLiveChainState();
       renderAll();
     } catch (e) {
       state.vaultPassphrase = null;
-      logTx(`[VAULT-FAIL] ${e.message}`);
+      logTx(`[保險箱失敗] ${e.message}`);
       renderAll();
     }
   });
@@ -2644,113 +2856,170 @@ function renderSysKeys(body) {
       const json = exportFleetSecretBackup({ chainId: state.chainId, account: state.account, fleetId: state.fleetId });
       const box = $("fleetSecretJsonBox");
       if (box) box.value = json;
-      logTx("[SECRET-EXPORT] 已匯出 AES-256-GCM 加密備份 JSON（不含明文座標/Salt）。");
+      logTx("[保險箱] 已匯出加密備份（不含明文座標）。");
     } catch (e) {
-      logTx(`[SECRET-EXPORT-FAIL] ${e.message}`);
+      logTx(`[保險箱匯出失敗] ${e.message}`);
     }
   });
 
   $("btnImportFleetSecret")?.addEventListener("click", async () => {
     try {
       const raw = ($("fleetSecretJsonBox")?.value || "").trim();
-      const pass = ($("vaultPassphraseInput")?.value || "").trim() || state.vaultPassphrase || ensureVaultPassphrase("請輸入此備份檔之 AES-256-GCM 解密密碼：");
+      const pass = ($("vaultPassphraseInput")?.value || "").trim() || state.vaultPassphrase || ensureVaultPassphrase("請輸入此備份檔的保險箱密碼：");
       const rec = await importFleetSecretBackup(raw, pass);
       state.vaultPassphrase = pass;
       state.coord = [...rec.coord];
       state.salt = rec.salt;
       usedSalts.add(rec.salt);
-      logTx(`[SECRET-IMPORT] 已解密匯入 Fleet #${rec.fleetId}，正在與鏈上校驗…`);
+      logTx(`[保險箱] 已還原艦隊 #${rec.fleetId} 座標，正在同步星網狀態…`);
       if (isLive()) await refreshLiveChainState();
       renderAll();
     } catch (e) {
-      logTx(`[SECRET-IMPORT-FAIL] ${e.message}`);
+      logTx(`[保險箱匯入失敗] ${e.message}`);
     }
   });
 }
 
 function renderSysDiag(body) {
+  const showGmConsole = Boolean(state.isGM || (!isLive() && state.devMode));
+  const gmPanel = showGmConsole ? `
+    <div class="sec-box" style="border-color:rgba(251,191,36,0.45);">
+      <div class="sec-head"><span>GM 救援控制台</span><span class="mono" style="color:var(--accent-amber);">管理員權限</span></div>
+      <div class="notice-box warn" style="margin-bottom:8px;">僅限 GM 主管理員使用：用於救援座標遺失、FUEL 歸零受困、躍遷或交易鎖定卡死之艦隊。</div>
+      <div class="form-row">
+        <label>補充 FUEL</label>
+        <input type="text" id="gmFuelTo" placeholder="受援指揮官地址 0x..." value="${state.account}" />
+        <input type="number" id="gmFuelAmt" min="1" value="500" style="max-width:80px;" />
+        <button class="emerald" id="btnGmGrantFuel" title="[GM] 直接發放 FUEL 給指定受困帳號">發放</button>
+      </div>
+      <div class="form-row">
+        <label>重置艦隊座標</label>
+        <input type="number" id="gmResetFleetId" min="1" value="${state.fleetId || 1}" style="max-width:72px;" />
+        <input type="number" id="gmResetX" min="0" max="65535" value="32768" style="max-width:72px;" />
+        <input type="number" id="gmResetY" min="0" max="65535" value="32768" style="max-width:72px;" />
+        <input type="number" id="gmResetZ" min="0" max="65535" value="32768" style="max-width:72px;" />
+        <button class="amber" id="btnGmResetCoord" title="[GM] 重置遺失座標艦隊的位置至指定座標（預設回寂靜港）">重置座標</button>
+      </div>
+      <div class="form-row">
+        <label>強制結算躍遷</label>
+        <input type="number" id="gmMoveFleetId" min="1" value="${state.fleetId || 1}" style="max-width:90px;" />
+        <button id="btnGmForceMove" title="[GM] 強制結算卡死的空間躍遷">結算躍遷</button>
+        <button id="btnGmForceTow" title="[GM] 強制完成卡死的拖曳返港">完成拖曳</button>
+      </div>
+      <div class="form-row">
+        <label>解除鎖定</label>
+        <input type="number" id="gmUnlockId" min="1" value="1" style="max-width:90px;" />
+        <button id="btnGmRefundBattle" title="[GM] 強制結束異常戰役並退還雙方保證金">退戰鬥保證金</button>
+        <button id="btnGmUnstakeShip" title="[GM] 強制解除卡死的採礦艦隻鎖定">解採礦鎖</button>
+        <button id="btnGmRecallPort" title="[GM] 強制召回寂靜港派遣艦隻並結算 FUEL">召回派遣</button>
+      </div>
+      <div class="form-row">
+        <label>解鎖市場託管</label>
+        <input type="number" id="gmOrderId" min="1" value="1" style="max-width:90px;" />
+        <select id="gmOrderMode"><option value="sector">星區掛單</option><option value="deepspace">深空掛單</option></select>
+        <button id="btnGmCancelOrder" title="[GM] 強制撤銷卡死的市場託管掛單並退還物資">退還託管</button>
+      </div>
+    </div>` : "";
+
+  const devPanels = state.devMode ? `
+    <div class="sec-box">
+      <div class="sec-head"><span>[工程] 連線診斷與自檢</span><span class="mono">${state.connectionMode}</span></div>
+      <div class="kv-grid">
+        <div class="kv"><span class="k">介面校驗</span><span class="v" style="color:${state.abiOk ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${state.abiOk ? `OK (${state.abiCount})` : "FAIL"}</span></div>
+        <div class="kv"><span class="k">座標校驗</span><span class="v" style="color:${state.poseidon2LiveVerified ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${isLive() ? (state.poseidon2LiveVerified ? "通過" : "阻斷") : "待連線"}</span></div>
+        <div class="kv"><span class="k">節點編號</span><span class="v">#${state.chainId}</span></div>
+        <div class="kv"><span class="k">GM 身分</span><span class="v">${state.isGM ? "是" : "否"}</span></div>
+      </div>
+      <div class="form-row"><label>節點網址</label><input type="text" id="diagRpcUrl" value="${state.rpcUrl}" /><button id="btnConnectRpc" title="[工程] 以唯讀節點網址連線">連線節點</button></div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>[測試] 模擬演練工具</span><span class="mono">QA ONLY</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="amber" id="btnTriggerChallenge" title="[測試] 模擬遭遇敵方艦隊挑戰" ${isLive() ? "disabled" : ""}>[測試] 模擬遭受挑戰</button>
+        <button id="btnTogglePause" title="[測試] 切換星域全域暫停狀態" ${isLive() ? "disabled" : ""}>[測試] ${state.worldPaused ? "解除暫停" : "模擬世界暫停"}</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>[工程] 指令鎖恢復</span><span class="mono">${txLock.state}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="cyan" id="btnReconcileTxLock" title="[工程] 查詢回執以解除未確認狀態" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>查詢回執恢復</button>
+        <button class="amber" id="btnForceUnlockTxLock" title="[工程] 人工確認完成後強制解鎖" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>強制解除鎖定</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-head"><span>[工程] 系統日誌</span><span class="mono">${state.txLogs.length} 筆</span></div>
+      <div class="diag-log" id="diagLogBox">${state.txLogs.join("\n") || "尚無紀錄"}</div>
+    </div>` : "";
+
   body.innerHTML = `
     <div class="sec-box">
-      <div class="sec-head"><span>實鏈連線與啟動自檢</span><span class="mono">${state.connectionMode}</span></div>
+      <div class="sec-head"><span>[正式] 帳號與星網連線</span><span class="mono">${isLive() ? "已連線" : "模擬演練"}</span></div>
       <div class="kv-grid">
-        <div class="kv"><span class="k">ABI 校驗</span><span class="v" style="color:${state.abiOk ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${state.abiOk ? `OK (${state.abiCount})` : "FAIL"}</span></div>
-        <div class="kv"><span class="k">Poseidon2 H1</span><span class="v" style="color:${state.poseidon2LiveVerified ? "var(--accent-emerald)" : "var(--accent-crimson)"};">${isLive() ? (state.poseidon2LiveVerified ? "VERIFIED" : "BLOCKED") : "待連線"}</span></div>
-        <div class="kv"><span class="k">帳號</span><span class="v">${isReadOnly() ? "RPC 唯讀 (無簽署帳號)" : `${state.account.slice(0, 8)}…${state.account.slice(-4)}`}</span></div>
-        <div class="kv"><span class="k">Chain ID</span><span class="v">#${state.chainId}</span></div>
+        <div class="kv"><span class="k">指揮官帳號</span><span class="v">${isReadOnly() ? "唯讀觀測模式" : `${state.account.slice(0, 8)}…${state.account.slice(-4)}`}</span></div>
+        <div class="kv"><span class="k">星網狀態</span><span class="v">${isLive() ? "已連線至深空星網" : "離線模擬演練"}</span></div>
       </div>
-      <div class="form-row"><label>RPC URL</label><input type="text" id="diagRpcUrl" value="${state.rpcUrl}" /></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="primary" id="btnConnectRpc">連線 RPC</button>
-        <button id="btnConnectWallet">連線 EIP-1193 錢包</button>
-        <button class="emerald" id="btnConnectWalletConnect">WalletConnect 掃碼</button>
-        <button id="btnDisconnectWalletConnect" ${getActiveWcProvider() ? "" : "disabled"}>中斷 WC</button>
-        <button id="btnRefreshLive" ${!isLive() ? "disabled" : ""}>手動同步鏈上狀態</button>
+        <button class="primary" id="btnConnectWallet" title="[正式] 連結瀏覽器登入外掛以進入正式星域">登入指揮官帳號</button>
+        <button class="emerald" id="btnConnectWalletConnect" title="[正式] 使用行動裝置掃描 QR Code 登入">行動裝置掃碼登入</button>
+        <button id="btnDisconnectWalletConnect" title="[正式] 中斷目前的行動裝置登入連線" ${getActiveWcProvider() ? "" : "disabled"}>中斷掃碼連線</button>
+        <button id="btnRefreshLive" title="[正式] 立即與星網重新同步艦隊與資源狀態" ${!isLive() ? "disabled" : ""}>同步最新狀態</button>
       </div>
     </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>演練控制（僅 DEMO 模式）</span><span class="mono">QA HOOKS</span></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="amber" id="btnTriggerChallenge" ${isLive() ? "disabled" : ""}>模擬遭受挑戰</button>
-        <button id="btnTogglePause" ${isLive() ? "disabled" : ""}>${state.worldPaused ? "解除暫停" : "模擬世界暫停"}</button>
-      </div>
+    ${gmPanel}
+    <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+      <button id="btnToggleDevMode" style="font-size:11px;opacity:0.75;" title="顯示或隱藏開發者工程診斷與測試工具">${state.devMode ? "隱藏工程／測試介面" : "開啟工程／測試介面"}</button>
     </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>交易鎖狀態與異常恢復</span><span class="mono">${txLock.state}</span></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="cyan" id="btnReconcileTxLock" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>查回執解除 BROADCAST_UNKNOWN</button>
-        <button class="amber" id="btnForceUnlockTxLock" ${txLock.state === "BROADCAST_UNKNOWN" ? "" : "disabled"}>已人工核對鏈上，強制解鎖</button>
-      </div>
-    </div>
-    <div class="sec-box">
-      <div class="sec-head"><span>交易與事件診斷日誌</span><span class="mono">${state.txLogs.length} 筆</span></div>
-      <div class="diag-log" id="diagLogBox">${state.txLogs.join("\n") || "尚無紀錄"}</div>
-    </div>`;
+    ${devPanels}`;
 
+  $("btnToggleDevMode")?.addEventListener("click", () => {
+    state.devMode = !state.devMode;
+    renderWorkCard();
+  });
   $("btnConnectRpc")?.addEventListener("click", () => {
-    state.rpcUrl = $("diagRpcUrl").value.trim() || "http://127.0.0.1:8545";
-    connectProvider(createJsonRpcProvider(state.rpcUrl), `RPC ${state.rpcUrl}`);
+    state.rpcUrl = $("diagRpcUrl")?.value.trim() || "http://127.0.0.1:8545";
+    connectProvider(createJsonRpcProvider(state.rpcUrl), `節點 ${state.rpcUrl}`);
   });
   $("btnConnectWallet")?.addEventListener("click", () => {
-    if (!window.ethereum) { logTx("偵測不到 window.ethereum 錢包外掛，請改用 WalletConnect 掃碼"); renderWorkCard(); return; }
-    connectProvider(window.ethereum, "EIP-1193 Wallet");
+    if (!window.ethereum) { logTx("偵測不到瀏覽器登入外掛，請改用行動裝置掃碼登入"); renderWorkCard(); return; }
+    connectProvider(window.ethereum, "瀏覽器帳號");
   });
   $("btnConnectWalletConnect")?.addEventListener("click", async () => {
     try {
       let pid = getSavedWcProjectId();
       if (!pid) {
-        pid = (window.prompt("請輸入 Reown / WalletConnect Project ID：", "") || "").trim();
+        pid = (window.prompt("請輸入行動掃碼連線 Project ID：", "") || "").trim();
       }
-      if (!pid) { logTx("[WC-CANCEL] 未輸入 Project ID"); return; }
+      if (!pid) { logTx("已取消掃碼連線"); return; }
       const rpcUrl = ($("diagRpcUrl")?.value || "").trim() || DEFAULT_BASE_SEPOLIA_RPC;
-      logTx("[WC] 正在開啟 WalletConnect v2 QR 掃碼（optionalChains=[84532]）…");
+      logTx("正在開啟行動裝置掃碼視窗…");
       const wc = await connectWalletConnect({ projectId: pid, rpcUrl });
-      await connectProvider(wc, "WalletConnect v2");
+      await connectProvider(wc, "行動裝置掃碼");
     } catch (e) {
-      logTx(`[WC-FAIL] ${e.message}`);
+      logTx(`[連線失敗] ${e.message}`);
       renderAll();
     }
   });
   $("btnDisconnectWalletConnect")?.addEventListener("click", async () => {
     await disconnectWalletConnect();
-    invalidateLiveSession("[WC-DISCONNECT] 已手動中斷 WalletConnect 連線並清除 session");
+    invalidateLiveSession("已手動中斷行動裝置連線");
   });
   $("btnReconcileTxLock")?.addEventListener("click", async () => {
     try {
       const r = await txLock.reconcileBroadcastUnknown(state.provider);
-      logTx(`[RECONCILE] 結果=${r.status} (resolved=${r.resolved})`);
+      logTx(`[恢復] 結果=${r.status}`);
       if (r.resolved && isLive()) await refreshLiveChainState().catch(() => {});
     } catch (e) {
-      logTx(`[RECONCILE-FAIL] ${e.message}`);
+      logTx(`[恢復失敗] ${e.message}`);
     }
     renderAll();
   });
   $("btnForceUnlockTxLock")?.addEventListener("click", () => {
     txLock.forceResetAfterAudit();
-    logTx("[LOCK-AUDIT-RESET] 已人工核對鏈上狀態並解除交易鎖");
+    logTx("[工程] 已強制解除指令鎖定");
     renderAll();
   });
   $("btnRefreshLive")?.addEventListener("click", async () => {
-    try { await refreshLiveChainState(); logTx("已完成手動鏈上狀態同步"); } catch (e) { logTx(`[SYNC-FAIL] ${e.message}`); }
+    try { await refreshLiveChainState(); logTx("已完成最新星網狀態同步"); } catch (e) { logTx(`[同步失敗] ${e.message}`); }
     renderAll();
   });
   $("btnTriggerChallenge")?.addEventListener("click", () => {
@@ -2760,8 +3029,74 @@ function renderSysDiag(body) {
   });
   $("btnTogglePause")?.addEventListener("click", () => {
     state.worldPaused = !state.worldPaused;
-    logTx(`世界暫停狀態：${state.worldPaused ? "PAUSED (僅撤單與 cancelStaleEscrow 豁免)" : "ACTIVE"}`);
+    logTx(`星域暫停狀態：${state.worldPaused ? "已暫停" : "正常運行"}`);
     renderAll();
+  });
+
+  // GM Rescue Console handlers (#10, #17)
+  $("btnGmGrantFuel")?.addEventListener("click", () => {
+    const to = assertValidAddress($("gmFuelTo")?.value, "gmFuelTo");
+    const amt = assertPositiveInt($("gmFuelAmt")?.value, "gmFuelAmt");
+    runGuardedAction("GM 發放 FUEL", {
+      liveFn: () => sendGMGrantFuel({ provider: state.provider, from: state.account, resourceVault: modAddr("RESOURCE_VAULT"), to, amountUnits: amt }),
+      demoFn: async () => { state.resources[0] = Number(state.resources[0] || 0) + amt; logTx(`[GM] 已發放 +${amt} FUEL 給 ${to.slice(0, 10)}…`); },
+    });
+  });
+  $("btnGmResetCoord")?.addEventListener("click", () => {
+    const fid = assertPositiveInt($("gmResetFleetId")?.value, "gmResetFleetId");
+    const coord = assertValidCoord([$("gmResetX")?.value, $("gmResetY")?.value, $("gmResetZ")?.value], "gmResetCoord");
+    const newSectorId = coordToSector(coord);
+    runGuardedAction("GM 重置艦隊座標", {
+      liveFn: async () => {
+        const rescueSalt = generateBrowserFreshSalt(usedSalts);
+        const newCoordHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: modAddr("POSEIDON2_HASHER"), coord, salt: rescueSalt });
+        return sendGMResetFleetCoord({ provider: state.provider, from: state.account, fleetRegistry: modAddr("FLEET_REGISTRY"), fleetId: fid, newCoordHash, newSectorId });
+      },
+      demoFn: async () => { rotateSaltAfterMove(coord); logTx(`[GM] 已將艦隊 #${fid} 重置至 (${coord.join(",")})`); },
+    });
+  });
+  $("btnGmForceMove")?.addEventListener("click", () => {
+    const fid = assertPositiveInt($("gmMoveFleetId")?.value, "gmMoveFleetId");
+    runGuardedAction("GM 強制結算躍遷", {
+      liveFn: () => sendGMForceFinalizePendingMove({ provider: state.provider, from: state.account, navigationEngine: modAddr("NAVIGATION_ENGINE"), fleetId: fid }),
+      demoFn: async () => { state.hasPendingMove = false; state.pendingMove = null; logTx(`[GM] 已強制結算艦隊 #${fid} 的卡死躍遷`); },
+    });
+  });
+  $("btnGmForceTow")?.addEventListener("click", () => {
+    const fid = assertPositiveInt($("gmMoveFleetId")?.value, "gmMoveFleetId");
+    runGuardedAction("GM 強制完成拖曳", {
+      liveFn: () => sendGMForceCompleteTow({ provider: state.provider, from: state.account, combatRadar: modAddr("COMBAT_RADAR"), fleetId: fid }),
+      demoFn: async () => { logTx(`[GM] 已強制完成艦隊 #${fid} 的拖曳`); },
+    });
+  });
+  $("btnGmRefundBattle")?.addEventListener("click", () => {
+    const cid = assertPositiveInt($("gmUnlockId")?.value, "gmUnlockId");
+    runGuardedAction("GM 退還戰鬥保證金", {
+      liveFn: () => sendGMForceRefundBattle({ provider: state.provider, from: state.account, combatEngine: modAddr("COMBAT_ENGINE"), challengeId: cid }),
+      demoFn: async () => { state.incomingChallenge = null; logTx(`[GM] 已退還戰役 #${cid} 保證金並解鎖艦隻`); },
+    });
+  });
+  $("btnGmUnstakeShip")?.addEventListener("click", () => {
+    const sid = assertPositiveInt($("gmUnlockId")?.value, "gmUnlockId");
+    runGuardedAction("GM 解除採礦鎖定", {
+      liveFn: () => sendGMForceUnstakeShip({ provider: state.provider, from: state.account, miningStakeManager: modAddr("MINING_STAKE_MANAGER"), shipId: sid }),
+      demoFn: async () => { logTx(`[GM] 已強制解除艦隻 #${sid} 的採礦鎖定`); },
+    });
+  });
+  $("btnGmRecallPort")?.addEventListener("click", () => {
+    const sid = assertPositiveInt($("gmUnlockId")?.value, "gmUnlockId");
+    runGuardedAction("GM 強制召回派遣", {
+      liveFn: () => sendGMForceRecallPortDispatch({ provider: state.provider, from: state.account, fuelEconomy: modAddr("FUEL_ECONOMY"), shipId: sid }),
+      demoFn: async () => { logTx(`[GM] 已強制召回寂靜港派遣艦隻 #${sid}`); },
+    });
+  });
+  $("btnGmCancelOrder")?.addEventListener("click", () => {
+    const oid = assertPositiveInt($("gmOrderId")?.value, "gmOrderId");
+    const mode = $("gmOrderMode")?.value || "sector";
+    runGuardedAction("GM 解鎖市場託管", {
+      liveFn: () => sendGMForceCancelOrder({ provider: state.provider, from: state.account, marketExchange: modAddr("MARKET_EXCHANGE"), orderId: oid, mode }),
+      demoFn: async () => { logTx(`[GM] 已強制撤銷 ${mode} 掛單 #${oid} 並退還託管`); },
+    });
   });
 }
 

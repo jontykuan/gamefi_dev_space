@@ -181,6 +181,24 @@ contract MiningStakeManager is IMiningStakeManager {
 
     /// @notice Recall staked ship back to fleet: ALWAYS pays FUEL fee (even on own planet! K Ruling #3)
     ///         and requires caller's fleet to be docked at (or at same coordHash as) the planet (no cargo teleport).
+    event GMShipUnstaked(uint256 indexed shipId, address indexed owner, uint256 planetId);
+
+    /// @notice GM rescue: forcefully unstakes a stuck mining ship with zero FUEL fee.
+    function gmForceUnstakeShip(uint256 shipId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotStaked();
+        StakeInfo memory st = _stakes[shipId];
+        if (!st.active) revert NotStaked();
+        delete _stakes[shipId];
+        if (planetStakedShipCount[st.planetId] > 0) planetStakedShipCount[st.planetId] -= 1;
+        if (planetTotalStakeWeight[st.planetId] >= st.weight) {
+            planetTotalStakeWeight[st.planetId] -= st.weight;
+        } else {
+            planetTotalStakeWeight[st.planetId] = 0;
+        }
+        IShipRegistry(worldCore.modules(LastmoorKeys.SHIP_REGISTRY)).unstakeShipFromMining(st.owner, shipId);
+        emit GMShipUnstaked(shipId, st.owner, st.planetId);
+    }
+
     function recallShip(uint256 shipId) external whenNotPaused returns (uint256 netYield, uint256 fuelFee) {
         StakeInfo memory st = _stakes[shipId];
         if (!st.active || st.owner != msg.sender) revert NotStaked();

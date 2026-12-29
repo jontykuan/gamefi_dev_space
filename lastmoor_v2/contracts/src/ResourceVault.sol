@@ -205,6 +205,18 @@ contract ResourceVault is ERC1155 {
         emit CargoLoaded(fleetId, msg.sender, id, amount);
     }
 
+    error UnauthorizedGM();
+    error InvalidGMGrant();
+    event GMFuelGranted(address indexed to, uint256 amount);
+
+    /// @notice GM rescue: grants FUEL directly to any player account.
+    function gmGrantFuel(address to, uint256 amount) external {
+        if (!worldCore.isGM(msg.sender)) revert UnauthorizedGM();
+        if (to == address(0) || amount == 0) revert InvalidGMGrant();
+        _mint(to, LastmoorKeys.ID_FUEL, amount, "");
+        emit GMFuelGranted(to, amount);
+    }
+
     function _requireDockedOrSafeAndUnlocked(uint256 fleetId) internal view {
         IFleetRegistry.Fleet memory f = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).getFleet(fleetId);
         if (f.owner != msg.sender) revert NotFleetOwner();

@@ -116,6 +116,26 @@ export const SELECTORS = {
   cancelListing: "0x305a67a8",
   withdrawEth: "0xa0ef91df",
   pendingEth: "0xbeae30f5",
+
+  // v2.5.0 GM & Silentport Dispatch verified selectors (Foundry cast sig)
+  isGM: "0x3a0995e9",
+  setGM: "0xb9592e92",
+  gm: "0xc0129d43",
+  dispatchShipToPort: "0x435ffabb",
+  settlePortDispatch: "0xb572b8e4",
+  recallShipFromPort: "0xc56a0094",
+  isFleetBlockedByPortDispatch: "0xab29437b",
+  pendingPortDispatchFuel: "0x730bff16",
+  portDispatches: "0x9ee39302",
+  gmForceRecallPortDispatch: "0xc07d3344",
+  gmGrantFuel: "0xba523e90",
+  gmResetFleetCoord: "0x0bdcf93c",
+  gmForceFinalizePendingMove: "0xbee95bbf",
+  gmForceRefundBattle: "0xffbc3af4",
+  gmForceCancelSectorOrder: "0xcecdfa46",
+  gmForceCancelDeepSpaceOrder: "0xd35c6404",
+  gmForceUnstakeShip: "0xba1975ad",
+  gmForceCompleteTow: "0x1ff84b69",
 };
 
 export const ALL_18_MODULES = [
@@ -563,7 +583,7 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
   const hasher = manifest.poseidon2Hasher || manifest.modules?.POSEIDON2_HASHER;
   const fuelEcon = manifest.fuelEconomy || manifest.modules?.FUEL_ECONOMY;
 
-  const [chainHex, gtRaw, pausedRaw, fleetIdRaw, b0, b1, b2, b3, b10, ax0, ax1, ax2, disRaw, h1Raw] = await Promise.all([
+  const [chainHex, gtRaw, pausedRaw, fleetIdRaw, b0, b1, b2, b3, b10, ax0, ax1, ax2, disRaw, h1Raw, isGmRaw] = await Promise.all([
     provider.request({ method: "eth_chainId", params: [] }),
     ethCall(provider, worldCore, SELECTORS.gameTime),
     ethCall(provider, worldCore, SELECTORS.paused),
@@ -578,7 +598,9 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     ethCall(provider, vault, encodeSingleUint(SELECTORS.axisDemand, 2)).catch(() => "0x0"),
     shipReg ? ethCall(provider, shipReg, encodeSingleAddr(SELECTORS.hasDisabledActiveShip, account)).catch(() => "0x0") : Promise.resolve("0x0"),
     hasher ? ethCall(provider, hasher, encodeHashCoord(NOIR_H1_VECTOR.coord, NOIR_H1_VECTOR.salt)) : Promise.resolve(null),
+    worldCore && account ? ethCall(provider, worldCore, encodeSingleAddr(SELECTORS.isGM, account)).catch(() => "0x0") : Promise.resolve("0x0"),
   ]);
+  const isGM = decodeWordUint(isGmRaw, 0) !== 0n;
 
   const poseidon2Ok = Boolean(h1Raw && h1Raw.toLowerCase() === NOIR_H1_VECTOR.expectedHash);
   const fleetId = Number(decodeWordUint(fleetIdRaw, 0));
@@ -805,7 +827,7 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
         kind: isShip ? "ship" : "item",
         shipType: 101,
         itemKey: "ancient_equip",
-        title: `${isShip ? "艦船 NFT" : "裝備 NFT"} #${tokenId}`,
+        title: `${isShip ? "艦船" : "裝備"} #${tokenId}`,
         seller: `${seller.slice(0, 6)}…${seller.slice(-4)}`,
         priceWei,
         payMode,
@@ -814,10 +836,35 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     });
   }
 
+  // v2.5.0 Silentport single-ship dispatch hydration
+  let fleetBlockedByPortDispatch = false;
+  if (fuelEcon && fleetId > 0) {
+    const blkRaw = await ethCall(provider, fuelEcon, encodeSingleUint(SELECTORS.isFleetBlockedByPortDispatch, fleetId)).catch(() => "0x0");
+    fleetBlockedByPortDispatch = decodeWordUint(blkRaw, 0) !== 0n;
+  }
+  if (fuelEcon && ships.length > 0) {
+    await Promise.all(ships.map(async (sh) => {
+      const [pdRaw, pfRaw] = await Promise.all([
+        ethCall(provider, fuelEcon, encodeSingleUint(SELECTORS.portDispatches, sh.shipId)).catch(() => null),
+        ethCall(provider, fuelEcon, encodeSingleUint(SELECTORS.pendingPortDispatchFuel, sh.shipId)).catch(() => "0x0"),
+      ]);
+      if (pdRaw && pdRaw.length >= 2 + 5 * 64) {
+        sh.portDispatched = decodeWordUint(pdRaw, 4) !== 0n;
+        sh.portDispatchFlagship = decodeWordUint(pdRaw, 3) !== 0n;
+      } else {
+        sh.portDispatched = false;
+        sh.portDispatchFlagship = false;
+      }
+      sh.pendingPortFuel = Number(decodeWordUint(pfRaw, 0) / ONE_E18);
+    }));
+  }
+
   return {
     chainId: Number(BigInt(chainHex)),
     gameTime: Number(decodeWordUint(gtRaw, 0)),
     paused: decodeWordUint(pausedRaw, 0) !== 0n,
+    isGM,
+    fleetBlockedByPortDispatch,
     poseidon2Ok,
     fleetId,
     fleetInfo,
@@ -1290,6 +1337,90 @@ export async function sendWithdrawEth({ provider, from, assetMarketplace }) {
   from = assertValidAddress(from, "from");
   assetMarketplace = assertValidAddress(assetMarketplace, "assetMarketplace");
   return sendTxAndWaitReceipt({ provider, from, to: assetMarketplace, data: SELECTORS.withdrawEth });
+}
+
+// ─── v2.5.0 SILENTPORT DISPATCH & GM RESCUE WRITES ───────────────────────────
+export async function sendDispatchShipToPort({ provider, from, fuelEconomy, shipId, isFlagship = false }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  const sid = assertPositiveInt(shipId, "shipId");
+  const data = SELECTORS.dispatchShipToPort + padUint(sid) + padUint(isFlagship ? 1 : 0);
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data });
+}
+
+export async function sendSettlePortDispatch({ provider, from, fuelEconomy, shipId }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  const sid = assertPositiveInt(shipId, "shipId");
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.settlePortDispatch, sid) });
+}
+
+export async function sendRecallShipFromPort({ provider, from, fuelEconomy, shipId }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  const sid = assertPositiveInt(shipId, "shipId");
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.recallShipFromPort, sid) });
+}
+
+export async function sendGMGrantFuel({ provider, from, resourceVault, to, amountUnits }) {
+  from = assertValidAddress(from, "from");
+  resourceVault = assertValidAddress(resourceVault, "resourceVault");
+  const target = assertValidAddress(to, "to");
+  const amt = BigInt(assertPositiveInt(amountUnits, "amountUnits")) * ONE_E18;
+  const data = SELECTORS.gmGrantFuel + padAddr(target) + padUint(amt);
+  return sendTxAndWaitReceipt({ provider, from, to: resourceVault, data });
+}
+
+export async function sendGMResetFleetCoord({ provider, from, fleetRegistry, fleetId, coordHash, sectorId }) {
+  from = assertValidAddress(from, "from");
+  fleetRegistry = assertValidAddress(fleetRegistry, "fleetRegistry");
+  const fid = assertPositiveInt(fleetId, "fleetId");
+  const sid = assertNonNegativeInt(sectorId, "sectorId");
+  const data = SELECTORS.gmResetFleetCoord + padUint(fid) + padBytes32(coordHash) + padUint(sid);
+  return sendTxAndWaitReceipt({ provider, from, to: fleetRegistry, data });
+}
+
+export async function sendGMForceFinalizePendingMove({ provider, from, navigationEngine, fleetId }) {
+  from = assertValidAddress(from, "from");
+  navigationEngine = assertValidAddress(navigationEngine, "navigationEngine");
+  const fid = assertPositiveInt(fleetId, "fleetId");
+  return sendTxAndWaitReceipt({ provider, from, to: navigationEngine, data: encodeSingleUint(SELECTORS.gmForceFinalizePendingMove, fid) });
+}
+
+export async function sendGMForceRefundBattle({ provider, from, combatEngine, challengeId }) {
+  from = assertValidAddress(from, "from");
+  combatEngine = assertValidAddress(combatEngine, "combatEngine");
+  const cid = assertPositiveInt(challengeId, "challengeId");
+  return sendTxAndWaitReceipt({ provider, from, to: combatEngine, data: encodeSingleUint(SELECTORS.gmForceRefundBattle, cid) });
+}
+
+export async function sendGMForceCancelOrder({ provider, from, marketExchange, orderId, isDeepSpace = false }) {
+  from = assertValidAddress(from, "from");
+  marketExchange = assertValidAddress(marketExchange, "marketExchange");
+  const oid = assertPositiveInt(orderId, "orderId");
+  const sel = isDeepSpace ? SELECTORS.gmForceCancelDeepSpaceOrder : SELECTORS.gmForceCancelSectorOrder;
+  return sendTxAndWaitReceipt({ provider, from, to: marketExchange, data: encodeSingleUint(sel, oid) });
+}
+
+export async function sendGMForceUnstakeShip({ provider, from, miningStakeManager, shipId }) {
+  from = assertValidAddress(from, "from");
+  miningStakeManager = assertValidAddress(miningStakeManager, "miningStakeManager");
+  const sid = assertPositiveInt(shipId, "shipId");
+  return sendTxAndWaitReceipt({ provider, from, to: miningStakeManager, data: encodeSingleUint(SELECTORS.gmForceUnstakeShip, sid) });
+}
+
+export async function sendGMForceCompleteTow({ provider, from, combatRadar, fleetId }) {
+  from = assertValidAddress(from, "from");
+  combatRadar = assertValidAddress(combatRadar, "combatRadar");
+  const fid = assertPositiveInt(fleetId, "fleetId");
+  return sendTxAndWaitReceipt({ provider, from, to: combatRadar, data: encodeSingleUint(SELECTORS.gmForceCompleteTow, fid) });
+}
+
+export async function sendGMForceRecallPortDispatch({ provider, from, fuelEconomy, shipId }) {
+  from = assertValidAddress(from, "from");
+  fuelEconomy = assertValidAddress(fuelEconomy, "fuelEconomy");
+  const sid = assertPositiveInt(shipId, "shipId");
+  return sendTxAndWaitReceipt({ provider, from, to: fuelEconomy, data: encodeSingleUint(SELECTORS.gmForceRecallPortDispatch, sid) });
 }
 
 // ─── NAMED ABI VERIFICATION & SALT UTILS ─────────────────────────────────────

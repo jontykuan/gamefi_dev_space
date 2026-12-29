@@ -88,7 +88,7 @@ contract LastmoorV23EconomyTest is Test {
         vm.prank(alice);
         aliceFleet = fleets.mintPioneer(hex"01", keccak256("alice_spawn"));
         assertEq(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), 0, "no starter FUEL pack on mintPioneer");
-        assertEq(fleets.getFleet(aliceFleet).freeDepartures, 3);
+        assertEq(fleets.getFleet(aliceFleet).freeDepartures, 10);
 
         vm.prank(bob);
         bobFleet = fleets.mintPioneer(hex"01", keccak256("bob_spawn"));

@@ -102,6 +102,7 @@ interface IWorldCore {
     function gameTime() external view returns (uint64);
     function modules(bytes32 key) external view returns (address);
     function isModule(address caller) external view returns (bool);
+    function isGM(address caller) external view returns (bool);
 }
 
 interface IResourceVault {

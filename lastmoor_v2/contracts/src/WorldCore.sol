@@ -9,6 +9,7 @@ contract WorldCore is Ownable {
     bool public paused;
     uint64 public pausedAt;
     uint64 public totalPausedTime;
+    address public gm;
 
     mapping(bytes32 => address) public modules;
     mapping(address => bool) public isModule;
@@ -22,13 +23,27 @@ contract WorldCore is Ownable {
     event Paused(uint64 pausedAt);
     event Unpaused(uint64 resumedAt, uint64 pauseDuration, uint64 totalPausedTime);
     event ModuleSet(bytes32 indexed key, address indexed previousImpl, address indexed newImpl);
+    event GMUpdated(address indexed previousGM, address indexed newGM);
 
     modifier whenPaused() {
         if (!paused) revert MustBePaused();
         _;
     }
 
-    constructor(address initialOwner) Ownable(initialOwner) {}
+    constructor(address initialOwner) Ownable(initialOwner) {
+        gm = initialOwner;
+    }
+
+    function isGM(address addr) external view returns (bool) {
+        return addr == gm || addr == owner();
+    }
+
+    function setGM(address newGM) external onlyOwner {
+        if (newGM == address(0)) revert ZeroAddress();
+        address prev = gm;
+        gm = newGM;
+        emit GMUpdated(prev, newGM);
+    }
 
     function gameTime() external view returns (uint64) {
         if (paused) {

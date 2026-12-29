@@ -217,6 +217,99 @@ contract FuelEconomy is IFuelEconomy {
         emit PortRepairClaimed(epoch, msg.sender, fid, reward);
     }
 
+    // ─── K Ruling v2.4.3 #2: Single-Ship Silentport Dispatch (Auto-Settled FUEL) ───
+    struct PortDispatch {
+        address owner;
+        uint256 fleetId;
+        uint64 startedAt;
+        uint64 lastSettledAt;
+        bool isFlagship;
+        bool active;
+    }
+
+    uint256 public constant PORT_DISPATCH_FUEL_PER_HOUR = 120e18;
+    mapping(uint256 => PortDispatch) public portDispatches;
+    mapping(uint256 => uint256) public fleetFlagshipDispatched;
+
+    event ShipDispatchedToPort(uint256 indexed shipId, uint256 indexed fleetId, address indexed owner, bool isFlagship);
+    event PortDispatchSettled(uint256 indexed shipId, address indexed owner, uint256 fuelMinted);
+    event ShipRecalledFromPort(uint256 indexed shipId, uint256 indexed fleetId, address indexed owner, uint256 fuelMinted);
+
+    function isFleetBlockedByPortDispatch(uint256 fleetId) external view returns (bool) {
+        return fleetFlagshipDispatched[fleetId] > 0;
+    }
+
+    function pendingPortDispatchFuel(uint256 shipId) public view returns (uint256) {
+        PortDispatch memory d = portDispatches[shipId];
+        if (!d.active) return 0;
+        uint64 gt = worldCore.gameTime();
+        if (gt <= d.lastSettledAt) return 0;
+        return (uint256(gt - d.lastSettledAt) * PORT_DISPATCH_FUEL_PER_HOUR) / 3600;
+    }
+
+    function dispatchShipToPort(uint256 shipId, bool isFlagship) external whenNotPaused {
+        if (portDispatches[shipId].active) revert AlreadyJoinedEpoch();
+        IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        uint256 fid = fleets.ownerFleetId(msg.sender);
+        if (fid == 0) revert FleetNotActive();
+        IFleetRegistry.Fleet memory f = fleets.getFleet(fid);
+        if (f.owner != msg.sender) revert NotFleetOwner();
+        if (f.sectorId != LastmoorKeys.MAIN_SECTOR_ID) revert MustBeInSilentport();
+
+        uint64 gt = worldCore.gameTime();
+        portDispatches[shipId] = PortDispatch({
+            owner: msg.sender,
+            fleetId: fid,
+            startedAt: gt,
+            lastSettledAt: gt,
+            isFlagship: isFlagship,
+            active: true
+        });
+        if (isFlagship) {
+            fleetFlagshipDispatched[fid] += 1;
+        }
+        emit ShipDispatchedToPort(shipId, fid, msg.sender, isFlagship);
+    }
+
+    function settlePortDispatch(uint256 shipId) public whenNotPaused returns (uint256 minted) {
+        PortDispatch storage d = portDispatches[shipId];
+        if (!d.active) revert NothingToClaim();
+        minted = pendingPortDispatchFuel(shipId);
+        d.lastSettledAt = worldCore.gameTime();
+        if (minted > 0) {
+            IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
+                .mintResource(d.owner, LastmoorKeys.ID_FUEL, minted);
+        }
+        emit PortDispatchSettled(shipId, d.owner, minted);
+    }
+
+    function recallShipFromPort(uint256 shipId) external whenNotPaused returns (uint256 minted) {
+        PortDispatch storage d = portDispatches[shipId];
+        if (!d.active) revert NothingToClaim();
+        if (d.owner != msg.sender) revert NotFleetOwner();
+        minted = settlePortDispatch(shipId);
+        uint256 fid = d.fleetId;
+        if (d.isFlagship && fleetFlagshipDispatched[fid] > 0) {
+            fleetFlagshipDispatched[fid] -= 1;
+        }
+        d.active = false;
+        emit ShipRecalledFromPort(shipId, fid, msg.sender, minted);
+    }
+
+    /// @notice GM rescue: forcefully recalls a stuck flagship dispatch from Silentport.
+    function gmForceRecallPortDispatch(uint256 shipId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotFleetOwner();
+        PortDispatch storage d = portDispatches[shipId];
+        if (!d.active) revert NothingToClaim();
+        uint256 fid = d.fleetId;
+        address ownerAddr = d.owner;
+        if (d.isFlagship && fleetFlagshipDispatched[fid] > 0) {
+            fleetFlagshipDispatched[fid] -= 1;
+        }
+        d.active = false;
+        emit ShipRecalledFromPort(shipId, fid, ownerAddr, 0);
+    }
+
     function _checkpointFuel() internal {
         uint64 gt = worldCore.gameTime();
         uint64 prev = lastCheckpointAt;

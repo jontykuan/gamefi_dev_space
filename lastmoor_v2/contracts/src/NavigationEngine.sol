@@ -76,7 +76,7 @@ contract NavigationEngine is EIP712, INavigationEngine {
 
     uint64 public secondsPerUnit = 10;
     uint256 public keeperTipWei = 1e13;
-    uint16 public weightNewPlanet = 2000;
+    uint16 public weightNewPlanet = 3500;
     uint16 public weightDerelictFleet = 1000;
     uint16 public weightAbandonedPlanet = 500;
     uint16 public weightAbandonedStation = 500;
@@ -283,6 +283,30 @@ contract NavigationEngine is EIP712, INavigationEngine {
         emit ExploreFinalized(fleetId, ExploreOutcome.EMPTY, 0, 0, msg.sender, escrow, 0);
     }
 
+    event GMPendingMoveFinalized(uint256 indexed fleetId, address indexed player, uint256 escrowRefunded);
+
+    /// @notice GM rescue: forcefully settles a stuck pendingMove, completes relocation, and refunds any ETH escrow to player.
+    function gmForceFinalizePendingMove(uint256 fleetId) external {
+        if (!worldCore.isGM(msg.sender)) revert NotFleetOwner();
+        PendingMove storage pm = pendingMoves[fleetId];
+        if (!pm.active) revert MoveNotActive();
+        if (!pm.moveCompleted) {
+            pm.moveCompleted = true;
+            IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY)).completeFleetMove(
+                fleetId, pm.newCoordHash, pm.newSectorId
+            );
+            emit MoveCompleted(fleetId, pm.newCoordHash, pm.newSectorId, msg.sender);
+        }
+        pm.exploreFinalized = true;
+        pm.active = false;
+        uint256 escrow = pm.gasEscrowWei;
+        pm.gasEscrowWei = 0;
+        if (escrow > 0) {
+            _sendEth(pm.player, escrow);
+        }
+        emit GMPendingMoveFinalized(fleetId, pm.player, escrow);
+    }
+
     /// @notice Reclaims 100% ETH escrow if fleet became derelict or ownership changed.
     function cancelStaleEscrow(uint256 fleetId) external {
         PendingMove storage pm = pendingMoves[fleetId];
@@ -394,10 +418,7 @@ contract NavigationEngine is EIP712, INavigationEngine {
             }
         }
 
-        useFreeDeparture = (
-            f.sectorId == LastmoorKeys.MAIN_SECTOR_ID && newSectorId != LastmoorKeys.MAIN_SECTOR_ID
-                && f.freeDepartures > 0 && manhattan <= LastmoorKeys.MAX_FREE_DEPARTURE_MANHATTAN
-        );
+        useFreeDeparture = (f.freeDepartures > 0 && manhattan <= LastmoorKeys.MAX_FREE_DEPARTURE_MANHATTAN);
         if (!useFreeDeparture) {
             address vault = worldCore.modules(LastmoorKeys.RESOURCE_VAULT);
             if (vault != address(0)) {

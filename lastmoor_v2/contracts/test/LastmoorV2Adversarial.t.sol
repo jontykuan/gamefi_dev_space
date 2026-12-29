@@ -351,7 +351,7 @@ contract LastmoorV2AdversarialTest is Test {
 
         vm.prank(alice);
         nav.initiateMove(fid, hex"00", keccak256("far"), S2, [uint32(30), uint32(20), uint32(15)], emptyIntent, "");
-        assertEq(fleets.getFleet(fid).freeDepartures, 3, ">64 cells must not use free departure ticket");
+        assertEq(fleets.getFleet(fid).freeDepartures, 10, ">64 cells must not use free departure ticket");
         assertLt(vault.balanceOf(alice, LastmoorKeys.ID_FUEL), fuelBefore, ">64 cells must burn 3-axis fuel");
 
         // T1 Lifetime Port Repair cap on FuelEconomy (5,000e18 = 5 solo hourly epochs of 1,000e18)

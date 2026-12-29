@@ -22,7 +22,7 @@ contract FleetRegistry is ERC721, IFleetRegistry {
 
     uint16 internal constant MAX_DURABILITY_BPS = 10_000;
     uint16 internal constant MIN_MOVE_DURABILITY_BPS = 2_000;
-    uint8 internal constant INITIAL_FREE_DEPARTURES = 3;
+    uint8 internal constant INITIAL_FREE_DEPARTURES = 10;
     uint64 internal constant DERELICT_INACTIVITY = 14 days;
     uint64 internal constant PURGE_INACTIVITY = 28 days;
     uint256 internal constant EMERGENCY_SELF_REPAIR_COST = 200e18;
@@ -140,6 +140,17 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         emit TieredFleetMinted(fleetId, to, tier, sectorId);
     }
 
+    event GMFleetCoordReset(uint256 indexed fleetId, bytes32 newCoordHash, uint64 newSectorId);
+
+    /// @notice GM rescue: resets a stuck fleet (e.g. lost salt/vault passphrase) to a known coordHash & sector and restores ACTIVE.
+    function gmResetFleetCoord(uint256 fleetId, bytes32 newCoordHash, uint64 newSectorId) external {
+        if (!worldCore.isGM(msg.sender)) revert Unauthorized();
+        Fleet storage f = _fleets[fleetId];
+        if (f.owner == address(0)) revert InvalidState();
+        _relocateFleet(f, fleetId, newCoordHash, newSectorId, f.status);
+        emit GMFleetCoordReset(fleetId, newCoordHash, newSectorId);
+    }
+
     function setRadarDelegate(uint256 fleetId, address delegate) external whenNotPaused {
         Fleet storage f = _requireFleetOwner(fleetId);
         f.radarDelegate = delegate;
@@ -212,6 +223,11 @@ contract FleetRegistry is ERC721, IFleetRegistry {
         address shipReg = _mod(LastmoorKeys.SHIP_REGISTRY);
         if (shipReg != address(0) && IShipRegistry(shipReg).hasDisabledActiveShip(f.owner)) {
             revert DisabledShipInFleet();
+        }
+        address fuelEcon = _mod(LastmoorKeys.FUEL_ECONOMY);
+        if (fuelEcon != address(0)) {
+            (bool okDisp, bytes memory retDisp) = fuelEcon.staticcall(abi.encodeWithSignature("isFleetBlockedByPortDispatch(uint256)", fleetId));
+            if (okDisp && retDisp.length >= 32 && abi.decode(retDisp, (bool))) revert InvalidState();
         }
         if (consumeFreeDeparture) {
             if (f.freeDepartures == 0) revert InvalidState();
