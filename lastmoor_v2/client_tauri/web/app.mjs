@@ -72,6 +72,7 @@ import {
   tauriVaultSaveCombatSalt,
 } from "./src/tauri-bridge.mjs";
 import {
+  MAIN_SECTOR_ID,
   buildSpawnCircuitInputs,
   buildMoveAbsCircuitInputs,
   buildRadarEvadeCircuitInputs,
@@ -81,6 +82,11 @@ import {
   hasEncryptedFleetSecret,
   saveFleetSecretEncrypted,
   loadFleetSecretEncrypted,
+  hasPendingFleetSecret,
+  savePendingFleetSecretEncrypted,
+  loadPendingFleetSecretEncrypted,
+  clearPendingFleetSecret,
+  promotePendingFleetSecret,
   exportFleetSecretBackup,
   importFleetSecretBackup,
 } from "./src/fleet-secret-store.mjs";
@@ -189,6 +195,10 @@ const state = {
   derelict: false,
   p2pLocked: false,
   movingEtaGt: null,
+  pendingMove: null,
+  pendingMoveDest: null,
+  pendingMoveStartGt: null,
+  portRepair: null,
 
   resources: { 0: 12480, 1: 4820, 2: 640, 3: 1150, 10: 2 },
   t3Resources: { t3_antimatter: 12, t3_quantum: 4, t3_void: 18 },
@@ -431,6 +441,12 @@ function invalidateLiveSession(reason) {
   state.coordSynced = false;
   state.dockedPlanetId = null;
   state.sovereignPlanetId = null;
+  state.pendingMove = null;
+  state.pendingMoveDest = null;
+  state.pendingMoveStartGt = null;
+  state.portRepair = null;
+  state.hasPendingMove = false;
+  state.movingEtaGt = 0;
   state.incomingChallenge = null;
   state.hasPendingMove = false;
   state.alliance = { name: "未加入聯盟", tag: "NONE", emblemId: 0, members: 0, proposals: [] };
@@ -461,6 +477,8 @@ async function refreshLiveChainState() {
     state.fleetId = live.fleetId;
     state.dockedPlanetId = live.dockedPlanetId;
     state.hasPendingMove = live.hasPendingMove;
+    state.pendingMove = live.pendingMove || null;
+    state.portRepair = live.portRepair || null;
     state.chainHasDisabledShip = live.hasDisabledActiveShip;
     if (live.axisRates) state.axisRates = live.axisRates;
     // WO-B4: Strict overwrite — ZERO Demo resource/item/site/alliance leakage in LIVE_CHAIN!
@@ -480,11 +498,14 @@ async function refreshLiveChainState() {
       state.delegateAddr = live.fleetInfo.radarDelegate;
       state.radarDelegateActive = !/^0x0{40}$/i.test(live.fleetInfo.radarDelegate);
 
-      // WO-B1 & WO-B4: Auto-restore durable (coord, salt) and cryptographically verify against on-chain coordHash
+      // WO-1 Dual-Slot Active/Pending Secret Restore & Auto-Promotion
       const hasher = modAddr("POSEIDON2_HASHER");
       const expectedHash = live.fleetInfo.coordHash.toLowerCase();
       let restoredOk = false;
       const hasEnc = hasEncryptedFleetSecret({ chainId: live.chainId, account: state.account, fleetId: live.fleetId });
+      const hasPendEnc = hasPendingFleetSecret({ chainId: live.chainId, account: state.account, fleetId: live.fleetId });
+
+      // 1) Try Active encrypted slot
       if (hasEnc && state.vaultPassphrase && hasher) {
         const savedSecret = await loadFleetSecretEncrypted({
           chainId: live.chainId,
@@ -504,6 +525,52 @@ async function refreshLiveChainState() {
           }
         }
       }
+
+      // 2) Try Pending encrypted slot (auto-promote when completeMove / selfFinalize updated on-chain coordHash!)
+      if (!restoredOk && hasPendEnc && state.vaultPassphrase && hasher) {
+        const pendSecret = await loadPendingFleetSecretEncrypted({
+          chainId: live.chainId,
+          account: state.account,
+          fleetId: live.fleetId,
+          passphrase: state.vaultPassphrase,
+        }).catch(() => null);
+        if (pendSecret) {
+          const pHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: pendSecret.coord, salt: pendSecret.salt }).catch(() => null);
+          if (pHash && pHash.toLowerCase() === expectedHash) {
+            await promotePendingFleetSecret({
+              chainId: live.chainId,
+              account: state.account,
+              fleetId: live.fleetId,
+              passphrase: state.vaultPassphrase,
+            }).catch(() => {});
+            state.coord = [...pendSecret.coord];
+            state.salt = pendSecret.salt;
+            usedSalts.add(pendSecret.salt);
+            state.pendingMoveDest = null;
+            state.coordSynced = true;
+            state.secretVerified = true;
+            restoredOk = true;
+            logTx(`[VAULT-PROMOTED] 航行結算已確認，已自動晉升新座標 (${pendSecret.coord.join(",")}) 為主密鑰。`);
+          }
+        }
+      }
+
+      // 3) If still in transit, hydrate pendingMoveDest from pending secret so map & nav show true destination
+      if (live.pendingMove?.active && hasPendEnc && state.vaultPassphrase) {
+        const pendSecret = await loadPendingFleetSecretEncrypted({
+          chainId: live.chainId,
+          account: state.account,
+          fleetId: live.fleetId,
+          passphrase: state.vaultPassphrase,
+        }).catch(() => null);
+        if (pendSecret && pendSecret.coordHash === live.pendingMove.newCoordHash.toLowerCase()) {
+          state.pendingMoveDest = [...pendSecret.coord];
+        }
+      } else if (!live.pendingMove?.active) {
+        state.pendingMoveDest = null;
+      }
+
+      // 4) Fallback to in-memory coord/salt check
       if (!restoredOk && hasher) {
         const memHash = await hashCoordOnChain({ provider: state.provider, poseidon2Hasher: hasher, coord: state.coord, salt: state.salt }).catch(() => null);
         if (memHash && memHash.toLowerCase() === expectedHash) {
@@ -561,22 +628,35 @@ async function refreshLiveChainState() {
     state.orders = live.orders;
     state.secondaryListings = live.secondaryListings;
 
-    // Clear demo planets (#101/#102/#103) and demo enemyRoster in live mode
-    state.planets = live.dockedPlanetId !== null
-      ? [{
-          id: live.dockedPlanetId,
-          name: `星球 #${live.dockedPlanetId} (LIVE)`,
-          coord: [...state.coord],
-          owner: "on-chain",
-          miningTaxBps: 0,
-          refineTaxBps: 0,
-          buildings: {},
-          sprite: "planet_barren",
-        }]
-      : [];
+    // WO-4: Always keep public Silentport Hub (主星區 4096·4096·4096) in LIVE mode, plus any docked planet
+    const livePlanets = [{
+      id: 0,
+      type: "SILENTPORT",
+      isHub: true,
+      name: "寂靜港 Silentport (公有主星區 4096·4096·4096)",
+      coord: [32772, 32772, 32772],
+      owner: "公有安全星區",
+      miningTaxBps: 0,
+      refineTaxBps: 0,
+      buildings: { portRepair: true },
+      sprite: "planet_silentport",
+    }];
+    if (live.dockedPlanetId !== null) {
+      livePlanets.push({
+        id: live.dockedPlanetId,
+        name: `星球 #${live.dockedPlanetId} (LIVE)`,
+        coord: [...state.coord],
+        owner: "on-chain",
+        miningTaxBps: 0,
+        refineTaxBps: 0,
+        buildings: {},
+        sprite: "planet_barren",
+      });
+    }
+    state.planets = livePlanets;
     state.enemyRoster = [];
     state.sovereignPlanetId = null;
-    state.movingEtaGt = 0;
+    state.movingEtaGt = live.pendingMove?.active ? live.pendingMove.arrivalGameTime : 0;
     state.p2pLocked = false;
     state.derelict = false;
 
@@ -707,22 +787,40 @@ function hasAnyDisabledShip() {
   if (isLive() && state.chainHasDisabledShip) return true;
   return state.ships.some((s) => isDisabledShip(s.durability, s.maxDurability));
 }
+function fmtEtaSec(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
+}
 function computeMoveFuelQuote(from, to) {
   const dx = Math.abs(to[0] - from[0]);
   const dy = Math.abs(to[1] - from[1]);
   const dz = Math.abs(to[2] - from[2]);
   const dist = dx + dy + dz;
-  if (dist === 0) return { dist: 0, free: true, fuel: 0 };
-  if (state.freeDeparturesLeft > 0 && dist <= 64) return { dist, free: true, fuel: 0 };
+  const fromSector = coordToSector(from);
+  const toSector = coordToSector(to);
+  const leavingMainSector = fromSector === MAIN_SECTOR_ID && toSector !== MAIN_SECTOR_ID;
+  const intraMainSector = fromSector === MAIN_SECTOR_ID && toSector === MAIN_SECTOR_ID;
+  if (dist === 0) return { dist: 0, free: true, fuel: 0, leavingMainSector: false, intraMainSector };
+  // Contract rule (NavigationEngine._verifyAndChargeMove): free departure ONLY when leaving MAIN_SECTOR_ID & dist <= 64
+  if (state.freeDeparturesLeft > 0 && leavingMainSector && dist <= 64) {
+    return { dist, free: true, fuel: 0, leavingMainSector: true, intraMainSector: false };
+  }
   const weighted = dx * state.axisRates.x + dy * state.axisRates.y + dz * state.axisRates.z;
-  return { dist, free: false, fuel: Math.ceil(weighted * 5) };
+  return { dist, free: false, fuel: Math.ceil(weighted * 5), leavingMainSector, intraMainSector };
 }
 function resolveFleetState() {
   if (state.worldPaused) return { text: "PAUSED (FROZEN)", cls: "amber", led: "warn" };
   if (state.derelict) return { text: "遺棄 DERELICT", cls: "crimson", led: "danger" };
   if (state.p2pLocked) return { text: "P2P 鎖定", cls: "crimson", led: "danger" };
   if (state.incomingChallenge?.stage === "LOCKED") return { text: "交戰鎖定", cls: "crimson", led: "danger" };
-  if (state.hasPendingMove || (state.movingEtaGt && state.movingEtaGt > state.gameTime)) return { text: "航行中", cls: "amber", led: "warn" };
+  if (state.pendingMove?.active || state.hasPendingMove || (state.movingEtaGt && state.movingEtaGt > state.gameTime)) {
+    const arr = state.pendingMove?.arrivalGameTime || state.movingEtaGt || 0;
+    const rem = arr > state.gameTime ? arr - state.gameTime : 0;
+    const txt = rem > 0 ? `航行中 ETA ${fmtEtaSec(rem)}` : (state.pendingMove?.moveCompleted ? "待探索結算" : "已抵達 · 可完成航行");
+    return { text: txt, cls: "amber", led: "warn" };
+  }
   if (hasAnyDisabledShip()) return { text: "≤20% 癱瘓鎖定", cls: "crimson", led: "danger" };
   if (state.dockedPlanetId !== null) {
     const p = state.planets.find((x) => x.id === state.dockedPlanetId);
@@ -1019,15 +1117,41 @@ function initStarMap() {
     }
     ctx.restore();
 
+    const activeDest = (state.pendingMove?.active && state.pendingMoveDest) ? state.pendingMoveDest : tgtCoord;
+    const activeDestPt = project(activeDest);
     ctx.save();
     ctx.setLineDash([6 * dpr, 5 * dpr]);
-    ctx.strokeStyle = "#FBBF24";
-    ctx.lineWidth = 1.6 * dpr;
-    const midPt = project([tgtCoord[0], state.coord[1], state.coord[2]]);
-    const xyPt = project([tgtCoord[0], tgtCoord[1], state.coord[2]]);
+    if (state.pendingMove?.active) {
+      ctx.lineDashOffset = -(now * 0.03 * dpr);
+      ctx.strokeStyle = "#38BDF8";
+      ctx.lineWidth = 2.0 * dpr;
+    } else {
+      ctx.strokeStyle = "#FBBF24";
+      ctx.lineWidth = 1.6 * dpr;
+    }
+    const midPt = project([activeDest[0], state.coord[1], state.coord[2]]);
+    const xyPt = project([activeDest[0], activeDest[1], state.coord[2]]);
     ctx.beginPath();
-    ctx.moveTo(fleetPt.sx, fleetPt.sy); ctx.lineTo(midPt.sx, midPt.sy); ctx.lineTo(xyPt.sx, xyPt.sy); ctx.lineTo(tgtPt.sx, tgtPt.sy);
+    ctx.moveTo(fleetPt.sx, fleetPt.sy); ctx.lineTo(midPt.sx, midPt.sy); ctx.lineTo(xyPt.sx, xyPt.sy); ctx.lineTo(activeDestPt.sx, activeDestPt.sy);
     ctx.stroke();
+    if (state.pendingMove?.active) {
+      const arr = state.pendingMove.arrivalGameTime || 0;
+      const rem = Math.max(0, arr - state.gameTime);
+      const totalEst = Math.max(10, manhattan(state.coord, activeDest) * 10);
+      const prog = Math.min(1, Math.max(0.05, 1 - rem / totalEst));
+      const px = fleetPt.sx + (activeDestPt.sx - fleetPt.sx) * prog;
+      const py = fleetPt.sy + (activeDestPt.sy - fleetPt.sy) * prog;
+      const pulse = 5 + Math.sin(now * 0.006) * 2.5;
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#38BDF8";
+      ctx.beginPath(); ctx.arc(px, py, 4.5 * dpr, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+      ctx.lineWidth = 1.4 * dpr;
+      ctx.beginPath(); ctx.arc(px, py, pulse * dpr, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#FBBF24";
+      ctx.font = `600 ${11 * dpr}px "JetBrains Mono", monospace`;
+      ctx.fillText(rem > 0 ? `TRANSIT ETA ${fmtEtaSec(rem)}` : "ARRIVED · READY", px + 10 * dpr, py - 6 * dpr);
+    }
     ctx.restore();
 
     ctx.strokeStyle = "#FBBF24";
@@ -1248,8 +1372,18 @@ function renderFleetRoster(body) {
       <button class="primary" id="btnMintPioneer" style="width:100%;">鑄造先驅艦並啟航 (mintPioneer)</button>
     </div>` : "";
 
+  const inSilentport = coordToSector(state.coord) === MAIN_SECTOR_ID;
+  const newcomerGuide = isLive() && state.fleetId > 0 && inSilentport && Number(state.resources[0] || 0) === 0
+    ? `<div class="notice-box emerald" style="line-height:1.6;">
+        <strong>寂靜港新手啟航引導（目前 FUEL = 0）</strong><br/>
+        1. <b>免費離港探索</b>：至 [1] 艦隊 → 航行導航，輸入主星區外（任一軸 &lt;32768 或 &gt;32775）且曼哈頓距離 ≤64 格座標（剩餘 ${state.freeDeparturesLeft}/3 次免費）。<br/>
+        2. <b>領取起始 FUEL</b>：至 [1] 艦隊 → 維修救援，點擊「加入港口維修池」，每小時整點結算後即可領取 FUEL 補貼。
+      </div>`
+    : "";
+
   body.innerHTML = `
     ${spawnPanel}
+    ${newcomerGuide}
     <div class="sec-box">
       <div class="sec-head"><span>現役艦隊編組（${state.ships.length} 艘）</span><span class="mono">FLEET #${state.fleetId}</span></div>
       <div class="item-list">${rows}</div>
@@ -1273,6 +1407,15 @@ function renderFleetRoster(body) {
       Number($("spawnY")?.value ?? 32768),
       Number($("spawnZ")?.value ?? 32768),
     ], "spawnCoord");
+    if (isLive()) {
+      try {
+        ensureVaultPassphrase("鑄造先驅艦前請先設定金庫密碼（AES-256-GCM，至少 4 字元），未設定將阻斷鑄造以防座標密鑰遺失：");
+      } catch (e) {
+        logTx(`[VAULT-BLOCK] ${e.message}`);
+        renderAll();
+        return;
+      }
+    }
     runGuardedAction("FleetRegistry.mintPioneer", {
       proveFn: async () => {
         const spawnSalt = generateBrowserFreshSalt(usedSalts);
@@ -1285,7 +1428,7 @@ function renderFleetRoster(body) {
           player: state.account,
           chainId: state.chainId,
         });
-        logTx("[ZK-WASM] 正在 Web Worker 產生 spawn UltraHonk (evm) 證明…");
+        logTx("[ZK-WASM] 正在 Web Worker 產生 spawn Groth16 (256B) 證明…");
         const proofOut = await proveCircuitWasm({ circuitName: "spawn", inputs, timeoutMs: 120_000 });
         return { proofHex: proofOut.proofHex, spawnSalt, coordHash };
       },
@@ -1389,13 +1532,23 @@ function renderFleetRepair(body) {
         <input type="number" id="craftBeaconPlanetId" min="0" value="${state.dockedPlanetId ?? 0}" />
         <button id="btnCraftTowBeacon">鑄造拖曳信標 (craftTowBeacon)</button>
       </div>
+      <div class="notice-box" style="margin-bottom:6px;">
+        ${(() => {
+          const curEp = state.portRepair?.currentEpoch ?? Math.floor(state.gameTime / 3600);
+          const endsIn = state.portRepair?.epochEndsInSec ?? (3600 - (state.gameTime % 3600));
+          const joinedCur = Boolean(state.portRepair?.joinedCurrentEpoch);
+          const claimablePrev = Boolean(state.portRepair?.claimablePrevEpoch);
+          const prevEp = Math.max(0, curEp - 1);
+          return `寂靜港維修池｜本期 <b>#${curEp}</b>（剩餘 <b>${fmtEtaSec(endsIn)}</b> 結算）｜${joinedCur ? "已加入本期，請等整點後領取" : "本期尚未加入"}${claimablePrev ? `｜<span style="color:var(--accent-emerald);">上期 #${prevEp} 可立即領取！</span>` : ""}`;
+        })()}
+      </div>
       <div class="form-row">
-        <label>維修池期數</label>
-        <input type="number" id="claimRepairEpoch" min="0" value="0" />
+        <label>領取期數</label>
+        <input type="number" id="claimRepairEpoch" min="0" value="${Math.max(0, (state.portRepair?.currentEpoch ?? Math.floor(state.gameTime / 3600)) - 1)}" />
         <button id="btnClaimPortRepair">領取維修補貼 (claimPortRepair)</button>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="primary" id="btnJoinPortRepair" style="flex:1;">加入港口維修池 (joinPortRepair)</button>
+        <button class="primary" id="btnJoinPortRepair" style="flex:1;" ${state.portRepair?.joinedCurrentEpoch ? "disabled" : ""}>${state.portRepair?.joinedCurrentEpoch ? "已加入本期維修池（待整點結算）" : "加入港口維修池 (joinPortRepair)"}</button>
         ${!isLive() ? `<button id="btnSimDamage">模擬戰損</button>` : ""}
       </div>
     </div>`;
@@ -1494,41 +1647,65 @@ function renderFleetRepair(body) {
   });
 }
 
+function computeNavBlockReason(quote) {
+  if (isLive() && !state.poseidon2LiveVerified) return "Poseidon2 Noir H1 鏈上校驗失敗，已硬性阻斷航行";
+  if (isLive() && !state.secretVerified) return "本地密鑰未驗證（請先至 [6] 系統 → 金鑰委託 解鎖或匯入密鑰）";
+  if (state.pendingMove?.active) return "艦隊目前已有待決航行進行中，請先等待抵達並完成結算";
+  if (state.p2pLocked) return "P2P 深空掛單鎖定中，無法航行";
+  if (state.incomingChallenge?.stage === "LOCKED") return "交戰空間鎖定中，無法航行";
+  if (hasAnyDisabledShip()) return "艦隊含 ≤20% 癱瘓船隻，已阻斷航行（請先至 [1] 艦隊 → 維修救援 處理）";
+  if (quote.dist === 0) return "目標座標與當前位置相同";
+  if (!quote.free && Number(state.resources[0] || 0) < quote.fuel) {
+    if (quote.intraMainSector && state.freeDeparturesLeft > 0) {
+      return "免費啟航僅限離開寂靜港主星區（座標需 <32768 或 >32775 且 ≤64 格）；主星區內移動需消耗 FUEL（目前不足）。";
+    }
+    if (quote.leavingMainSector && quote.dist > 64 && state.freeDeparturesLeft > 0) {
+      return `免費啟航上限為 64 格（目前 ${quote.dist} 格超過上限），需消耗 ${quote.fuel} FUEL。`;
+    }
+    return `FUEL 不足（需 ${quote.fuel}，目前 ${Number(state.resources[0] || 0)}）。可先至 [1] 艦隊 → 維修救援 參加寂靜港維修池領取 FUEL。`;
+  }
+  return null;
+}
+
 function renderFleetNav(body) {
   const tgt = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
   const quote = computeMoveFuelQuote(state.coord, tgt);
   const dz = tgt[2] - state.coord[2];
-  const blockedReason = isLive() && !state.poseidon2LiveVerified
-    ? "Poseidon2 Noir H1 鏈上校驗失敗，已硬性阻斷航行"
-    : state.p2pLocked
-      ? "P2P 深空掛單鎖定中，無法航行"
-      : state.incomingChallenge?.stage === "LOCKED"
-        ? "交戰空間鎖定中，無法航行"
-        : hasAnyDisabledShip()
-          ? "艦隊含 ≤20% 癱瘓船隻，已阻斷航行（請先至 [1] 艦隊 → 維修救援 處理）"
-          : quote.dist === 0
-            ? "目標座標與當前位置相同"
-            : null;
+  const blockedReason = computeNavBlockReason(quote);
+  const pm = state.pendingMove?.active ? state.pendingMove : null;
+  const etaRem = pm ? Math.max(0, pm.arrivalGameTime - state.gameTime) : 0;
+  const graceRem = pm ? Math.max(0, (pm.arrivalGameTime + 3600) - state.gameTime) : 0;
+  const canComplete = isLive() ? Boolean(pm && !pm.moveCompleted && etaRem === 0) : true;
+  const canSelfFinalize = isLive() ? Boolean(pm && graceRem === 0) : true;
+
+  const transitBanner = pm
+    ? `<div class="notice-box amber" id="navTransitBanner">
+        <strong>待決航行追蹤（鏈上 pendingMoves）</strong><br/>
+        目標座標：${state.pendingMoveDest ? `(${state.pendingMoveDest.join(",")})` : "加密待解鎖"} · 狀態：${pm.moveCompleted ? "已抵達，待探索結算" : (etaRem > 0 ? `航行中 · 剩餘 ETA <b>${fmtEtaSec(etaRem)}</b>` : "<b style='color:var(--accent-emerald);'>已抵達！請點擊「完成航行」</b>")}<br/>
+        selfFinalize 寬限期：${graceRem > 0 ? `剩餘 ${fmtEtaSec(graceRem)}（抵達後 1 小時解鎖）` : "<b style='color:var(--accent-emerald);'>已解鎖，可執行 selfFinalize</b>"}
+      </div>`
+    : "";
 
   body.innerHTML = `
+    ${transitBanner}
     <div class="sec-box">
-      <div class="sec-head"><span>純座標式航行計算（前端輔助）</span><span class="mono">ΔZ ${dz >= 0 ? "+" : ""}${dz}</span></div>
+      <div class="sec-head"><span>純座標式航行計算（前端輔助）</span><span class="mono" id="navDzBadge">ΔZ ${dz >= 0 ? "+" : ""}${dz}</span></div>
       <div class="coord-inputs">
         <div class="coord-field"><span>目標 X</span><input type="number" id="navTx" min="0" max="65535" value="${tgt[0]}" /></div>
         <div class="coord-field"><span>目標 Y</span><input type="number" id="navTy" min="0" max="65535" value="${tgt[1]}" /></div>
         <div class="coord-field"><span>目標 Z</span><input type="number" id="navTz" min="0" max="65535" value="${tgt[2]}" /></div>
       </div>
-      <div class="kv-grid">
+      <div class="kv-grid" id="navQuoteGrid">
         <div class="kv"><span class="k">當前座標</span><span class="v">(${state.coord.join(",")})</span></div>
-        <div class="kv"><span class="k">曼哈頓距離</span><span class="v">${quote.dist} 格</span></div>
-        <div class="kv"><span class="k">免費啟航額度</span><span class="v">${state.freeDeparturesLeft}/3 (≤64格)</span></div>
-        <div class="kv"><span class="k">預估 FUEL</span><span class="v" style="color:var(--accent-amber);">${quote.free ? "0 (免費啟航)" : quote.fuel.toLocaleString("en-US")}</span></div>
+        <div class="kv"><span class="k">曼哈頓距離</span><span class="v" id="navDistVal">${quote.dist} 格（約 ${fmtEtaSec(quote.dist * 10)}）</span></div>
+        <div class="kv"><span class="k">免費啟航額度</span><span class="v">${state.freeDeparturesLeft}/3 (限離主星區 ≤64格)</span></div>
+        <div class="kv"><span class="k">預估 FUEL</span><span class="v" id="navFuelVal" style="color:var(--accent-amber);">${quote.free ? "0 (免費離港)" : quote.fuel.toLocaleString("en-US")}</span></div>
       </div>
-      ${blockedReason ? `<div class="notice-box danger">${blockedReason}</div>` : `<div class="notice-box">航行完成後將自動輪替 Salt 並鎖定新 Z 軸可視切片 (${tgt[2]} ±2)。</div>`}
+      <div id="navNoticeBox" class="notice-box ${blockedReason ? "danger" : ""}">${blockedReason || `抵達並結算後將自動把新座標/Salt 晉升為主密鑰並鎖定 Z 軸可視切片 (${tgt[2]} ±2)。`}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="primary" id="btnExecuteMove" style="flex:1;" ${blockedReason ? "disabled" : ""}>發起座標航行 (initiateMove)</button>
-        <button id="btnCompleteMove">完成航行</button>
-        <button id="btnSelfFinalize" title="需於世界未暫停時執行（whenNotPaused）">結算探索 (selfFinalize)</button>
+        <button id="btnCompleteMove" ${canComplete ? "" : "disabled"} title="${pm && etaRem > 0 ? `尚需等待 ${fmtEtaSec(etaRem)}` : "抵達後完成航行"}">${pm && !pm.moveCompleted && etaRem > 0 ? `完成航行 (${fmtEtaSec(etaRem)})` : "完成航行"}</button>
+        <button id="btnSelfFinalize" ${canSelfFinalize ? "" : "disabled"} title="抵達後滿 1 小時寬限期可自行結算探索">${pm && graceRem > 0 ? `結算探索 (${fmtEtaSec(graceRem)})` : "結算探索 (selfFinalize)"}</button>
         <button id="btnCancelEscrow" title="世界暫停豁免通道（退還逾期託管）">撤銷逾期託管</button>
       </div>
     </div>
@@ -1549,6 +1726,21 @@ function renderFleetNav(body) {
       </div>
     </div>`;
 
+  const refreshNavQuoteInPlace = () => {
+    const nextTgt = [drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz];
+    const q = computeMoveFuelQuote(state.coord, nextTgt);
+    const nextDz = nextTgt[2] - state.coord[2];
+    const blk = computeNavBlockReason(q);
+    if ($("navDzBadge")) $("navDzBadge").textContent = `ΔZ ${nextDz >= 0 ? "+" : ""}${nextDz}`;
+    if ($("navDistVal")) $("navDistVal").textContent = `${q.dist} 格（約 ${fmtEtaSec(q.dist * 10)}）`;
+    if ($("navFuelVal")) $("navFuelVal").textContent = q.free ? "0 (免費離港)" : q.fuel.toLocaleString("en-US");
+    const nb = $("navNoticeBox");
+    if (nb) {
+      nb.className = `notice-box ${blk ? "danger" : ""}`;
+      nb.textContent = blk || `抵達並結算後將自動把新座標/Salt 晉升為主密鑰並鎖定 Z 軸可視切片 (${nextTgt[2]} ±2)。`;
+    }
+    if ($("btnExecuteMove")) $("btnExecuteMove").disabled = Boolean(blk);
+  };
   ["navTx", "navTy", "navTz"].forEach((id, i) => {
     $(id)?.addEventListener("input", (e) => {
       const v = Number(e.target.value);
@@ -1556,7 +1748,7 @@ function renderFleetNav(body) {
         if (i === 0) drafts.navDraft.tx = v;
         if (i === 1) drafts.navDraft.ty = v;
         if (i === 2) drafts.navDraft.tz = v;
-        renderWorkCard();
+        refreshNavQuoteInPlace();
       }
     });
   });
@@ -1568,10 +1760,19 @@ function renderFleetNav(body) {
     });
   });
 
-  // WO-1 & WO-2: Pre-broadcast WASM ZK Worker proving (no Windows bb.exe sidecar, no false BROADCAST_UNKNOWN)
+  // WO-1: Mandatory vault passphrase gate BEFORE proving/broadcast + Dual-Slot Pending Secret persistence
   $("btnExecuteMove")?.addEventListener("click", () => {
     const dest = assertValidCoord([drafts.navDraft.tx, drafts.navDraft.ty, drafts.navDraft.tz], "targetCoord");
     const absDelta = [Math.abs(dest[0] - state.coord[0]), Math.abs(dest[1] - state.coord[1]), Math.abs(dest[2] - state.coord[2])];
+    if (isLive()) {
+      try {
+        ensureVaultPassphrase("發起航行前必須先輸入金庫密碼（AES-256-GCM，至少 4 字元），未輸入將阻斷航行以防目標座標密鑰遺失：");
+      } catch (e) {
+        logTx(`[VAULT-BLOCK] ${e.message}`);
+        renderAll();
+        return;
+      }
+    }
     runGuardedAction("NavigationEngine.initiateMove", {
       proveFn: async () => {
         const nextSalt = generateBrowserFreshSalt(usedSalts);
@@ -1593,7 +1794,7 @@ function renderFleetNav(body) {
           toCoord: dest,
           newSalt: nextSalt,
         });
-        logTx("[ZK-WASM] 正在 Web Worker 產生 move_abs UltraHonk (keccak) 證明…");
+        logTx("[ZK-WASM] 正在 Web Worker 產生 move_abs Groth16 (256B) 證明…");
         const proofOut = await proveCircuitWasm({ circuitName: "move_abs", inputs, timeoutMs: 120_000 });
         return { proofHex: proofOut.proofHex, nextSalt };
       },
@@ -1609,7 +1810,19 @@ function renderFleetNav(body) {
           nextSalt: proofCtx.nextSalt,
           absDelta,
         });
-        await rotateSaltAfterMove(dest, proofCtx.nextSalt, res.newCoordHash);
+        // WO-1: Save destination into encrypted PENDING slot (DO NOT overwrite active secret until completeMove/selfFinalize!)
+        await savePendingFleetSecretEncrypted({
+          chainId: state.chainId,
+          account: state.account,
+          fleetId: state.fleetId,
+          coord: dest,
+          salt: proofCtx.nextSalt,
+          coordHash: res.newCoordHash,
+          passphrase: state.vaultPassphrase,
+        });
+        usedSalts.add(proofCtx.nextSalt);
+        state.pendingMoveDest = [...dest];
+        logTx(`[VAULT-PENDING] 已將目標座標 (${dest.join(",")}) 與新 Salt 加密存入待決槽位；原座標主密鑰保留至結算完成。`);
         return res;
       },
       demoFn: async () => {
@@ -2806,7 +3019,9 @@ function wireEvents() {
   document.querySelectorAll(".l1-btn").forEach((btn) => btn.addEventListener("click", (e) => { e.stopPropagation(); toggleMenuGroup(btn.getAttribute("data-l1")); }));
   document.querySelectorAll(".l2-item").forEach((btn) => btn.addEventListener("click", (e) => { e.stopPropagation(); openL2(btn.getAttribute("data-l2")); }));
   document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (String(e.code || "").startsWith("Numpad")) return;
     const mapKeys = { "1": "fleet", "2": "cargo", "3": "sector", "4": "detect", "5": "alliance", "6": "system" };
     if (mapKeys[e.key]) toggleMenuGroup(mapKeys[e.key]);
     else if (e.key === "Escape") { closeAllMenus(); hideMapCallout(); closeAutopilotModal(); }
@@ -2855,9 +3070,12 @@ function wireEvents() {
 }
 
 setInterval(() => {
-  if (!isLive() && !state.worldPaused) {
+  if (!state.worldPaused) {
     state.gameTime += 1;
-    if (state.incomingChallenge) {
+    if (state.portRepair && state.portRepair.epochEndsInSec > 0) {
+      state.portRepair.epochEndsInSec = Math.max(0, state.portRepair.epochEndsInSec - 1);
+    }
+    if (!isLive() && state.incomingChallenge) {
       state.incomingChallenge.remainingSec = Math.max(0, state.incomingChallenge.remainingSec - 1);
       if (state.incomingChallenge.remainingSec === 0 && state.incomingChallenge.stage === "ESCAPE") {
         state.incomingChallenge.stage = "LOCKED";
@@ -2865,7 +3083,26 @@ setInterval(() => {
         logTx("逃逸窗口已歸零，艦隊進入空間鎖定 SPATIAL LOCKED");
       }
     }
-    renderTopHud();
+    if (!isLive() || state.pendingMove?.active) {
+      renderTopHud();
+    } else if ($("hudGameTime")) {
+      $("hudGameTime").textContent = state.gameTime.toLocaleString("en-US");
+    }
+    if (isLive() && state.pendingMove?.active && state.activeL2 === "fleet_nav") {
+      const pm = state.pendingMove;
+      const etaRem = Math.max(0, pm.arrivalGameTime - state.gameTime);
+      const graceRem = Math.max(0, (pm.arrivalGameTime + 3600) - state.gameTime);
+      const bComp = $("btnCompleteMove");
+      if (bComp) {
+        bComp.disabled = !(pm && !pm.moveCompleted && etaRem === 0);
+        bComp.textContent = pm && !pm.moveCompleted && etaRem > 0 ? `完成航行 (${fmtEtaSec(etaRem)})` : "完成航行";
+      }
+      const bSelf = $("btnSelfFinalize");
+      if (bSelf) {
+        bSelf.disabled = !(pm && graceRem === 0);
+        bSelf.textContent = pm && graceRem > 0 ? `結算探索 (${fmtEtaSec(graceRem)})` : "結算探索 (selfFinalize)";
+      }
+    }
   }
 }, 1000);
 

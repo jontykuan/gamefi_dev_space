@@ -53,6 +53,8 @@ export const SELECTORS = {
 
   joinPortRepair: "0x586e663b",
   claimPortRepair: "0xe2819629",
+  epochFleetWeight: "0x9a9c7fae",
+  epochFleetClaimed: "0x83077c80",
   upgradeFuelExtractor: "0x7f03530c",
   settlePlanetFuel: "0x66f6aebc",
   craftTowBeacon: "0xe5fd4671",
@@ -60,6 +62,7 @@ export const SELECTORS = {
   initiateMove: "0x3bbb00a7",
   keeperTipWei: "0xbc4dac15",
   hasPendingMove: "0x525998a8",
+  pendingMoves: "0x7bb3b6ee",
   quoteMoveFuel: "0xf7664f65",
   completeMove: "0x53412070",
   selfFinalize: "0x0dd83192",
@@ -558,6 +561,7 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
   const market = manifest.marketExchange || manifest.modules?.MARKET_EXCHANGE;
   const assetMkt = manifest.assetMarketplace || manifest.modules?.ASSET_MARKETPLACE;
   const hasher = manifest.poseidon2Hasher || manifest.modules?.POSEIDON2_HASHER;
+  const fuelEcon = manifest.fuelEconomy || manifest.modules?.FUEL_ECONOMY;
 
   const [chainHex, gtRaw, pausedRaw, fleetIdRaw, b0, b1, b2, b3, b10, ax0, ax1, ax2, disRaw, h1Raw] = await Promise.all([
     provider.request({ method: "eth_chainId", params: [] }),
@@ -587,15 +591,33 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
   let lastScanAt = 0;
   let activeChallengeId = 0;
   let hasPendingMove = false;
+  let pendingMove = null;
+  const gameTimeVal = Number(decodeWordUint(gtRaw, 0));
+  const currentEpoch = Math.floor(gameTimeVal / 3600);
+  const prevEpoch = currentEpoch > 0 ? currentEpoch - 1 : 0;
+  let portRepair = {
+    currentEpoch,
+    prevEpoch,
+    epochEndsInSec: 3600 - (gameTimeVal % 3600),
+    joinedCurrentEpoch: false,
+    prevEpochWeight: 0n,
+    prevEpochClaimed: false,
+    claimablePrevEpoch: false,
+  };
 
   if (fleetId > 0) {
-    const [fleetRaw, dockRaw, scanRaw, scanAtRaw, chRaw, pendRaw] = await Promise.all([
+    const enc2 = (sel, a, b) => sel + padUint(a) + padUint(b);
+    const [fleetRaw, dockRaw, scanRaw, scanAtRaw, chRaw, pendRaw, pmRaw, curW, prevW, prevC] = await Promise.all([
       ethCall(provider, fleetReg, encodeSingleUint(SELECTORS.getFleet, fleetId)).catch(() => null),
       planetMgr ? ethCall(provider, planetMgr, encodeSingleUint(SELECTORS.getDockSession, fleetId)).catch(() => null) : Promise.resolve(null),
       radar ? ethCall(provider, radar, encodeSingleUint(SELECTORS.getLastScan, fleetId)).catch(() => "0x") : Promise.resolve("0x"),
       radar ? ethCall(provider, radar, encodeSingleUint(SELECTORS.lastScanAt, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
       radar ? ethCall(provider, radar, encodeSingleUint(SELECTORS.activeChallengeForTarget, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
       navEng ? ethCall(provider, navEng, encodeSingleUint(SELECTORS.hasPendingMove, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
+      navEng ? ethCall(provider, navEng, encodeSingleUint(SELECTORS.pendingMoves, fleetId)).catch(() => null) : Promise.resolve(null),
+      fuelEcon ? ethCall(provider, fuelEcon, enc2(SELECTORS.epochFleetWeight, currentEpoch, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
+      fuelEcon && prevEpoch > 0 ? ethCall(provider, fuelEcon, enc2(SELECTORS.epochFleetWeight, prevEpoch, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
+      fuelEcon && prevEpoch > 0 ? ethCall(provider, fuelEcon, enc2(SELECTORS.epochFleetClaimed, prevEpoch, fleetId)).catch(() => "0x0") : Promise.resolve("0x0"),
     ]);
 
     if (fleetRaw && fleetRaw.length >= 2 + 11 * 64) {
@@ -626,6 +648,35 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     lastScanAt = Number(decodeWordUint(scanAtRaw, 0));
     activeChallengeId = Number(decodeWordUint(chRaw, 0));
     hasPendingMove = decodeWordUint(pendRaw, 0) !== 0n;
+    if (pmRaw && pmRaw.length >= 2 + 12 * 64) {
+      pendingMove = {
+        player: decodeWordAddr(pmRaw, 0),
+        newCoordHash: decodeWordBytes32(pmRaw, 1),
+        newSectorId: decodeWordUint(pmRaw, 2),
+        arrivalGameTime: Number(decodeWordUint(pmRaw, 3)),
+        targetDrandRound: Number(decodeWordUint(pmRaw, 4)),
+        gasEscrowWei: decodeWordUint(pmRaw, 5),
+        maxGasPrice: decodeWordUint(pmRaw, 6),
+        intentDeadline: Number(decodeWordUint(pmRaw, 7)),
+        allowedSteps: Number(decodeWordUint(pmRaw, 8)),
+        moveCompleted: decodeWordUint(pmRaw, 9) !== 0n,
+        exploreFinalized: decodeWordUint(pmRaw, 10) !== 0n,
+        active: decodeWordUint(pmRaw, 11) !== 0n,
+      };
+      if (pendingMove.active) hasPendingMove = true;
+    }
+    const curWeight = decodeWordUint(curW, 0);
+    const prevWeight = decodeWordUint(prevW, 0);
+    const prevClaimed = decodeWordUint(prevC, 0) !== 0n;
+    portRepair = {
+      currentEpoch,
+      prevEpoch,
+      epochEndsInSec: 3600 - (gameTimeVal % 3600),
+      joinedCurrentEpoch: curWeight > 0n,
+      prevEpochWeight: prevWeight,
+      prevEpochClaimed: prevClaimed,
+      claimablePrevEpoch: prevWeight > 0n && !prevClaimed,
+    };
   }
 
   // Hydrate real owned ships from ShipRegistry (bounded scan up to 64 newest IDs)
@@ -772,6 +823,8 @@ export async function fetchLiveWorldState({ provider, manifest, account }) {
     fleetInfo,
     dockedPlanetId,
     hasPendingMove,
+    pendingMove,
+    portRepair,
     hasDisabledActiveShip: decodeWordUint(disRaw, 0) !== 0n,
     axisRates: { x: normAxis(ax0), y: normAxis(ax1), z: normAxis(ax2) },
     resources: {

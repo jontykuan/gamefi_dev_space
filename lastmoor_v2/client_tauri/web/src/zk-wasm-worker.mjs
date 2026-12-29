@@ -1,7 +1,7 @@
 /**
- * Lastmoor v2.4.0 — Universal Groth16 WASM ZK Web Worker (snarkjs 0.7.5 + BN254 Poseidon2)
- * Replaces UltraHonk (3.4M gas / 7.6 KB) with Groth16 (~222K–250K gas / 256 bytes, ~14x cheaper).
- * Works identically on Windows Tauri WebView2, macOS/Linux Tauri, and standard browsers.
+ * Lastmoor v2.4.2 — Universal Groth16 WASM ZK Web Worker (snarkjs 0.7.5 + BN254 Poseidon2)
+ * Compatible with both flat { id, circuitName, inputs } and enveloped { id, type: "PROVE", payload } messages.
+ * Returns flat { id, ok: true, proofHex, publicInputs, elapsedMs, proofBytes } directly for zk-prover.mjs.
  */
 import * as snarkjs from "snarkjs";
 
@@ -56,6 +56,11 @@ function normalizeInputsForSnarkjs(inputs) {
   return out;
 }
 
+function resolveArtifactUrl(relPath, baseUrl) {
+  if (!baseUrl) return relPath;
+  return `${String(baseUrl).replace(/\/+$/, "")}${relPath}`;
+}
+
 async function loadVk(circuitName, vkUrl) {
   if (vkCache.has(circuitName)) return vkCache.get(circuitName);
   const res = await fetch(vkUrl);
@@ -65,15 +70,19 @@ async function loadVk(circuitName, vkUrl) {
   return vk;
 }
 
-async function handleProve({ circuitName, inputs }) {
+async function handleProve({ circuitName, inputs, baseUrl = "" }) {
   const art = CIRCUIT_ARTIFACTS[circuitName];
   if (!art) throw new Error(`UNKNOWN_ZK_CIRCUIT:${circuitName}`);
+
+  const wasmUrl = resolveArtifactUrl(art.wasm, baseUrl);
+  const zkeyUrl = resolveArtifactUrl(art.zkey, baseUrl);
+  const vkUrl = resolveArtifactUrl(art.vk, baseUrl);
 
   const t0 = Date.now();
   const normInputs = normalizeInputsForSnarkjs(inputs);
   const [{ proof, publicSignals }, vk] = await Promise.all([
-    snarkjs.groth16.fullProve(normInputs, art.wasm, art.zkey),
-    loadVk(circuitName, art.vk),
+    snarkjs.groth16.fullProve(normInputs, wasmUrl, zkeyUrl),
+    loadVk(circuitName, vkUrl),
   ]);
 
   // Fail-closed local self-verification before returning proof to caller
@@ -96,11 +105,14 @@ async function handleProve({ circuitName, inputs }) {
 }
 
 self.onmessage = async (event) => {
-  const { id, type, payload } = event.data || {};
-  if (type !== "PROVE") return;
+  const data = event.data || {};
+  const id = data.id;
+  // Support both flat { id, circuitName, inputs, baseUrl } and enveloped { id, type: "PROVE", payload }
+  const payload = data.type === "PROVE" && data.payload ? data.payload : data;
+  if (!payload?.circuitName) return;
   try {
     const result = await handleProve(payload);
-    self.postMessage({ id, ok: true, result });
+    self.postMessage({ id, ok: true, ...result });
   } catch (err) {
     self.postMessage({
       id,

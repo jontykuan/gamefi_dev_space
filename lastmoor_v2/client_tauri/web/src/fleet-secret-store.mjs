@@ -1,11 +1,15 @@
 /**
- * Lastmoor v2.3.15 — Encrypted Fleet Secret (coord, salt) Store (WebCrypto AES-256-GCM + PBKDF2-SHA256)
+ * Lastmoor v2.4.2 — Encrypted Fleet Secret (coord, salt) Store (WebCrypto AES-256-GCM + PBKDF2-SHA256)
+ * Dual-slot architecture:
+ *   - Active slot: currently confirmed on-chain (coord, salt, coordHash)
+ *   - Pending slot: in-transit destination (coord, salt, newCoordHash) written on initiateMove,
+ *     automatically promoted to Active once completeMove/selfFinalize updates on-chain coordHash.
  * Zero plaintext coord/salt ever written to localStorage or exported JSON backups.
- * Compatible with Tauri WebView, modern browsers, and Node 18+ WebCrypto.
  */
 import { BN254_FR } from "./v234-client.mjs";
 
-const STORAGE_PREFIX = "lastmoor.fleet_secret.v2.enc";
+const ACTIVE_STORAGE_PREFIX = "lastmoor.fleet_secret.v2.enc";
+const PENDING_STORAGE_PREFIX = "lastmoor.fleet_pending_secret.v2.enc";
 const PBKDF2_ITERATIONS = 210_000;
 
 function getCrypto() {
@@ -39,14 +43,14 @@ function fromBase64(b64) {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
-function makeKey(chainId, account, fleetId) {
+function makeKey(chainId, account, fleetId, prefix = ACTIVE_STORAGE_PREFIX) {
   const cid = Number(chainId);
   const acc = String(account || "").toLowerCase();
   const fid = Number(fleetId);
   if (!Number.isInteger(cid) || cid <= 0) throw new Error("INVALID_SECRET_CHAIN_ID");
   if (!/^0x[0-9a-f]{40}$/.test(acc)) throw new Error("INVALID_SECRET_ACCOUNT");
   if (!Number.isInteger(fid) || fid <= 0) throw new Error("INVALID_SECRET_FLEET_ID");
-  return `${STORAGE_PREFIX}:${cid}:${acc}:${fid}`;
+  return `${prefix}:${cid}:${acc}:${fid}`;
 }
 
 function assertValidPassphrase(passphrase) {
@@ -141,19 +145,19 @@ export async function decryptFleetSecretEnvelope(envelope, passphrase) {
   return validateRecord(parsed);
 }
 
+// ─── ACTIVE SECRET SLOT ──────────────────────────────────────────────────────
 export function hasEncryptedFleetSecret({ chainId, account, fleetId }) {
   const storage = getStorage();
   if (!storage) return false;
   try {
-    const key = makeKey(chainId, account, fleetId);
-    return Boolean(storage.getItem(key));
+    return Boolean(storage.getItem(makeKey(chainId, account, fleetId, ACTIVE_STORAGE_PREFIX)));
   } catch {
     return false;
   }
 }
 
 export async function saveFleetSecretEncrypted({ chainId, account, fleetId, coord, salt, coordHash = "", passphrase }) {
-  const key = makeKey(chainId, account, fleetId);
+  const key = makeKey(chainId, account, fleetId, ACTIVE_STORAGE_PREFIX);
   const envelope = await encryptFleetSecretEnvelope({ chainId, account, fleetId, coord, salt, coordHash }, passphrase);
   const storage = getStorage();
   if (storage) {
@@ -165,17 +169,67 @@ export async function saveFleetSecretEncrypted({ chainId, account, fleetId, coor
 export async function loadFleetSecretEncrypted({ chainId, account, fleetId, passphrase }) {
   const storage = getStorage();
   if (!storage) return null;
-  const key = makeKey(chainId, account, fleetId);
-  const raw = storage.getItem(key);
+  const raw = storage.getItem(makeKey(chainId, account, fleetId, ACTIVE_STORAGE_PREFIX));
   if (!raw) return null;
-  const envelope = JSON.parse(raw);
-  return decryptFleetSecretEnvelope(envelope, passphrase);
+  return decryptFleetSecretEnvelope(JSON.parse(raw), passphrase);
 }
 
+// ─── PENDING (IN-TRANSIT) SECRET SLOT ────────────────────────────────────────
+export function hasPendingFleetSecret({ chainId, account, fleetId }) {
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    return Boolean(storage.getItem(makeKey(chainId, account, fleetId, PENDING_STORAGE_PREFIX)));
+  } catch {
+    return false;
+  }
+}
+
+export async function savePendingFleetSecretEncrypted({ chainId, account, fleetId, coord, salt, coordHash = "", passphrase }) {
+  const key = makeKey(chainId, account, fleetId, PENDING_STORAGE_PREFIX);
+  const envelope = await encryptFleetSecretEnvelope({ chainId, account, fleetId, coord, salt, coordHash }, passphrase);
+  const storage = getStorage();
+  if (storage) {
+    storage.setItem(key, JSON.stringify(envelope));
+  }
+  return envelope;
+}
+
+export async function loadPendingFleetSecretEncrypted({ chainId, account, fleetId, passphrase }) {
+  const storage = getStorage();
+  if (!storage) return null;
+  const raw = storage.getItem(makeKey(chainId, account, fleetId, PENDING_STORAGE_PREFIX));
+  if (!raw) return null;
+  return decryptFleetSecretEnvelope(JSON.parse(raw), passphrase);
+}
+
+export function clearPendingFleetSecret({ chainId, account, fleetId }) {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(makeKey(chainId, account, fleetId, PENDING_STORAGE_PREFIX));
+  } catch {}
+}
+
+export async function promotePendingFleetSecret({ chainId, account, fleetId, passphrase }) {
+  const storage = getStorage();
+  if (!storage) return null;
+  const pendingKey = makeKey(chainId, account, fleetId, PENDING_STORAGE_PREFIX);
+  const raw = storage.getItem(pendingKey);
+  if (!raw) return null;
+  const envelope = JSON.parse(raw);
+  const rec = await decryptFleetSecretEnvelope(envelope, passphrase);
+  const activeKey = makeKey(chainId, account, fleetId, ACTIVE_STORAGE_PREFIX);
+  storage.setItem(activeKey, JSON.stringify(envelope));
+  storage.removeItem(pendingKey);
+  return rec;
+}
+
+// ─── ENCRYPTED BACKUP EXPORT / IMPORT ────────────────────────────────────────
 export function exportFleetSecretBackup({ chainId, account, fleetId }) {
   const storage = getStorage();
   if (!storage) throw new Error("STORAGE_UNAVAILABLE");
-  const key = makeKey(chainId, account, fleetId);
+  const key = makeKey(chainId, account, fleetId, ACTIVE_STORAGE_PREFIX);
   const raw = storage.getItem(key);
   if (!raw) throw new Error("NO_ENCRYPTED_SECRET_FOUND");
   const envelope = JSON.parse(raw);
@@ -192,11 +246,10 @@ export async function importFleetSecretBackup(jsonString, passphrase) {
   } catch {
     throw new Error("INVALID_BACKUP_JSON");
   }
-  // Cryptographically verify passphrase & payload BEFORE writing to storage
   const rec = await decryptFleetSecretEnvelope(envelope, passphrase);
   const storage = getStorage();
   if (storage) {
-    const key = makeKey(rec.chainId, rec.account, rec.fleetId);
+    const key = makeKey(rec.chainId, rec.account, rec.fleetId, ACTIVE_STORAGE_PREFIX);
     storage.setItem(key, JSON.stringify(envelope));
   }
   return rec;

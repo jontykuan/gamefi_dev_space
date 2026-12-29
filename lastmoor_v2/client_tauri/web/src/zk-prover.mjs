@@ -15,12 +15,12 @@ function ensureWorker() {
   if (!workerInstance) {
     workerInstance = new Worker(new URL("./zk-wasm-worker.mjs", import.meta.url), { type: "module" });
     workerInstance.onmessage = (ev) => {
-      const { id, ok, error, result } = ev.data || {};
+      const { id, ok, error, ...rest } = ev.data || {};
       const entry = pending.get(id);
       if (!entry) return;
       pending.delete(id);
       clearTimeout(entry.timer);
-      if (ok) entry.resolve(result);
+      if (ok) entry.resolve(rest);
       else entry.reject(new Error(error || "ZK_WORKER_PROVE_FAILED"));
     };
     workerInstance.onerror = (err) => {
@@ -172,6 +172,6 @@ export async function proveCircuitWasm({ circuitName, inputs, timeoutMs = 120_00
     }, timeoutMs);
 
     pending.set(id, { resolve, reject, timer });
-    w.postMessage({ id, type: "PROVE", payload: { circuitName, inputs, baseUrl } });
+    w.postMessage({ id, circuitName, inputs, baseUrl });
   });
 }
