@@ -197,4 +197,62 @@ contract LastmoorV25GMAndRulesTest is Test {
         vm.expectRevert();
         nav.gmForceFinalizePendingMove(fid);
     }
+
+    function test_V251_PortDispatch_AntiSybil_PoolDilution_AgeWeight_T1Cap_Ownership() public {
+        // 1. Ship ownership check: bob cannot dispatch alice's ship #1
+        vm.prank(alice);
+        uint256 fidAlice = fleets.mintPioneer(hex"01", keccak256("sybil_alice"));
+        vm.prank(bob);
+        fleets.mintPioneer(hex"01", keccak256("sybil_bob"));
+
+        vm.prank(bob);
+        vm.expectRevert(FuelEconomy.NotFleetOwner.selector);
+        fuel.dispatchShipToPort(1, true); // shipId=1 belongs to alice
+
+        // 2. Global pool dilution: 20 Sybil accounts dispatch simultaneously -> total <= 1,000 FUEL/hr!
+        uint256[] memory sybilShips = new uint256[](20);
+        for (uint256 i = 0; i < 20; i++) {
+            address syb = address(uint160(0xBEEF00 + i));
+            vm.prank(syb);
+            fleets.mintPioneer(hex"01", keccak256(abi.encodePacked("syb_", i)));
+            uint256 sid = 3 + i; // ship 1=alice, 2=bob, 3..22=sybils
+            sybilShips[i] = sid;
+            vm.prank(syb);
+            fuel.dispatchShipToPort(sid, true);
+        }
+        assertEq(fuel.totalPortDispatchWeight(), 2000);
+
+        vm.warp(block.timestamp + 3600);
+        uint256 totalMinted = 0;
+        for (uint256 i = 0; i < 20; i++) {
+            address syb = address(uint160(0xBEEF00 + i));
+            vm.prank(syb);
+            totalMinted += fuel.recallShipFromPort(sybilShips[i]);
+        }
+        // Hard-capped at HOURLY_PORT_REPAIR_POOL (1,000e18 / hr), each gets 50e18 instead of 120e18
+        assertEq(totalMinted, 1_000e18);
+        assertEq(fuel.totalPortDispatchWeight(), 0);
+
+        // 3. Stepped age weight: after 15 days, alice's weight drops to 20 (24 FUEL/hr)
+        vm.warp(block.timestamp + 15 days);
+        vm.prank(alice);
+        fuel.dispatchShipToPort(1, true);
+        assertEq(fuel.portDispatchWeight(1), 20);
+        vm.warp(block.timestamp + 3600);
+        assertEq(fuel.pendingPortDispatchFuel(1), 24e18);
+
+        // 4. T1 lifetime cap: even after 1000 hours, alice's T1 fleet is hard-capped at 5,000 FUEL
+        vm.warp(block.timestamp + 1000 hours);
+        assertEq(fuel.pendingPortDispatchFuel(1), 5_000e18);
+        vm.prank(alice);
+        uint256 capped = fuel.recallShipFromPort(1);
+        assertEq(capped, 5_000e18);
+        assertEq(fuel.t1LifetimeRepairEarned(fidAlice), 5_000e18);
+
+        // Re-dispatching after hitting T1 cap yields 0 FUEL
+        vm.prank(alice);
+        fuel.dispatchShipToPort(1, true);
+        vm.warp(block.timestamp + 10 hours);
+        assertEq(fuel.pendingPortDispatchFuel(1), 0);
+    }
 }

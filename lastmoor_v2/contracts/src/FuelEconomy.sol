@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {
+    IShipRegistry,
     IWorldCore,
     IResourceVault,
     IFleetRegistry,
@@ -217,7 +218,7 @@ contract FuelEconomy is IFuelEconomy {
         emit PortRepairClaimed(epoch, msg.sender, fid, reward);
     }
 
-    // ─── K Ruling v2.4.3 #2: Single-Ship Silentport Dispatch (Auto-Settled FUEL) ───
+    // ─── K Ruling v2.4.3 #2 + PRD §4 Anti-Sybil: Single-Ship Silentport Dispatch (Auto-Settled) ───
     struct PortDispatch {
         address owner;
         uint256 fleetId;
@@ -230,6 +231,11 @@ contract FuelEconomy is IFuelEconomy {
     uint256 public constant PORT_DISPATCH_FUEL_PER_HOUR = 120e18;
     mapping(uint256 => PortDispatch) public portDispatches;
     mapping(uint256 => uint256) public fleetFlagshipDispatched;
+    mapping(uint256 => uint256) public portDispatchWeight;
+    mapping(uint256 => uint256) public portDispatchLastAcc;
+    uint256 public totalPortDispatchWeight;
+    uint256 public accPortFuelPerWeight;
+    uint64 public lastPortDispatchCheckpointAt;
 
     event ShipDispatchedToPort(uint256 indexed shipId, uint256 indexed fleetId, address indexed owner, bool isFlagship);
     event PortDispatchSettled(uint256 indexed shipId, address indexed owner, uint256 fuelMinted);
@@ -239,12 +245,53 @@ contract FuelEconomy is IFuelEconomy {
         return fleetFlagshipDispatched[fleetId] > 0;
     }
 
+    function _previewPortDispatchAcc(uint64 gt) internal view returns (uint256) {
+        uint64 prev = lastPortDispatchCheckpointAt;
+        if (prev == 0 || gt <= prev) return accPortFuelPerWeight;
+        uint256 totW = totalPortDispatchWeight;
+        if (totW == 0) return accPortFuelPerWeight;
+        uint256 dt = uint256(gt - prev);
+        // Uncongested: 1.2 FUEL/hr per weight (120 FUEL/hr at w=100); Congested: hard-capped at HOURLY_PORT_REPAIR_POOL (1,000 FUEL/hr)
+        uint256 uncappedHourly = (totW * PORT_DISPATCH_FUEL_PER_HOUR) / 100;
+        uint256 deltaAcc = uncappedHourly <= HOURLY_PORT_REPAIR_POOL
+            ? (dt * PORT_DISPATCH_FUEL_PER_HOUR * 1e18) / (100 * 3600)
+            : (dt * HOURLY_PORT_REPAIR_POOL * 1e18) / (totW * 3600);
+        return accPortFuelPerWeight + deltaAcc;
+    }
+
+    function _checkpointPortDispatch() internal {
+        uint64 gt = worldCore.gameTime();
+        if (lastPortDispatchCheckpointAt == 0) {
+            lastPortDispatchCheckpointAt = gt;
+            return;
+        }
+        if (gt <= lastPortDispatchCheckpointAt) return;
+        accPortFuelPerWeight = _previewPortDispatchAcc(gt);
+        lastPortDispatchCheckpointAt = gt;
+    }
+
     function pendingPortDispatchFuel(uint256 shipId) public view returns (uint256) {
         PortDispatch memory d = portDispatches[shipId];
         if (!d.active) return 0;
-        uint64 gt = worldCore.gameTime();
-        if (gt <= d.lastSettledAt) return 0;
-        return (uint256(gt - d.lastSettledAt) * PORT_DISPATCH_FUEL_PER_HOUR) / 3600;
+        uint256 w = portDispatchWeight[shipId];
+        if (w == 0) return 0;
+        IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        IFleetRegistry.Fleet memory f = fleets.getFleet(d.fleetId);
+        if (f.owner != d.owner || f.status == LastmoorKeys.STATUS_DERELICT) return 0;
+
+        uint256 curAcc = _previewPortDispatchAcc(worldCore.gameTime());
+        uint256 lastAcc = portDispatchLastAcc[shipId];
+        if (curAcc <= lastAcc) return 0;
+        uint256 raw = (w * (curAcc - lastAcc)) / 1e18;
+
+        if (f.tier == 1) {
+            uint256 earned = t1LifetimeRepairEarned[d.fleetId];
+            if (earned >= T1_LIFETIME_PORT_REPAIR_CAP) return 0;
+            if (earned + raw > T1_LIFETIME_PORT_REPAIR_CAP) {
+                raw = T1_LIFETIME_PORT_REPAIR_CAP - earned;
+            }
+        }
+        return raw;
     }
 
     function dispatchShipToPort(uint256 shipId, bool isFlagship) external whenNotPaused {
@@ -254,9 +301,23 @@ contract FuelEconomy is IFuelEconomy {
         if (fid == 0) revert FleetNotActive();
         IFleetRegistry.Fleet memory f = fleets.getFleet(fid);
         if (f.owner != msg.sender) revert NotFleetOwner();
+        if (f.status == LastmoorKeys.STATUS_DERELICT) revert FleetNotActive();
         if (f.sectorId != LastmoorKeys.MAIN_SECTOR_ID) revert MustBeInSilentport();
 
+        // Anti-Sybil: verify actual ship ownership & unlocked status in ShipRegistry
+        address shipReg = worldCore.modules(LastmoorKeys.SHIP_REGISTRY);
+        if (shipReg != address(0)) {
+            if (IShipRegistry(shipReg).ownerOf(shipId) != msg.sender) revert NotFleetOwner();
+            IShipRegistry.Ship memory sh = IShipRegistry(shipReg).getShip(shipId);
+            if (sh.stakedPlanetId != 0 || IShipRegistry(shipReg).isShipLocked(shipId)) revert FleetNotActive();
+        }
+
+        _checkpointPortDispatch();
         uint64 gt = worldCore.gameTime();
+        // PRD §4 stepped survival weight anchored to fleet.firstSeenAt: 0-7d=100, 8-14d=50, 15d+=20
+        uint64 age = gt > f.firstSeenAt ? gt - f.firstSeenAt : 0;
+        uint256 weight = age < 7 days ? 100 : (age < 14 days ? 50 : 20);
+
         portDispatches[shipId] = PortDispatch({
             owner: msg.sender,
             fleetId: fid,
@@ -265,17 +326,43 @@ contract FuelEconomy is IFuelEconomy {
             isFlagship: isFlagship,
             active: true
         });
+        portDispatchWeight[shipId] = weight;
+        portDispatchLastAcc[shipId] = accPortFuelPerWeight;
+        totalPortDispatchWeight += weight;
+
         if (isFlagship) {
             fleetFlagshipDispatched[fid] += 1;
         }
+        fleets.touchActivity(fid);
         emit ShipDispatchedToPort(shipId, fid, msg.sender, isFlagship);
     }
 
     function settlePortDispatch(uint256 shipId) public whenNotPaused returns (uint256 minted) {
         PortDispatch storage d = portDispatches[shipId];
         if (!d.active) revert NothingToClaim();
-        minted = pendingPortDispatchFuel(shipId);
+        _checkpointPortDispatch();
+
+        IFleetRegistry fleets = IFleetRegistry(worldCore.modules(LastmoorKeys.FLEET_REGISTRY));
+        IFleetRegistry.Fleet memory f = fleets.getFleet(d.fleetId);
+        uint256 w = portDispatchWeight[shipId];
+        uint256 curAcc = accPortFuelPerWeight;
+        uint256 prevAcc = portDispatchLastAcc[shipId];
+        portDispatchLastAcc[shipId] = curAcc;
         d.lastSettledAt = worldCore.gameTime();
+
+        if (f.owner == d.owner && f.status != LastmoorKeys.STATUS_DERELICT && w > 0 && curAcc > prevAcc) {
+            minted = (w * (curAcc - prevAcc)) / 1e18;
+            if (f.tier == 1) {
+                uint256 earned = t1LifetimeRepairEarned[d.fleetId];
+                if (earned >= T1_LIFETIME_PORT_REPAIR_CAP) {
+                    minted = 0;
+                } else if (earned + minted > T1_LIFETIME_PORT_REPAIR_CAP) {
+                    minted = T1_LIFETIME_PORT_REPAIR_CAP - earned;
+                }
+                t1LifetimeRepairEarned[d.fleetId] = earned + minted;
+            }
+        }
+
         if (minted > 0) {
             IResourceVault(worldCore.modules(LastmoorKeys.RESOURCE_VAULT))
                 .mintResource(d.owner, LastmoorKeys.ID_FUEL, minted);
@@ -289,6 +376,11 @@ contract FuelEconomy is IFuelEconomy {
         if (d.owner != msg.sender) revert NotFleetOwner();
         minted = settlePortDispatch(shipId);
         uint256 fid = d.fleetId;
+        uint256 w = portDispatchWeight[shipId];
+        if (w > 0 && totalPortDispatchWeight >= w) {
+            totalPortDispatchWeight -= w;
+        }
+        portDispatchWeight[shipId] = 0;
         if (d.isFlagship && fleetFlagshipDispatched[fid] > 0) {
             fleetFlagshipDispatched[fid] -= 1;
         }
@@ -301,8 +393,14 @@ contract FuelEconomy is IFuelEconomy {
         if (!worldCore.isGM(msg.sender)) revert NotFleetOwner();
         PortDispatch storage d = portDispatches[shipId];
         if (!d.active) revert NothingToClaim();
+        _checkpointPortDispatch();
         uint256 fid = d.fleetId;
         address ownerAddr = d.owner;
+        uint256 w = portDispatchWeight[shipId];
+        if (w > 0 && totalPortDispatchWeight >= w) {
+            totalPortDispatchWeight -= w;
+        }
+        portDispatchWeight[shipId] = 0;
         if (d.isFlagship && fleetFlagshipDispatched[fid] > 0) {
             fleetFlagshipDispatched[fid] -= 1;
         }

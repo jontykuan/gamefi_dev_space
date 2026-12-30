@@ -2324,25 +2324,31 @@ function renderSectorPlanets(body) {
       ${state.planets.map((p) => {
         const dist = manhattan(state.coord, p.coord);
         const isDocked = state.dockedPlanetId === p.id;
+        const isSilentport = p.id === 0 || Boolean(p.isHub);
         return `
           <div class="item-row">
             <img class="thumb" src="${getPlanetSprite(p)}" alt="" />
             <div class="item-info">
-              <div class="item-title">${p.name} ${isDocked ? '<span class="mono" style="color:var(--accent-emerald);font-size:10px;">[停泊中]</span>' : ""}</div>
-              <div class="item-sub">(${p.coord.join(",")}) · 距 ${dist} 格 · 歸屬 ${p.owner}</div>
+              <div class="item-title">${p.name} ${isDocked ? '<span class="mono" style="color:var(--accent-emerald);font-size:10px;">[停泊中]</span>' : isSilentport ? '<span class="mono" style="color:var(--accent-cyan);font-size:10px;">[公有安全港]</span>' : ""}</div>
+              <div class="item-sub">(${p.coord.join(",")}) · 距 ${dist} 格 · ${isSilentport ? "免停泊 · 可直接派遣挖 FUEL" : `歸屬 ${p.owner}`}</div>
             </div>
             <div style="display:flex;gap:4px;">
-              ${isDocked
-                ? `<button class="amber" data-planet-undock="${p.id}">離港</button>`
-                : dist === 0 || isLive()
-                  ? `<button class="emerald" data-planet-dock="${p.id}">停泊</button>`
-                  : `<button class="primary" data-planet-nav="${p.id}">航行</button>`}
+              ${isSilentport
+                ? `<button class="primary" data-go-port-dispatch="1" title="寂靜港為公有安全主星區，無須停泊；前往整修派遣挖取 FUEL">前往派遣</button>`
+                : isDocked
+                  ? `<button class="amber" data-planet-undock="${p.id}" title="結束停泊並釋放泊位">離港</button>`
+                  : dist === 0
+                    ? `<button class="emerald" data-planet-dock="${p.id}" title="於此星球預繳停泊費並進港作業">停泊</button>`
+                    : `<button class="primary" data-planet-nav="${p.id}" title="將此星球座標填入空間躍遷目標">空間躍遷</button>`}
             </div>
           </div>`;
       }).join("")}
     </div>`;
 
   $("dockHoursInput")?.addEventListener("change", (e) => { drafts.shipyardDraft.dockHours = Math.max(1, Number(e.target.value || 6)); });
+  body.querySelectorAll("[data-go-port-dispatch]").forEach((btn) => {
+    btn.addEventListener("click", () => openL2("fleet_repair"));
+  });
   body.querySelectorAll("[data-planet-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const p = state.planets.find((x) => x.id === Number(btn.getAttribute("data-planet-nav")));
