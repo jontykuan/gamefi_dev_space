@@ -15,12 +15,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 import { verifyStartupConnectivity, ALL_18_MODULE_KEYS, NOIR_H1_VECTOR } from "../client_tauri/src/startup-verify.mjs";
 import { verifyV234AbiSignatures } from "../client_tauri/web/src/v234-client.mjs";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function main() {
   const args = process.argv.slice(2);

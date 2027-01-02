@@ -6,6 +6,12 @@ client/node_modules/
 client/dist/
 client/web/dist/
 client/.aether-fleet-state.json
+lastmoor_v2/**/node_modules/
+lastmoor_v2/**/dist/
+lastmoor_v2/contracts/out/
+lastmoor_v2/contracts/cache/
+lastmoor_v2/contracts/lib/
+lastmoor_v2/client_tauri/src-tauri/target/
 **/__pycache__/
 *.pyc
 .DS_Store

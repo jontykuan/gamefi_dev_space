@@ -8,8 +8,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const chainId = process.argv[2] || process.env.CHAIN_ID || "31337";
 
 const broadcastPath = path.join(
@@ -52,19 +53,21 @@ const MODULE_MAP = {
   ASSET_MARKETPLACE: "AssetMarketplace",
   RESOURCE_VAULT: "ResourceVault",
   DRAND_BEACON: "DrandQuicknetBeacon",
-  SPAWN_VERIFIER: "SpawnVerifier",
-  MOVE_ABS_VERIFIER: "MoveAbsVerifier",
-  RADAR_EVADE_VERIFIER: "RadarEvadeVerifier",
+  SPAWN_VERIFIER: ["SpawnGroth16Verifier", "SpawnVerifier"],
+  MOVE_ABS_VERIFIER: ["MoveAbsGroth16Verifier", "MoveAbsVerifier"],
+  RADAR_EVADE_VERIFIER: ["RadarEvadeGroth16Verifier", "RadarEvadeVerifier"],
   POSEIDON2_HASHER: "Poseidon2Hasher",
 };
 
 const modules = {};
-for (const [key, contractName] of Object.entries(MODULE_MAP)) {
-  if (!deployed[contractName]) {
-    console.error(`[FAIL] Missing deployed contract ${contractName} for module ${key}`);
+for (const [key, contractNames] of Object.entries(MODULE_MAP)) {
+  const candidates = Array.isArray(contractNames) ? contractNames : [contractNames];
+  const matched = candidates.find((name) => deployed[name]);
+  if (!matched) {
+    console.error(`[FAIL] Missing deployed contract ${candidates.join(" / ")} for module ${key}`);
     process.exit(1);
   }
-  modules[key] = deployed[contractName];
+  modules[key] = deployed[matched];
 }
 
 const ABI_CONTRACTS = [
