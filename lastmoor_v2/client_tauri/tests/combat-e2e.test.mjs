@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 
 import {
@@ -18,11 +19,12 @@ import {
 } from "../web/src/v234-client.mjs";
 
 const HOME = os.homedir();
-const ANVIL = path.join(HOME, ".foundry/bin/anvil");
-const FORGE = path.join(HOME, ".foundry/bin/forge");
-const CAST = path.join(HOME, ".foundry/bin/cast");
+const EXE = process.platform === "win32" ? ".exe" : "";
+const ANVIL = path.join(HOME, `.foundry/bin/anvil${EXE}`);
+const FORGE = path.join(HOME, `.foundry/bin/forge${EXE}`);
+const CAST = path.join(HOME, `.foundry/bin/cast${EXE}`);
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CONTRACTS_DIR = path.join(ROOT, "contracts");
 
 // Default Anvil accounts #0 (deployer), #1 (Alice), #2 (Bob), #3 (Charlie permissionless settler)

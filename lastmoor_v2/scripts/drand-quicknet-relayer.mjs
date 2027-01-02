@@ -19,10 +19,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const CAST = process.env.CAST_BIN || path.join(os.homedir(), ".foundry/bin/cast");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const EXE = process.platform === "win32" ? ".exe" : "";
+const CAST = process.env.CAST_BIN || path.join(os.homedir(), `.foundry/bin/cast${EXE}`);
 
 export const QUICKNET_CHAIN_HASH = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971";
 export const DRAND_ENDPOINTS = [
